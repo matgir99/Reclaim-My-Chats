@@ -14,7 +14,6 @@ A step that does not parse, or a field with an unexpected type, raises
 from __future__ import annotations
 
 import base64
-import binascii
 import json
 import posixpath
 import re
@@ -22,10 +21,11 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
 
-from ..core.model import Turn
+from ..core.model import Attachment, Turn
 
 
 class FormatError(RuntimeError):
@@ -289,7 +289,7 @@ def error_text(details: Message) -> str:
 def _decode_image(data: str) -> bytes:
     try:
         return base64.b64decode(data, validate=True)
-    except (binascii.Error, ValueError):
+    except ValueError:  # binascii.Error is one
         return b''
 
 
@@ -303,27 +303,31 @@ def native_path(uri: str) -> str:
     return url2pathname(f'//{host}{parsed.path}' if host else parsed.path)
 
 
-def _read_uri(uri: str) -> bytes:
-    """Bytes of a local file a message refers to (empty when it is gone)."""
+def file_link(uri: str) -> str:
+    """A link to the file a message names: its file URI."""
     path = Path(native_path(uri))
-    try:
-        return path.read_bytes() if uri and path.is_file() else b''
-    except OSError:
-        return b''
+    return path.as_uri() if not uri.startswith('file:') and path.is_absolute() else uri
 
 
-def user_images(user: Message) -> list[bytes]:
-    images = []
-    for image in user.messages(INPUT_IMAGES):
-        data = _decode_image(image.text(IMAGE_BASE64)) or _read_uri(image.text(IMAGE_URI))
-        if data:
-            images.append(data)
-    for media in user.messages(INPUT_MEDIA):
-        if media.text(MEDIA_MIME).startswith('image/'):
-            data = media.blob(MEDIA_INLINE) or _read_uri(media.text(MEDIA_URI))
-            if data:
-                images.append(data)
-    return images
+class Image(NamedTuple):
+    """An image in a user's message: its bytes, or only the file it names."""
+    data: bytes
+    uri: str
+    mime: str
+
+
+def images(user: Message) -> list[Image]:
+    """The images of a user's message, each with its bytes or a file URI."""
+    found = [Image(_decode_image(i.text(IMAGE_BASE64)), i.text(IMAGE_URI), i.text(IMAGE_MIME))
+             for i in user.messages(INPUT_IMAGES)]
+    found += [Image(m.blob(MEDIA_INLINE), m.text(MEDIA_URI), m.text(MEDIA_MIME))
+              for m in user.messages(INPUT_MEDIA) if m.text(MEDIA_MIME).startswith('image/')]
+    return [image for image in found if image.data or image.uri]
+
+
+def image_files(user: Message) -> list[str]:
+    """The files of the images a user's message names without holding them."""
+    return [image.uri for image in images(user) if not image.data]
 
 
 def user_text(user: Message) -> str:
@@ -344,6 +348,7 @@ class _Segment:
     blocks: list[str] = field(default_factory=list)
     tools: list[str] = field(default_factory=list)
     images: list[bytes] = field(default_factory=list)
+    links: list[Attachment] = field(default_factory=list)  # files that could not be read
     thoughts: bool = False
     error: str | None = None
 
@@ -360,10 +365,11 @@ class _Segment:
     def turn(self) -> Turn | None:
         self.flush_tools()
         text = '\n\n'.join(self.blocks)
-        if not text and not self.images and not self.thoughts:
+        shown = bool(text or self.images or self.links)
+        if not shown and not self.thoughts:
             return None
-        return Turn(role=self.role, text=text, images=self.images, error=self.error,
-                    thought=self.thoughts and not text and not self.images,
+        return Turn(role=self.role, text=text, images=self.images, attachments=self.links,
+                    error=self.error, thought=self.thoughts and not shown,
                     had_thoughts=self.thoughts)
 
 
@@ -373,7 +379,8 @@ class Transcript:
     tool step. Thinking is left out (noted), as are the system's own steps
     (checkpoints, reminders) and the reports subagents send back (their own
     conversations hold them). In a subagent's conversation, the instructions
-    from the agent that started it are a user turn that says so."""
+    from the agent that started it are a user turn that says so. An image a
+    message names only as a file is read from it, or saved as a link."""
 
     def __init__(self, parent_id: str = '', parent_title: str = ''):
         self.parent_id = parent_id
@@ -381,6 +388,8 @@ class Transcript:
                              else '*From the parent agent:*')
         self.segments: list[_Segment] = []
         self.checkpoint_title = ''
+        self.unread: list[str] = []   # image files there that could not be read, and why
+        self.missing: list[str] = []  # image files not there (or empty)
 
     def _current(self, role: str) -> _Segment:
         if not self.segments or self.segments[-1].role != role:
@@ -414,7 +423,24 @@ class Transcript:
     def _user(self, user: Message) -> None:
         segment = self._new('user')
         segment.say(user_text(user))
-        segment.images.extend(user_images(user))
+        for image in images(user):
+            if image.data:
+                segment.images.append(image.data)
+            else:
+                self._image_file(segment, image.uri)
+
+    def _image_file(self, segment: _Segment, uri: str) -> None:
+        path, name = Path(native_path(uri)), _file_name(uri)
+        try:
+            data = path.read_bytes() if path.is_file() else b''
+        except OSError as exc:
+            self.unread.append(f'image {name} ({exc.strerror or exc})')
+        else:
+            if data:
+                segment.images.append(data)
+                return
+            self.missing.append(name)
+        segment.links.append(Attachment(filename=name, kind='image', source_url=file_link(uri)))
 
     def _planner(self, planner: Message) -> None:
         segment = self._current('model')
@@ -451,7 +477,7 @@ def raw_step(index: int, step: Message) -> dict:
                  'status': STATUS_NAMES.get(step.num(STEP_STATUS), step.num(STEP_STATUS)),
                  'created_at': created_at(step)}
     if kind == USER_INPUT:
-        out['text'] = user_text(step.message(STEP_USER_INPUT))
+        out.update(_raw_user(step.message(STEP_USER_INPUT)))
     elif kind == PLANNER_RESPONSE:
         planner = step.message(STEP_PLANNER)
         out['response'] = planner.text(PLAN_MODIFIED) or planner.text(PLAN_RESPONSE)
@@ -470,6 +496,16 @@ def raw_step(index: int, step: Message) -> dict:
         out['text'] = system.text(SYSTEM_TEXT)
     else:
         out.update(_raw_tool(step))
+    return out
+
+
+def _raw_user(user: Message) -> dict:
+    """A user's message for raw.json: its text and where each image is (not its bytes)."""
+    out: dict = {'text': user_text(user)}
+    found = images(user)
+    if found:
+        out['images'] = [{'mime': i.mime, 'inline_bytes': len(i.data), 'uri': i.uri}
+                         for i in found]
     return out
 
 

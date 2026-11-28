@@ -50,10 +50,13 @@ def step(kind: int, body_field: int, body: bytes, *, status: int = 3, meta: byte
             + f(body_field, body))
 
 
-def user(text: str, *images: bytes) -> bytes:
+def user(text: str, *images: bytes, files: tuple[str, ...] = ()) -> bytes:
+    """A user's message with inline images, and images it names only by file URI."""
     body = f(S.INPUT_TEXT, text) + f(S.INPUT_ITEMS, f(S.ITEM_TEXT, text))
     body += b''.join(f(S.INPUT_IMAGES, f(S.IMAGE_BASE64, base64.b64encode(i).decode())
                        + f(S.IMAGE_MIME, 'image/png')) for i in images)
+    body += b''.join(f(S.INPUT_IMAGES, f(S.IMAGE_URI, uri) + f(S.IMAGE_MIME, 'image/png'))
+                     for uri in files)
     return step(S.USER_INPUT, S.STEP_USER_INPUT, body)
 
 
@@ -392,6 +395,66 @@ class TestProvider(unittest.TestCase):
         self.assertEqual(saved, ['Printer Fix'])
         md = self.app / 'chats' / 'Google Antigravity' / 'Home Server' / 'Printer Fix'
         self.assertIn(b'revised', (md / 'walkthrough.md').read_bytes())
+
+    def test_a_reply_changed_to_one_of_the_same_length_is_saved_again(self):
+        self.fill()
+        self.assertEqual(self.update()[0], 0)
+        path = self.store.root / 'conversations' / f'{ID["plain"]}.db'
+        with sqlite3.connect(path) as con:
+            con.execute('UPDATE steps SET step_payload = ? WHERE idx = 1',
+                        (planner(response='Fine.'),))  # was 'Done.'
+        con.close()
+        saved = [e.title for e in self.update()[1] if e.kind == 'chat_completed']
+        self.assertEqual(saved, ['Printer Fix'])
+        md = self.app / 'chats' / 'Google Antigravity' / 'Home Server' / 'Printer Fix'
+        self.assertIn('Fine.', (md / 'Printer Fix.md').read_text(encoding='utf-8'))
+
+    def test_an_image_kept_only_as_a_file_is_linked_until_it_can_be_read(self):
+        shot = self.home / 'shots' / 'screen shot.png'
+        self.store.add(ID['plain'], [user('look at this', files=(shot.as_uri(),)),
+                                     planner(response='Nice.')], title='Screenshot')
+        folder = self.app / 'chats' / 'Google Antigravity' / 'Screenshot'
+        real_read = Path.read_bytes
+
+        def locked(path: Path) -> bytes:
+            if path.name == shot.name:
+                raise PermissionError(13, 'Permission denied', str(path))
+            return real_read(path)
+
+        def update(*, lock: bool = False) -> tuple[list[str], list[str]]:
+            with patch.object(Path, 'read_bytes', locked if lock else real_read):
+                code, events = self.update()
+            self.assertEqual(code, 0)
+            return ([e.title for e in events if e.kind == 'chat_completed'],
+                    [e.message for e in events if e.kind == 'warning'])
+
+        def link_saved() -> bool:
+            md = (folder / 'Screenshot.md').read_text(encoding='utf-8')
+            return '**Attachment (not downloaded):** [screen shot.png](file://' in md
+
+        # Not there: a link, once; the update after it saves nothing.
+        saved, warned = update()
+        self.assertEqual(saved, ['Screenshot'])
+        self.assertIn('image file not found: screen shot.png', ' '.join(warned))
+        self.assertTrue(link_saved())
+        raw = json.loads((folder / 'raw.json').read_text(encoding='utf-8'))
+        self.assertEqual(raw['steps'][0]['images'], [
+            {'mime': 'image/png', 'inline_bytes': 0, 'uri': shot.as_uri()}])
+        self.assertEqual(update(), ([], []))
+        # There but unreadable: a link, tried again by every update.
+        shot.parent.mkdir()
+        shot.write_bytes(PNG)
+        for _ in range(2):
+            saved, warned = update(lock=True)
+            self.assertEqual(saved, ['Screenshot'])
+            self.assertIn('could not read image screen shot.png (Permission denied)',
+                          ' '.join(warned))
+            self.assertTrue(link_saved())
+        # Readable: the image is saved and the chat stays as it is.
+        self.assertEqual(update(), (['Screenshot'], []))
+        self.assertFalse(link_saved())
+        self.assertEqual((folder / 'image_1.png').read_bytes(), PNG)
+        self.assertEqual(update(), ([], []))
 
     def test_an_artifact_that_cannot_be_read_is_linked_and_tried_again(self):
         self.fill()

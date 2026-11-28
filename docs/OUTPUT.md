@@ -98,15 +98,20 @@ a web address, for example `Antigravity for VS Code, conversation <id>`
 app). An assistant turn lists the agent's actions as italic bullet lines
 between its replies, and the agent's artifacts (the files at the top of the
 conversation's `brain/<id>/` folder in Antigravity, such as plans and reports)
-are saved in the chat's folder under a final **Artifacts** heading. An
-artifact that cannot be read (no permission, or locked) is saved as a link to
-the file instead, with a warning, and the next update tries the chat again. `raw.json`
-holds every step decoded: its type, status and time, the text of messages and
-replies, the agent's thinking, tool names and arguments, and the first 20,000
-characters of each tool's output. Its `provider_updated_at` is the time of the
-last step, the number of steps and a fingerprint of the steps and artifacts
-(for example `2026-11-21T21:58:13Z · 909 steps · 3f9a0c1b2d4e`), so a
-conversation is saved again only when a step or an artifact changed.
+are saved in the chat's folder under a final **Artifacts** heading. An image
+that a message names only as a file is read from that file. A file that cannot
+be read (no permission, or locked), whether an artifact or such an image, is
+saved as a link to the file instead, with a warning, and the next update tries
+the chat again. An image file that is not there is saved as a link too, with a
+warning, and is saved once the file is there. `raw.json` holds every step
+decoded: its type, status and time, the text of messages and replies, where
+each image of a message is, the agent's thinking, tool names and arguments,
+and the first 20,000 characters of each tool's output. Its
+`provider_updated_at` is the time of the last step, the number of steps and a
+fingerprint of the content of every step, of the artifacts and of the image
+files messages name (for example
+`2026-11-21T21:58:13Z · 909 steps · 3f9a0c1b2d4e`), so a conversation is saved
+again only when one of them changed.
 
 `chat.json` contains:
 

@@ -62,8 +62,10 @@ def _source_file(path: Path, stack: ExitStack) -> tuple[Path, str]:
     Antigravity's databases use a write-ahead log. Opened read-only, SQLite
     creates the log's `-wal` and `-shm` files when they are missing. Without
     both, nothing has the database open and no log is pending, so it is read
-    as unchanging (`immutable`); with both, read-only reads the log as well;
-    with only one, a temporary copy is read."""
+    as unchanging (`immutable`); with both (Antigravity has it open), it is
+    read like any reader does: SQLite reads the log as well and takes a read
+    lock by marking the `-shm` file, which holds only that shared index and
+    whose time therefore changes; with only one, a temporary copy is read."""
     wal, shm = (path.with_name(f'{path.name}-{end}') for end in ('wal', 'shm'))
     if wal.exists() and shm.exists():
         return path, 'mode=ro'
@@ -150,24 +152,48 @@ def _artifact_files(folder: Path) -> list[Path]:
             and path.is_file()]
 
 
-def _version(path: Path, brain: Path) -> str:
-    """What identifies this version of a conversation: the last step's time and
-    a fingerprint of every step (index, status, size) and artifact (size, time).
-    File times of the database are not used: Antigravity rewrites the file when
-    it moves its log into it, without any step changing."""
-    with _reading(path) as con:
-        rows = con.execute('SELECT idx, status, length(step_payload) FROM steps '
-                           'ORDER BY idx').fetchall()
-        last = con.execute('SELECT step_payload FROM steps ORDER BY idx DESC LIMIT 1').fetchone()
-    digest = hashlib.sha256(';'.join(f'{i}:{s}:{n}' for i, s, n in rows).encode())
-    for artifact in _artifact_files(brain):
-        stat = artifact.stat()
-        digest.update(f'|{artifact.name}:{stat.st_size}:{stat.st_mtime_ns}'.encode())
+def _file_state(path: Path) -> str:
+    """A file's size and time, or 'missing', for a fingerprint."""
     try:
-        when = steps_mod.created_at(Message(last[0])) if last else ''
+        stat = path.stat()
+    except OSError:
+        return 'missing'
+    return f'{stat.st_size}:{stat.st_mtime_ns}'
+
+
+def _image_files(payload: bytes) -> list[str]:
+    try:
+        return steps_mod.image_files(Message(payload).message(steps_mod.STEP_USER_INPUT))
+    except FormatError:
+        return []  # reading the conversation reports it
+
+
+def _version(path: Path, brain: Path) -> str:
+    """What identifies this version of a conversation: the last step's time, the
+    number of steps and a fingerprint of every step's content and of the files
+    the chat takes from outside the database (the agent's artifacts, and images
+    a message names only as a file), so an update notices one that appears or
+    changes. File times of the database are not used: Antigravity rewrites the
+    file when it moves its log into it, without any step changing."""
+    digest, count, last, files = hashlib.sha256(), 0, b'', []
+    with _reading(path) as con:
+        rows = con.execute('SELECT idx, status, step_type, step_payload FROM steps ORDER BY idx')
+        for idx, status, kind, stored in rows:
+            payload = bytes(stored or b'')
+            digest.update(f'{idx}:{status}:{len(payload)}:'.encode())
+            digest.update(payload)
+            count, last = count + 1, payload
+            if kind == steps_mod.USER_INPUT:
+                files += _image_files(payload)
+    for artifact in _artifact_files(brain):
+        digest.update(f'|{artifact.name}:{_file_state(artifact)}'.encode())
+    for uri in files:
+        digest.update(f'|{uri}:{_file_state(Path(steps_mod.native_path(uri)))}'.encode())
+    try:
+        when = steps_mod.created_at(Message(last)) if last else ''
     except FormatError:
         when = ''
-    return f'{when or "no steps"} · {len(rows)} steps · {digest.hexdigest()[:12]}'
+    return f'{when or "no steps"} · {count} steps · {digest.hexdigest()[:12]}'
 
 
 def _read_steps(path: Path, step_type: int | None = None) -> list[tuple[int, Message]]:
@@ -190,7 +216,7 @@ def _first_message(path: Path) -> str:
         texts = (steps_mod.user_text(step.message(steps_mod.STEP_USER_INPUT))
                  for _, step in steps)
         return next((' '.join(text.split())[:80] for text in texts if text), '')
-    except (RuntimeError, FormatError):
+    except RuntimeError:  # FormatError too
         return ''
 
 
@@ -199,7 +225,7 @@ def _name_subagents(found: list[Conversation]) -> None:
     by_id = {c.id: c for c in found}
     titles: dict[str, str] = {}
     for parent_id in sorted({c.parent for c in found if c.parent in by_id}):
-        with suppress(RuntimeError, FormatError):  # then the parent's title is used
+        with suppress(RuntimeError):  # FormatError too; then the parent's title is used
             tools = _read_steps(by_id[parent_id].path, steps_mod.GENERIC)
             titles.update(steps_mod.subagent_titles([step for _, step in tools]))
     # Every name first, then the parents' names: a subagent can start subagents.
@@ -257,7 +283,7 @@ def _artifacts(folder: Path) -> tuple[list[Attachment], list[str]]:
             files.append(Attachment(filename=path.name, data=path.read_bytes(), kind=kind))
         except OSError as exc:
             files.append(Attachment(filename=path.name, kind=kind, source_url=path.as_uri()))
-            unread.append(f'{path.name} ({exc.strerror or exc})')
+            unread.append(f'artifact {path.name} ({exc.strerror or exc})')
     return files, unread
 
 
@@ -267,9 +293,17 @@ def _source(path: Path) -> str:
     return _SOURCES.get(int(row['source'] or 0) if row else 0, 'Antigravity')
 
 
-def read_chat(root: Path, conv: Conversation,
-              ) -> tuple[Chat, dict, list[Attachment], list[str]]:
-    """The chat, its raw.json content, its artifacts, and those that could not be read."""
+@dataclass
+class Reading:
+    """A conversation as read, and the files it could not take."""
+    chat: Chat
+    raw: dict             # raw.json
+    artifacts: int
+    unread: list[str]     # files that are there but could not be read: tried again
+    missing: list[str]    # image files that are not there: saved once they are
+
+
+def read_chat(root: Path, conv: Conversation) -> Reading:
     steps = _read_steps(conv.path)
     source = _source(conv.path)
     transcript = Transcript(parent_id=conv.parent, parent_title=conv.parent_title)
@@ -281,7 +315,7 @@ def read_chat(root: Path, conv: Conversation,
         raise RuntimeError(f'Antigravity conversation {conv.id} is in a format this version '
                            f'cannot read ({exc}); update Reclaim My Chats') from exc
     turns = transcript.turns()
-    if steps and not any(t.text or t.images for t in turns):
+    if steps and not any(t.text or t.images or t.attachments for t in turns):
         raise RuntimeError(f'Antigravity conversation {conv.id} has {len(steps)} steps but no '
                            'readable messages; its format may have changed')
     artifacts, unread = _artifacts(root / 'brain' / conv.id)
@@ -293,7 +327,7 @@ def read_chat(root: Path, conv: Conversation,
     meta = {k: str(v) if isinstance(v, Path) else v for k, v in asdict(conv).items()}
     meta['path'] = conv.path.name
     raw = {'conversation': {**meta, 'source': source}, 'steps': raw_steps}
-    return chat, raw, artifacts, unread
+    return Reading(chat, raw, len(artifacts), transcript.unread + unread, transcript.missing)
 
 
 class Antigravity(engine.Provider):
@@ -351,15 +385,20 @@ class Antigravity(engine.Provider):
 
     def fetch(self, s, ref: engine.ChatRef) -> engine.Fetched:
         conv = ref.data if isinstance(ref.data, Conversation) else self.from_url(s, ref.id).data
-        chat, raw, artifacts, unread = read_chat(s.root, conv)
+        got = read_chat(s.root, conv)
+        if got.missing:  # the listing's fingerprint notices when the file is there
+            emit(None, 'warning', PROVIDER, got.chat.title, message=(
+                f'image file not found: {", ".join(got.missing)}; saved as a link instead, '
+                'and an update saves the image once the file is there'))
         version = None
-        if unread:  # saved with a link instead; a new version makes the next update retry
-            emit(None, 'warning', PROVIDER, chat.title, message=(
-                f'could not read artifact {", ".join(unread)}; a link to it was saved '
-                'instead, and the next update tries again'))
-            version = f'{ref.updated_at} · {len(unread)} artifact(s) not read'
-        return engine.Fetched(chat, raw=raw, version=version,
-                              detail=f'steps: {len(raw["steps"])} · artifacts: {len(artifacts)}')
+        if got.unread:  # a version of its own makes the next update try again
+            emit(None, 'warning', PROVIDER, got.chat.title, message=(
+                f'could not read {", ".join(got.unread)}; saved as a link instead, and the '
+                'next update tries again'))
+            version = f'{ref.updated_at} · {len(got.unread)} file(s) not read'
+        return engine.Fetched(got.chat, raw=got.raw, version=version,
+                              detail=f'steps: {len(got.raw["steps"])} · '
+                                     f'artifacts: {got.artifacts}')
 
     def confirm_status(self, s, chat_id: str) -> str:
         """'deleted' when the conversation's file is gone from Antigravity's folder."""
