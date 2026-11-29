@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ..core import autostart, config, database
+from ..core import autostart, config, database, locks, tidy
 from ..core.service import ALL_PROVIDERS
 from .parts import ft, provider_grid
 from .text import DISPLAY_NAMES, browser_status_text
@@ -140,6 +140,10 @@ class SettingsDialogs:
         retire_check = ft.Checkbox(
             label='Replace older copies of a chat automatically after an update',
             value=config.retire_older_copies(window.root), key='settings-retire-older-copies')
+        compress_check = ft.Checkbox(
+            label='Compress each chat’s raw.json (raw.json.gz: the same content, '
+                  'about a sixth of the size)',
+            value=config.compress_raw(window.root), key='settings-compress-raw')
 
         async def save(_=None) -> None:
             await self.save_settings(
@@ -149,7 +153,8 @@ class SettingsDialogs:
                 login_timeout=(timeout_field.value or '').strip(),
                 check_on_startup=bool(startup_check.value),
                 start_at_login=bool(autostart_check.value),
-                retire_older_copies=bool(retire_check.value))
+                retire_older_copies=bool(retire_check.value),
+                compress_raw=bool(compress_check.value))
 
         window.page.show_dialog(ft.AlertDialog(
             modal=True,
@@ -166,6 +171,7 @@ class SettingsDialogs:
                 startup_check,
                 autostart_check,
                 retire_check,
+                compress_check,
             ], scroll=ft.ScrollMode.AUTO, height=430)),
             actions=[ft.OutlinedButton('Cancel', on_click=lambda _: window.page.pop_dialog(),
                                        key='settings-cancel'),
@@ -176,9 +182,11 @@ class SettingsDialogs:
                             login_timeout: str | int = config.DEFAULT_LOGIN_TIMEOUT,
                             check_on_startup: bool | None = None,
                             start_at_login: bool | None = None,
-                            retire_older_copies: bool | None = None) -> None:
+                            retire_older_copies: bool | None = None,
+                            compress_raw: bool | None = None) -> None:
         """Check the chosen database folder, then save. A new or empty folder
-        becomes a database only after the user confirms."""
+        becomes a database only after the user confirms. Turning on
+        compression offers to compress the raw.json files saved before."""
         window = self.window
         if not enabled or not archive:
             window.error('Choose at least one provider and a database folder.')
@@ -194,6 +202,7 @@ class SettingsDialogs:
         if checked is None:
             return
         target, choice, state = checked
+        compressing = bool(compress_raw) and not config.compress_raw(window.root)
 
         async def commit() -> None:
             try:
@@ -201,7 +210,8 @@ class SettingsDialogs:
                             kimi_region=kimi_region, chrome_path=chrome_path,
                             login_timeout=timeout, check_on_startup=check_on_startup,
                             start_at_login=start_at_login,
-                            retire_older_copies=retire_older_copies)
+                            retire_older_copies=retire_older_copies,
+                            compress_raw=compress_raw)
                 window.decided(enabled)
                 if start_at_login is not None:
                     with contextlib.suppress(OSError):
@@ -210,12 +220,65 @@ class SettingsDialogs:
                 window.error(str(exc))
                 return
             await self._saved()
+            if compressing:
+                await self._offer_compression()
 
         window.page.pop_dialog()
         if state.kind in ('missing', 'empty') and choice is not None:
             window.confirm_create(target, then=commit)
             return
         await commit()
+
+    async def _offer_compression(self) -> None:
+        """Offer to compress the raw.json files saved before compression was on."""
+        window = self.window
+        archive = window.database_path()
+        if archive is None or not database.inspect(archive).usable:
+            return
+        files = await asyncio.to_thread(tidy.plain_raw_files, archive)
+        if not files:
+            return
+        size = await asyncio.to_thread(lambda: sum(f.stat().st_size for f in files) / 1e6)
+
+        async def compress(_=None) -> None:
+            window.page.pop_dialog()
+            await self._compress(archive, files)
+
+        window.page.show_dialog(ft.AlertDialog(
+            modal=True,
+            title='Compress the raw.json files saved before?',
+            content=ft.Text(f'{len(files):,} chats have a raw.json, {size:,.0f} MB in all. '
+                            'Compressing replaces each with raw.json.gz, which holds the same '
+                            'content in usually a fifth of the space or less. Chats saved from '
+                            'now on are compressed either way.'),
+            actions=[ft.OutlinedButton('Not now', on_click=lambda _: window.page.pop_dialog(),
+                                       key='compress-later'),
+                     ft.FilledButton('Compress', on_click=compress, key='compress-existing')]))
+
+    async def _compress(self, archive: Path, files: list[Path]) -> None:
+        window, runs = self.window, self.window.runs
+
+        def work() -> tuple[int, int]:
+            with locks.hold(archive, 'update'):
+                return tidy.compress_raw_files(archive, files)
+
+        runs.set_running(True)
+        runs.current.value = 'Compressing raw.json files...'
+        window.page.update()
+        try:
+            count, saved = await asyncio.to_thread(work)
+        except locks.LockedError as exc:
+            window.lock_dialog(exc)
+            return
+        except OSError as exc:
+            window.error(f'Could not compress the raw.json files: {exc}')
+            return
+        finally:
+            runs.current.value = 'Ready'
+            runs.set_running(False)
+        runs.summary.value = (f'Compressed {count:,} raw.json files; the database is '
+                              f'{saved / 1e6:,.0f} MB smaller.')
+        window.page.update()
 
     # Setup: a first start, or a move to another computer or folder
 

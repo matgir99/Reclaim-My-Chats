@@ -7,7 +7,8 @@ Output contract (per chat):
     │                      # position they appear in the chat
     ├── chat.json          # canonical data plus metadata: format, provider
     │                      # timestamp, save time, state, Markdown file name
-    ├── raw.json           # the provider's response, when saved
+    ├── raw.json           # the provider's response, when saved (raw.json.gz,
+    │                      # gzip-compressed, with the compress_raw setting)
     └── images and attachments
 
 A folder belongs to exactly one chat: the id in its chat.json. Different
@@ -34,7 +35,9 @@ Markdown format:
 
 from __future__ import annotations
 
+import contextlib
 import errno
+import gzip
 import json
 import os
 import re
@@ -57,7 +60,9 @@ _WINDOWS_RESERVED = {'CON', 'PRN', 'AUX', 'NUL',
                      *(f'COM{i}' for i in range(1, 10)), *(f'LPT{i}' for i in range(1, 10))}
 _DATABASE_RESERVED = {'_ARCHIVED', '_DELETED'}
 CHAT_JSON = 'chat.json'
-_GENERATED = (CHAT_JSON, 'raw.json')
+RAW_JSON, RAW_GZ = 'raw.json', 'raw.json.gz'  # the provider's response, plain or compressed
+RAW_NAMES = (RAW_JSON, RAW_GZ)
+_GENERATED = (CHAT_JSON, *RAW_NAMES)
 _RAW_PLACEHOLDER = '<omitted: media bytes saved as files in this folder>'
 
 
@@ -329,10 +334,12 @@ def retire_previous(out_dir: Path, chat_id: str, previous_md: Path, current_md: 
     return True
 
 
-def write_raw(chat_dir: Path, obj, max_str: int = 200_000) -> Path:
+def write_raw(chat_dir: Path, obj, max_str: int = 200_000, *, compress: bool = False) -> Path:
     """Write raw.json: the provider's original response, with oversized
     (media/base64) string payloads replaced by a placeholder — images are
-    already saved as files, so duplicating them here is waste.
+    already saved as files, so duplicating them here is waste. With
+    `compress`, raw.json.gz instead (gzip; about a sixth of the size). The
+    chat's response saved the other way before is removed: one is kept.
     """
     def strip(o):
         if isinstance(o, str):
@@ -343,9 +350,42 @@ def write_raw(chat_dir: Path, obj, max_str: int = 200_000) -> Path:
             return {k: strip(v) for k, v in o.items()}
         return o
 
-    path = Path(chat_dir) / 'raw.json'
-    atomic_write_text(path, json.dumps(strip(obj), ensure_ascii=False, default=str))
+    data = json.dumps(strip(obj), ensure_ascii=False, default=str).encode('utf-8')
+    folder = Path(chat_dir)
+    path, other = ((folder / RAW_GZ, folder / RAW_JSON) if compress
+                   else (folder / RAW_JSON, folder / RAW_GZ))
+    atomic_write_bytes(path, gzip.compress(data, 6, mtime=0) if compress else data)
+    with contextlib.suppress(FileNotFoundError):
+        other.unlink()
     return path
+
+
+def read_raw(chat_dir: Path):
+    """The chat's saved response, from raw.json.gz or raw.json; None without one.
+    Raises OSError or ValueError for a file that cannot be read."""
+    folder = Path(chat_dir)
+    for name in (RAW_GZ, RAW_JSON):
+        path = folder / name
+        if path.is_file():
+            data = path.read_bytes()
+            return json.loads(gzip.decompress(data) if name == RAW_GZ else data)
+    return None
+
+
+def compress_raw(chat_dir: Path) -> int:
+    """Replace the chat's raw.json by raw.json.gz holding exactly the same bytes,
+    checked before raw.json is removed. Returns the bytes saved (0 without one)."""
+    folder = Path(chat_dir)
+    plain, packed_path = folder / RAW_JSON, folder / RAW_GZ
+    if not plain.is_file():
+        return 0
+    data = plain.read_bytes()
+    packed = gzip.compress(data, 6, mtime=0)
+    atomic_write_bytes(packed_path, packed)
+    if gzip.decompress(packed_path.read_bytes()) != data:
+        raise OSError(f'{packed_path} does not hold the same response; {plain} was kept')
+    plain.unlink()
+    return len(data) - len(packed)
 
 
 def _dump_chat_json(chat: Chat, chat_dir: Path, saved: list[dict], md_name: str,

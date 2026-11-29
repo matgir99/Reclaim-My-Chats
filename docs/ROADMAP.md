@@ -404,8 +404,11 @@ Performance and storage:
       errors and speed (12).
 - [x] Cache local providers' listings by file size and time (13; Claude Code: 0.52 s to
       0.001 s on the owner's 14 sessions; Codex and Antigravity are fast already).
-- [ ] An option to compress `raw.json`, or keep it only for chats that failed
-      to parse (14).
+- [x] An option to compress `raw.json`, or keep it only for chats that failed
+      to parse (14): compression, off by default (`compress_raw`; 390 MB of
+      `raw.json` in the owner's 691 MB database compress to about a sixth).
+      Keeping it only for failed chats was not built: compressed, every
+      chat's response stays available for a later parser fix.
 
 The window (26–31), done in the window PR (#70) on top of the stack:
 

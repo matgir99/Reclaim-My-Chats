@@ -12,6 +12,7 @@ reclaim doctor [--live]                  check settings, database, locks, browse
 reclaim install-browser                  download Chromium when no Chrome is installed
 reclaim capture <provider> URL [-o FILE] record one chat's sanitized responses
 reclaim tidy [--apply] [-o DIR]          preview or retire duplicate chat folders
+reclaim tidy --compress-raw [--apply]    preview or compress every raw.json (raw.json.gz)
 reclaim unlock                           remove a lock left by a run that has ended
 reclaim gui                              launch the desktop application
 reclaim --version                        version derived from Git tags

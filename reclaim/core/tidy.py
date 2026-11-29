@@ -1,10 +1,10 @@
-"""Find and retire duplicate folders for the same chat (`reclaim tidy`)."""
+"""Tidy the database (`reclaim tidy`): retire duplicate folders for the same
+chat, and compress every chat's raw.json (`--compress-raw`)."""
 
 from __future__ import annotations
 
 import argparse
 import contextlib
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -44,10 +44,8 @@ def _known_texts(keep_dir: Path) -> tuple[set[str], list[str]]:
         if isinstance(t, dict) and str(t.get('text') or '').strip()
     }
     raw_strings: set[str] = set()
-    raw_path = keep_dir / 'raw.json'
-    if raw_path.is_file():
-        with contextlib.suppress(OSError, ValueError):
-            _collect_strings(json.loads(raw_path.read_text(encoding='utf-8')), raw_strings)
+    with contextlib.suppress(OSError, ValueError):
+        _collect_strings(writer.read_raw(keep_dir), raw_strings)
     return turn_texts, list(raw_strings)
 
 
@@ -166,12 +164,55 @@ def retire_duplicates(db: Path, *, include_unique: bool = False) -> list[Duplica
     return retired
 
 
+def plain_raw_files(db: Path) -> list[Path]:
+    """Every chat's raw.json in the database that is not compressed yet."""
+    found: list[Path] = []
+    for dirname in database.PROVIDER_DIRS.values():
+        pdir = Path(db) / dirname
+        if pdir.is_dir():
+            found.extend(path for path in pdir.rglob(writer.RAW_JSON)
+                         if (path.parent / writer.CHAT_JSON).is_file())
+    return sorted(found)
+
+
+def compress_raw_files(db: Path, files: list[Path] | None = None) -> tuple[int, int]:
+    """Replace each chat's raw.json by raw.json.gz with the same content
+    (writer.compress_raw). Returns the files compressed and the bytes saved."""
+    count = saved = 0
+    for path in plain_raw_files(db) if files is None else files:
+        saved += writer.compress_raw(path.parent)
+        count += 1
+    return count, saved
+
+
+def _compress_command(db: Path, apply: bool) -> int:
+    files = plain_raw_files(db)
+    if not files:
+        print('Every raw.json in the database is compressed already.')
+        return 0
+    size = sum(path.stat().st_size for path in files) / 1e6
+    if not apply:
+        print(f'{len(files)} raw.json files take {size:,.0f} MB; compressed (raw.json.gz, the '
+              'same content) they usually take a fifth of that or less. Re-run with --apply '
+              'to compress them.')
+        return 0
+    with offline_session(db, 'tidy'):
+        count, saved = compress_raw_files(db, files)
+    print(f'Compressed {count} raw.json files; the database is {saved / 1e6:,.0f} MB smaller.')
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         prog='reclaim tidy',
-        description='Find duplicate folders for the same chat; pass --apply to retire stale copies.')
+        description='Find duplicate folders for the same chat; pass --apply to retire stale '
+                    'copies. With --compress-raw, compress every raw.json instead.')
     ap.add_argument('--apply', action='store_true',
-                    help='retire duplicate folders that have no unique turns')
+                    help='retire duplicate folders that have no unique turns '
+                         '(with --compress-raw: compress)')
+    ap.add_argument('--compress-raw', action='store_true',
+                    help="compress every chat's raw.json to raw.json.gz (the same content); "
+                         'set "compress_raw": true to save new ones that way')
     ap.add_argument('-o', '--output-dir', default=None,
                     help='database folder (default: the configured one)')
     args = ap.parse_args(argv)
@@ -180,6 +221,8 @@ def main(argv=None) -> int:
     if not state.usable:
         print(f'error: {state.message()}')
         return 2
+    if args.compress_raw:
+        return _compress_command(db, args.apply)
     copies = find_duplicates(db)
     if not copies:
         print('No duplicate chat folders found.')

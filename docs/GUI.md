@@ -60,7 +60,9 @@ safe duplicates while preserving copies that contain unique branch text
 (`reclaim tidy [--apply]`). With **Replace older copies of a chat automatically
 after an update** turned on in Settings, an update of every chat does the same
 by itself, and **Tidy duplicates** then lists only the copies it kept because
-they hold something the current copy lacks. **Archived & deleted** opens a review dialog for
+they hold something the current copy lacks. Turning on **Compress each chat's
+raw.json** in Settings saves new responses as `raw.json.gz` and offers to
+compress the ones saved before (`reclaim tidy --compress-raw --apply`). **Archived & deleted** opens a review dialog for
 chats in `_Archived` and `_Deleted` to open their folders, restore them to
 active folders, or permanently delete them after confirmation. When **Check for new chats** finds downloads or lifecycle moves (`_Archived`,
 `_Deleted`, or restores), the **Review updates** dialog shows any mass-change
