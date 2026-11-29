@@ -180,7 +180,7 @@ class ReclaimWindow:
             visible=False, key='release-notice')
         self.setup_banner_text = ft.Text(
             'New here or moving your database? Run First-run setup to choose providers, '
-            'folders, and browser.',
+            'folders, and browser; it also finds a database already on this computer.',
             color=ft.Colors.ON_PRIMARY_CONTAINER, key='setup-banner-text', expand=True)
         self.setup_banner = ft.Container(
             content=ft.Row([
@@ -421,8 +421,8 @@ class ReclaimWindow:
     def _settings(self, _=None) -> None:
         self.settings_dialogs.show_settings()
 
-    def _setup_wizard(self, _=None) -> None:
-        self.settings_dialogs.show_setup()
+    async def _setup_wizard(self, _=None) -> None:
+        await self.settings_dialogs.show_setup()
 
     async def _diagnostics(self, _=None) -> None:
         await self.diagnostics.show()

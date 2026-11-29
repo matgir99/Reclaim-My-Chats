@@ -370,8 +370,9 @@ Reliability and efficacy:
 - [ ] Turn `reclaim capture` recordings into regression tests for the web
       providers with the lowest coverage: Google AI Studio, Kimi, Claude,
       Gemini, ChatGPT (2).
-- [ ] First-run setup finds an existing database and login data folder and
-      offers to use them (4).
+- [x] First-run setup finds an existing database and login data folder and
+      offers to use them (4; `core/discover.py`; `reclaim doctor` lists them on a
+      first start).
 - [x] Run the unit tests on Python 3.13, and on Windows and macOS, weekly
       and in the release (6; 3.12 and 3.14 already ran on every PR).
 

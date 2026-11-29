@@ -12,6 +12,12 @@ such a row is on only when the program's folder exists; otherwise it reads
 *Not found on this computer*. On startup
 without settings or an initialized database, a **First-run setup** banner
 guides folder selection, Chrome detection, provider selection, and logging in.
+**Setup** first lists databases found elsewhere on this computer
+(`core/discover.py`: the installed app's data folder, and the home folder four
+levels deep, skipping hidden and tool folders, for up to two seconds), each
+with its chat count and the login data folder its settings use; **Use this**
+fills in both folders. On a first start, Diagnostics and `reclaim doctor`
+list them as *Found database*.
 When the settings list providers and another one is available (found on this
 computer, or added by an update), a banner names it with **Add** and **Not
 now**; either answer is remembered, so each provider is offered once, and a

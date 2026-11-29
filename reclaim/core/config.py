@@ -93,6 +93,11 @@ def default_root() -> Path:
     source = Path(__file__).resolve().parents[2]
     if not getattr(sys, 'frozen', False) and (source / '.git').exists():
         return source
+    return installed_home()
+
+
+def installed_home() -> Path:
+    """The data folder of an installed app: the OS's per-user data folder."""
     home = Path.home()
     if os.name == 'nt':
         base = Path(os.environ.get('LOCALAPPDATA') or home / 'AppData' / 'Local')

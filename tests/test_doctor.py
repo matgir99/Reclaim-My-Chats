@@ -50,6 +50,10 @@ class TestDoctor(unittest.TestCase):
     def setUp(self):
         self._temp = tempfile.TemporaryDirectory()
         self.root = Path(self._temp.name).resolve()  # macOS /var, Windows short names
+        # A first start's search for a database elsewhere finds nothing, whatever this computer holds.
+        nothing = patch.object(doctor.discover, 'find', return_value=[])
+        nothing.start()
+        self.addCleanup(nothing.stop)
 
     def tearDown(self):
         self._temp.cleanup()
@@ -63,6 +67,21 @@ class TestDoctor(unittest.TestCase):
         self.assertEqual(checks['Database'].status, doctor.INFO)  # created by the first update
         self.assertEqual(checks['Browser'].status, doctor.OK)
         self.assertFalse(any(c.status == doctor.PROBLEM for c in checks.values()))
+
+    def test_a_first_start_names_a_database_found_elsewhere(self):
+        found = [doctor.discover.Found(self.root / 'synced' / 'chats', 607,
+                                       self.root / 'checkout' / '.playwright-profile')]
+        with (patch.object(doctor.discover, 'find', return_value=found),
+              patch.object(doctor.browser, 'find_chrome', return_value='/usr/bin/chrome')):
+            checks = self.by_area(doctor.run_checks(self.root))
+        other = checks['Found database']
+        self.assertEqual(other.status, doctor.INFO)
+        self.assertIn('607 chats · login data', other.detail)
+        self.assertIn('"archive"', other.advice)
+        config.save(self.root, providers=['chatgpt'], archive=None)
+        database.init(self.root / 'chats')
+        with patch.object(doctor.discover, 'find', side_effect=AssertionError('not searched')):
+            doctor.run_checks(self.root)  # a database of its own: nothing is searched
 
     def test_fresh_nonexistent_root_reports_writable_log_file(self):
         fresh = self.root / 'fresh-user-data' / 'ReclaimMyChats'

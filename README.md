@@ -37,7 +37,10 @@ contain a browser or account credentials. Unsigned Windows and macOS builds
 may show their usual security prompts.
 
 The main window provides a **First-run setup** wizard (database and login
-folders, Chrome detection, enabled providers, and initial login) and a
+folders, Chrome detection, enabled providers, and initial login; it offers a
+database already on this computer, such as a source checkout's or one in a
+synced folder, with its login data folder, so a second install need not log
+in again; `reclaim doctor` lists them too) and a
 provider table with status chips and per-row **Log in** / **Review** buttons.
 It lets you select providers, update selected or all enabled providers, stop an
 active run after the current chat, check for updates without writing to the
