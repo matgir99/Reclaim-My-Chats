@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -12,6 +14,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from reclaim.core import database
 from reclaim.core.events import ProgressEvent
 from reclaim.core.service import ArchiveController
 from reclaim.providers import codex
@@ -226,6 +229,17 @@ class TestCodex(unittest.TestCase):
         warnings = [e.message for e in events if e.kind == 'warning']
         self.assertTrue(any('still being written' in w for w in warnings))
         self.assertIn('An answer.', self.md('Elsewhere', 'Indexed name'))
+
+    def test_an_archived_thread_asked_for_by_id_is_saved_as_archived(self):
+        ref = codex.SPEC.from_url(codex.SPEC.open(None), B)
+        self.assertEqual(ref.state, 'archived')
+        database.init(self.app / 'chats')
+        with contextlib.redirect_stdout(io.StringIO()):  # reclaim codex --url B
+            summary = ArchiveController(self.app).run_cli(
+                ['codex'], ['--url', B, '-o', str(self.base)], headers=False)
+        self.assertEqual(summary.exit_code, 0)
+        self.assertIn('Old answer.', self.md('_Archived', 'Old', 'old question'))
+        self.assertFalse((self.base / 'Old').exists())
 
     def test_without_codexs_database_names_come_from_the_threads(self):
         (self.root / 'state_5.sqlite').unlink()

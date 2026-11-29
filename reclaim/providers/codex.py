@@ -28,6 +28,7 @@ import binascii
 import json
 import os
 import re
+import sys
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,10 +41,10 @@ from . import sqlite_files
 from .agent_transcript import (Transcript, code, file_name, first_line_title,
                                project_name, short)
 
-try:  # Python 3.14
+if sys.version_info >= (3, 14):
     from compression import zstd
-except ImportError:  # pragma: no cover - Python 3.12 and 3.13: the backport
-    from backports import zstd  # type: ignore[no-redef]
+else:  # Python 3.12 and 3.13: the backport of the same module, installed only there
+    from backports import zstd  # pyright: ignore[reportMissingImports]
 
 PROVIDER = 'codex'
 ENV_DIR = 'RECLAIM_CODEX_DIR'
@@ -474,8 +475,7 @@ class Codex(engine.Provider):
             raise ValueError('give a Codex thread id (or the path of its rollout file)')
         for thread in self._threads(s):
             if thread.id == match.group(0):
-                return engine.ChatRef(id=thread.id, title=thread.title,
-                                      updated_at=thread.updated_at, data=thread)
+                return self._ref(thread)  # an archived thread stays archived
         raise RuntimeError(f'Codex has no thread {match.group(0)} on this computer')
 
     def fetch(self, s, ref: engine.ChatRef) -> engine.Fetched:

@@ -178,6 +178,32 @@ class TestClaudeCode(unittest.TestCase):
         chat, _ = claudecode.read_chat(session)
         self.assertEqual(chat.turns[-1].text, 'Nice printer.')
 
+    def test_a_subagent_path_gives_the_subagent_not_its_session(self):
+        session = claudecode.SPEC.open(None)
+        path = self.projects / SESSION / 'subagents' / 'agent-a1b2.jsonl'
+        self.assertEqual(claudecode.SPEC.from_url(session, str(path)).id, 'agent-a1b2')
+        self.assertEqual(claudecode.SPEC.from_url(session, SESSION).id, SESSION)
+        self.assertEqual(claudecode.SPEC.from_url(
+            session, str(self.projects / f'{SESSION}.jsonl')).id, SESSION)
+
+    def test_a_session_stopped_after_a_queued_message_keeps_it(self):
+        path = self.projects / f'{SESSION}.jsonl'
+        records = claudecode.read_records(path)
+        last = claudecode.chain(records)[-1]['uuid']
+        with open(path, 'a', encoding='utf-8') as fh:
+            fh.write(json.dumps({'type': 'attachment', 'uuid': 'q2', 'parentUuid': last,
+                                 'attachment': {'type': 'queued_command',
+                                                'commandMode': 'prompt',
+                                                'prompt': 'and the fax too'}}) + '\n')
+            fh.write(json.dumps({'type': 'attachment', 'uuid': 'n1', 'parentUuid': 'q2',
+                                 'attachment': {'type': 'queued_command',
+                                                'commandMode': 'task-notification',
+                                                'prompt': 'a background task finished'}}) + '\n')
+        session = next(s for s in claudecode.list_sessions(self.root) if s.id == SESSION)
+        chat, _ = claudecode.read_chat(session)
+        self.assertEqual(chat.turns[-1].role, 'user')
+        self.assertEqual(chat.turns[-1].text, 'and the fax too')
+
     def test_claude_codes_own_folder_setting_is_followed(self):
         with patch.dict(os.environ, {claudecode.ENV_DIR: '', 'CLAUDE_CONFIG_DIR': '/x/cc'}):
             self.assertEqual(claudecode.data_dir(), Path('/x/cc'))

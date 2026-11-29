@@ -86,11 +86,20 @@ def _conversational(record: dict, subagent: bool = False) -> bool:
             and isinstance(record.get('message'), dict))
 
 
+def _last_message(record: dict, subagent: bool) -> bool:
+    """A record the session can end with: a message, or one the user sent
+    while the agent was busy (a session stopped right after it ends there)."""
+    if _conversational(record, subagent):
+        return True
+    return (record.get('type') == 'attachment' and (subagent or not record.get('isSidechain'))
+            and bool(_queued(record)))
+
+
 def chain(records: list[dict], subagent: bool = False) -> list[dict]:
     """The records of the session as shown: from its last message back to the
     start along `parentUuid` (across a compaction, `logicalParentUuid`)."""
     by_id = {r['uuid']: r for r in records if isinstance(r.get('uuid'), str)}
-    leaf = next((r for r in reversed(records) if _conversational(r, subagent)), None)
+    leaf = next((r for r in reversed(records) if _last_message(r, subagent)), None)
     path, seen = [], set()
     while leaf is not None and id(leaf) not in seen:
         seen.add(id(leaf))
@@ -394,13 +403,16 @@ class ClaudeCode(engine.Provider):
                 for x in self._sessions(s)]
 
     def from_url(self, s, url: str) -> engine.ChatRef:
-        match = _ID.search(url.lower())
-        if not match:
+        # In a subagent's path the session's id comes first: the file's own is last.
+        found = _ID.findall(url.lower())
+        if not found:
             raise ValueError('give a Claude Code session id (or the path of its .jsonl file)')
+        wanted = found[-1]
         for x in self._sessions(s):
-            if x.id == match.group(0):
-                return engine.ChatRef(id=x.id, title=x.title, updated_at=x.updated_at, data=x)
-        raise RuntimeError(f'Claude Code has no session {match.group(0)} on this computer')
+            if x.id == wanted:
+                return engine.ChatRef(id=x.id, title=x.title, updated_at=x.updated_at, data=x,
+                                      project=x.project)
+        raise RuntimeError(f'Claude Code has no session {wanted} on this computer')
 
     def fetch(self, s, ref: engine.ChatRef) -> engine.Fetched:
         session = ref.data if isinstance(ref.data, Session) else self.from_url(s, ref.id).data
