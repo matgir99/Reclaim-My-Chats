@@ -92,7 +92,15 @@ class TestDoctor(unittest.TestCase):
         self.assertEqual(areas['Browser'].status, doctor.WARNING)
         text = doctor.report(checks)
         self.assertIn('PROBLEM  Settings', text)
-        self.assertIn('→ Install Google Chrome', text)
+        self.assertIn('→ Use Download Chromium in the window', text)
+
+    def test_a_flatpak_browser_is_reported_as_unusable(self):
+        with (patch.object(doctor.browser, 'find_chrome', return_value=None),
+              patch.object(doctor.browser, 'find_playwright_chromium', return_value=None),
+              patch.object(doctor.browser, 'flatpak_browser', return_value='Google Chrome')):
+            checks = self.by_area(doctor.run_checks(self.root))
+        self.assertEqual(checks['Browser'].status, doctor.WARNING)
+        self.assertIn('Only a Flatpak Google Chrome was found', checks['Browser'].detail)
 
     def test_playwright_chromium_fallback_is_reported_as_ok(self):
         with (patch.object(doctor.browser, 'find_chrome', return_value=None),

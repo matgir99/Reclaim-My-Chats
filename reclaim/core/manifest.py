@@ -111,7 +111,7 @@ def rebuild_records(out_dir: Path) -> dict:
     """Sync records reconstructed from the chat folders under `out_dir`.
 
     Uses each chat.json's id, provider timestamp, Markdown name, title,
-    project and state. A chat saved in two folders keeps the most recently
+    project, state and, for a chat read from local files, its computer. A chat saved in two folders keeps the most recently
     written one."""
     out_dir = Path(out_dir)
     records: dict[str, dict] = {}
@@ -136,6 +136,9 @@ def rebuild_records(out_dir: Path) -> dict:
             'project': (payload or {}).get('project'),
             'state': _inferred_state(payload, rel_parts),
         }
+        computer = (payload or {}).get('computer')
+        if computer:
+            records[cid]['computer'] = computer
     return records
 
 
@@ -332,7 +335,8 @@ def save_chat(chat: Chat, out_dir: Path, sync: SyncState, sync_id: str, updated_
     as a warning event (terminal or window, and the log) instead of ignored;
     the chat itself still counts as saved. Returns write_chat's stats plus
     'warnings'."""
-    stats = write_chat(chat, out_dir, updated_at=updated_at, state=state)
+    stats = write_chat(chat, out_dir, updated_at=updated_at, state=state,
+                       computer=computer if isinstance(computer, str) else None)
     warnings: list[str] = []
     if raw is not None:
         try:

@@ -23,9 +23,15 @@ install either to run the download.
 | Windows (portable zip) | `Reclaim-My-Chats-*-windows-x86_64.zip` | Extract it and open `ReclaimMyChats/ReclaimMyChats.exe` |
 | macOS (Apple Silicon & Intel) | `Reclaim-My-Chats-*-macos-{arm64,x86_64}.dmg` (or `.zip`) | Open the `.dmg` and drag `ReclaimMyChats.app` to Applications |
 
-Install Chrome or Chromium if the application reports that no browser is
-available. The first update of each provider may show a browser window for
-you to log in. Reclaim My Chats keeps that session in a local Playwright
+The web providers need Chrome or Chromium. Without one, the window offers
+**Download Chromium**: it downloads the Chromium build this version is made
+for, for your system and processor (about 200 MB, kept in the Playwright
+browser folder, `~/.cache/ms-playwright` on Linux), and uses it from then on.
+You can instead install Chrome, or enter another browser's location in
+**Settings**. On Linux, a Chrome or Chromium installed as a Flatpak cannot be
+used, because its sandbox cannot open the login data folder. Google
+Antigravity needs no browser. The first update of each provider may show a
+browser window for you to log in. Reclaim My Chats keeps that session in a local Playwright
 profile and uses it for subsequent updates. The desktop download does not
 contain a browser or account credentials. Unsigned Windows and macOS builds
 may show their usual security prompts.
@@ -103,6 +109,7 @@ reclaim init [FOLDER]                 # create a database (default: the configur
 reclaim unlock                        # remove a lock left by a run that has ended
 reclaim doctor                        # check settings, database, locks, browser, login data
 reclaim doctor --live                 # also log in to each provider and list its chats
+reclaim install-browser               # download Chromium when no Chrome is installed
 reclaim capture PROVIDER URL [-o FILE]  # record sanitized responses for one chat
 reclaim tidy [--apply] [-o DIR]       # preview or retire duplicate chat folders
 ```

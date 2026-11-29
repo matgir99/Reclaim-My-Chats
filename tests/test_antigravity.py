@@ -396,6 +396,22 @@ class TestProvider(unittest.TestCase):
                          {**self.records()[ID['untitled']], 'state': 'deleted',
                           'computer': 'laptop'})
 
+    def test_a_rebuilt_sync_record_still_names_the_computer(self):
+        """A lost or damaged sync file is rebuilt from the chats' chat.json files;
+        the computer must survive that, or the desktop would file the laptop's
+        conversations as deleted."""
+        self.fill()
+        with patch.object(engine, 'this_computer', return_value='laptop'):
+            self.assertEqual(self.update()[0], 0)
+        base = self.app / 'chats' / 'Google Antigravity'
+        (base / '.last_sync_antigravity.json').unlink()
+        self.assertEqual({r.get('computer') for r in self.records().values()}, {'laptop'})
+        for db in (self.store.root / 'conversations').glob('*.db'):
+            db.unlink()
+        with patch.object(engine, 'this_computer', return_value='desktop'):
+            _, preview = self.update('dry-run')
+        self.assertFalse([e for e in preview if 'would move' in e.message])
+
     def test_a_conversation_that_does_not_parse_fails_alone(self):
         self.fill()
         self.store.add(ID['broken'], [user('fine'), b'\x08\x0e\x2a\x05ab'], title='Broken')

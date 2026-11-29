@@ -273,6 +273,13 @@ expect on each system, and fixes reach users quickly.
       runs only when the repository variable `PYPI_PUBLISH` is `true` and
       Trusted Publishing is registered on `pypi.org` ([releasing](RELEASING.md)).
 - [x] Build-provenance attestations on release files.
+- [x] A computer without Chrome or Chromium (29 November 2026): the window
+      offers **Download Chromium**, which fetches the build the bundled
+      Playwright drives, for the system and processor, into Playwright's
+      browser folder (`reclaim install-browser` on the command line). The
+      packaged app also starts a Chromium already in that folder, and names a
+      Flatpak Chrome as unusable. Not bundled in the downloads: that would add
+      about 200 MB to each of them, also for everyone who has Chrome.
 - [ ] Later, if users need it: code signing for Windows and macOS (paid).
 
 Not planned: a Flatpak or Snap, whose sandbox blocks starting the

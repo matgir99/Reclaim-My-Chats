@@ -59,7 +59,7 @@ pyright --pythonpath .venv/bin/python reclaim tests scripts flet_integration
 | `reclaim/core/retry.py` | `send()` request policy and `recording()` capture recorder. |
 | `reclaim/core/events.py`, `render.py`, `progress.py` | `ProgressEvent` routing (`routed()`) and terminal/log/GUI rendering. |
 | `reclaim/core/database.py`, `locks.py`, `config.py`, `logs.py`, `status.py` | Database marker, lock files, `.reclaim.json` settings validation, run logs, offline status. |
-| `reclaim/core/writer.py`, `manifest.py`, `model.py`, `fsutil.py`, `batchexecute.py`, `browser.py`, `autostart.py` | Atomic chat folder writing, sync records, chat model, helpers, browser discovery/login wait, OS autostart/notifications. |
+| `reclaim/core/writer.py`, `manifest.py`, `model.py`, `fsutil.py`, `batchexecute.py`, `browser.py`, `chromium.py`, `autostart.py` | Atomic chat folder writing, sync records, chat model, helpers, browser discovery/login wait, Chromium download, OS autostart/notifications. |
 | `reclaim/core/doctor.py`, `capture.py`, `releases.py` | Offline/live diagnostics (`reclaim doctor [--live]`), response sanitization (`reclaim capture`), GitHub update checks. |
 | `reclaim/providers/` | Native providers (`chatgpt.py`, `chatgpt_references.py`, `claude.py`, `deepseek.py`, `googleaistudio.py`, `googlegemini.py`, `kimi.py`; `antigravity.py` and `antigravity_steps.py`, `claudecode.py` and `codex.py` (sharing `agent_transcript.py` and `sqlite_files.py`) read those programs' local files, no browser) and offline importers (`chatgpt_import.py`, `kept_vault.py`, `aistudio_files.py`). |
 | `reclaim/exporters/haevn_md.py` | Offline HAEVN Markdown archive exporter (`reclaim export haevn-md`). |

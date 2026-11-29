@@ -103,6 +103,14 @@ class _Controller:
         sink(ProgressEvent('run_completed', current=1, total=1, message='exit 0'))
         return RunSummary(((provider, 0),))
 
+    def install_browser(self, sink=None):
+        self.calls.append(([], 'install-browser'))
+        assert sink is not None
+        sink(ProgressEvent('notice', message='Downloaded 40% of 199.3 MiB'))
+        if self.fail:
+            raise gui.browser.BrowserUnavailableError('Chromium could not be downloaded: offline')
+        return '/cache/ms-playwright/chromium-1/chrome-linux64/chrome'
+
     def stop(self) -> None:
         self.stopped = True
 
@@ -126,6 +134,46 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         self.notify_patch.stop()
         self.temp.cleanup()
+
+    async def test_without_a_browser_the_window_offers_to_download_chromium(self):
+        with (patch.object(gui.browser, 'available', return_value=None),
+              patch.object(gui.browser, 'flatpak_browser', return_value='Google Chrome')):
+            await self.window.refresh_archive()
+        self.assertTrue(self.window.browser_banner.visible)
+        self.assertIn('Google Chrome is installed as a Flatpak',
+                      self.window.browser_banner_text.value)
+        self.assertIn(gui.chromium.SIZE, str(self.window.download_chromium_button.content))
+
+        found = '/cache/ms-playwright/chromium-1/chrome-linux64/chrome'
+        with patch.object(gui.browser, 'available', return_value=found):  # after it
+            await self.window._download_chromium()
+        self.assertEqual(self.controller.calls[-1], ([], 'install-browser'))
+        self.assertEqual(self.window.summary.value, f'Chromium is ready: {found}')
+        self.assertEqual(self.window.progress.value, 0.4)
+        self.assertIn('Downloaded 40% of 199.3 MiB', self.window.log.value)
+        self.assertFalse(self.window.browser_banner.visible)
+        self.assertFalse(self.window._running)
+
+    async def test_a_failed_chromium_download_is_reported_and_offered_again(self):
+        self.window.controller = _Controller(fail=True)
+        with patch.object(gui.browser, 'available', return_value=None):
+            await self.window._download_chromium()
+        self.assertIn('Chromium was not downloaded: Chromium could not be downloaded: offline',
+                      self.window.summary.value)
+        assert self.page.dialog is not None
+        self.assertEqual(self.page.dialog.title, 'Error')
+        self.assertTrue(self.window.browser_banner.visible)
+        self.assertFalse(self.window._running)
+
+    async def test_no_download_is_offered_when_no_enabled_provider_needs_a_browser(self):
+        self.window.enabled = ['antigravity']
+        with patch.object(gui.browser, 'available', return_value=None):
+            self.window._refresh_browser_banner()
+        self.assertFalse(self.window.browser_banner.visible)
+        self.window.enabled = ['chatgpt']
+        with patch.object(gui.browser, 'available', return_value='/usr/bin/chrome'):
+            self.window._refresh_browser_banner()
+        self.assertFalse(self.window.browser_banner.visible)
 
     async def test_opens_with_all_providers_and_archive_path(self):
         self.assertEqual(len(self.window.checks), len(gui.ALL_PROVIDERS))
@@ -759,6 +807,16 @@ class TestGuiLoginRequest(unittest.IsolatedAsyncioTestCase):
             assert fallback_dialog is not None
             self.assertIn('Playwright Chromium detected:',
                           fallback_dialog.content.content.controls[0].value)
+            page.pop_dialog()
+
+            with (patch.object(gui.browser, 'find_chrome', return_value=None),
+                  patch.object(gui.browser, 'find_playwright_chromium', return_value=None),
+                  patch.object(gui.browser, 'flatpak_browser', return_value='Google Chrome')):
+                window._setup_wizard()
+            flatpak_dialog = page.dialog
+            assert flatpak_dialog is not None
+            self.assertIn('Google Chrome is installed as a Flatpak',
+                          flatpak_dialog.content.content.controls[0].value)
             page.pop_dialog()
 
             with patch.object(gui.browser, 'find_chrome', return_value=r'C:\Program Files\Microsoft\Edge\Application\msedge.exe'):
