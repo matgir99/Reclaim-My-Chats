@@ -363,8 +363,8 @@ numbers in brackets are its findings. Roughly in order of value for effort.
 
 Reliability and efficacy:
 
-- [ ] A failed image or file download warns and is retried by the next
-      update, for every provider, through the engine (1).
+- [x] A failed image or file download warns and is retried by the next
+      updates (three at most), for every provider, through the engine (1).
 - [x] Offer providers newly found on the computer when the settings list
       providers explicitly, once per provider (3, 32; window PR #70).
 - [ ] Turn `reclaim capture` recordings into regression tests for the web

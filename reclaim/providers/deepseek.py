@@ -300,27 +300,37 @@ def materialize_attachments(page, chat: Chat, timeout_ms: int = 60000) -> int:
     """Download attachment bytes via the browser context (cookies + signed
     URLs). Validates responses: DeepSeek signed paths expire, and the server
     then returns the SPA HTML page instead of the file — such responses are
-    rejected (attachment stays link-only). Returns files downloaded."""
+    rejected (attachment stays link-only). One not downloaded stays a link,
+    and the next update tries again (`engine.missed`). Returns files downloaded."""
     ok = 0
     for turn in chat.turns:
         for att in turn.attachments:
             if att.data is not None or not att.source_url:
                 continue
-            try:
-                resp = page.request.get(att.source_url, timeout=timeout_ms)
-                if resp.status != 200:
-                    continue
-                body = resp.body()
-                ctype = (resp.headers.get('content-type') or '').lower()
-                if not body or 'text/html' in ctype or \
-                        body.lstrip()[:15].lower().startswith((b'<!doctype', b'<html')):
-                    continue  # expired signed URL -> SPA fallback page
-                att.data = body
+            problem = _download_attachment(page, att, timeout_ms)
+            if problem:
+                engine.missed(PROVIDER, f'attachment {att.filename} ({problem})')
+            else:
                 ok += 1
-            except Exception as e:
-                emit(None, 'warning', PROVIDER,
-                     message=f'attachment {att.filename} was not downloaded: {e}')
     return ok
+
+
+def _download_attachment(page, att: Attachment, timeout_ms: int) -> str:
+    """Fill `att.data` from its signed link; '' when done, else what went wrong."""
+    try:
+        resp = page.request.get(att.source_url, timeout=timeout_ms)
+        if resp.status != 200:
+            return f'HTTP {resp.status}'
+        body = resp.body()
+        ctype = (resp.headers.get('content-type') or '').lower()
+    except Exception as exc:
+        return str(exc) or type(exc).__name__
+    if not body:
+        return 'empty'
+    if 'text/html' in ctype or body.lstrip()[:15].lower().startswith((b'<!doctype', b'<html')):
+        return 'the link has expired'  # DeepSeek answers with its web page instead
+    att.data = body
+    return ''
 
 
 # ---------------------------------------------------------------------------

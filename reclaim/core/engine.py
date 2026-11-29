@@ -12,6 +12,7 @@ fix made here reaches every provider.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import threading
 import time
@@ -19,6 +20,7 @@ import traceback
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -33,6 +35,49 @@ if TYPE_CHECKING:  # lifecycle imports this module, so only the type is imported
     from .lifecycle import PlannedMove
 
 _stop = threading.local()
+
+# Files a provider could not save in the chat being fetched (see `missed`).
+_MISSED: ContextVar[list[str] | None] = ContextVar('missed_files', default=None)
+MISSED_ATTEMPTS = 3  # updates that try again to save a chat's missing files
+_ATTEMPT = re.compile(r' · \d+ files? not saved \((\d+) of \d+\)$')
+
+
+def missed(provider: str, what: str) -> None:
+    """One of the chat's files could not be downloaded or read this time;
+    `what` names it, with the reason when known ('image chart.png (HTTP 503)').
+
+    The provider saves the chat without it (as a link, or a note) and goes on.
+    During an update the engine then warns once for the chat and records a
+    version that the next update sees as changed, so it tries again, for at
+    most MISSED_ATTEMPTS updates. Elsewhere (a capture, an offline parse)
+    it is a warning."""
+    found = _MISSED.get()
+    if found is None:
+        emit(None, 'warning', provider, message=f'could not save {what}')
+    else:
+        found.append(what)
+
+
+def _missed_version(name: str, ref: ChatRef, version, sync: SyncState, missing: list[str],
+                    title: str, sink: EventSink):
+    """The version to record for a chat saved without some of its files: one
+    the next update sees as changed, until MISSED_ATTEMPTS updates have tried."""
+    previous = (sync.known(ref.id) or {}).get('updated_at')
+    found = (_ATTEMPT.search(previous) if isinstance(previous, str)
+             and previous.startswith(f'{version} · ') else None)
+    attempt = (int(found.group(1)) if found else 0) + 1
+    shown = ', '.join(missing[:5]) + (f' and {len(missing) - 5} more' if len(missing) > 5 else '')
+    them = 'it' if len(missing) == 1 else 'them'
+    if attempt > MISSED_ATTEMPTS:
+        emit(sink, 'warning', name, title, message=(
+            f'could not save {shown} in {MISSED_ATTEMPTS} updates; the chat is saved without '
+            f'{them} (Download everything again tries again)'))
+        return version
+    emit(sink, 'warning', name, title, message=(
+        f'could not save {shown} this time; the chat was saved without {them}, and the next '
+        f'update tries again ({attempt} of {MISSED_ATTEMPTS})'))
+    files = '1 file' if len(missing) == 1 else f'{len(missing)} files'
+    return f'{version} · {files} not saved ({attempt} of {MISSED_ATTEMPTS})'
 
 
 @contextmanager
@@ -468,8 +513,16 @@ def _download_one(provider: Provider, session, ref: ChatRef, index: int, total: 
     label = ref.title or ref.id
     t0 = time.time()
     try:
-        got = provider.fetch(session, ref)
+        collected = _MISSED.set([])
+        try:
+            got = provider.fetch(session, ref)
+            missing = list(_MISSED.get() or [])
+        finally:
+            _MISSED.reset(collected)
         version = ref.updated_at if got.version is None else got.version
+        if missing:
+            version = _missed_version(name, ref, version, sync, missing,
+                                      got.chat.title or label, sink)
         stats = save_chat(got.chat, out_dir, sync, ref.id, version,
                           got.raw if save_raw else None, sink=sink, provider=name,
                           state=ref.state,

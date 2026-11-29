@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from reclaim.core import browser, config, engine
-from reclaim.core.events import ProgressEvent
+from reclaim.core.events import ProgressEvent, routed
 from reclaim.core.manifest import SyncState
 from reclaim.core.model import Chat, Turn
 from reclaim.core.service import ArchiveController, RunSummary
@@ -113,6 +113,59 @@ class TestEngine(unittest.TestCase):
         self.provider.fetched.clear()
         self.run_engine()
         self.assertEqual(self.provider.fetched, ['b'])
+
+    def test_a_chat_saved_without_a_file_is_tried_again_three_times(self):
+        class _Missing(FakeProvider):
+            missing: frozenset[str] = frozenset()
+
+            def fetch(self, session, ref):
+                got = super().fetch(session, ref)
+                if ref.id in self.missing:
+                    engine.missed('fake', 'image chart.png (HTTP 503)')
+                return got
+
+        provider = _Missing({'a': ('Alpha', '1'), 'b': ('Beta', '1')})
+        provider.missing = frozenset({'b'})
+        self.provider = provider
+
+        def update() -> tuple[list[str], str, object]:
+            self.provider.fetched.clear()
+            code, out = self.run_engine()
+            self.assertEqual(code, 0)  # saved without the file: not a failure
+            return (self.provider.fetched, out,
+                    (SyncState(self.out, 'fake').known('b') or {}).get('updated_at'))
+
+        fetched, out, version = update()
+        self.assertEqual(fetched, ['a', 'b'])
+        self.assertIn('could not save image chart.png (HTTP 503) this time; the chat was saved '
+                      'without it, and the next update tries again (1 of 3)', out)
+        self.assertEqual(version, '1 · 1 file not saved (1 of 3)')
+        self.assertTrue((self.out / 'Beta' / 'Beta.md').exists())
+        for attempt in (2, 3):
+            fetched, out, version = update()
+            self.assertEqual(fetched, ['b'])  # only the chat with a missing file
+            self.assertEqual(version, f'1 · 1 file not saved ({attempt} of 3)')
+        fetched, out, version = update()  # the third retry: gives up, says so
+        self.assertEqual(fetched, ['b'])
+        self.assertIn('could not save image chart.png (HTTP 503) in 3 updates', out)
+        self.assertEqual(version, '1')
+        self.assertEqual(update()[0], [])  # and stays as it is
+
+        self.provider.chats['b'] = ('Beta', '2')  # changed at the provider: tried afresh
+        fetched, out, version = update()
+        self.assertEqual((fetched, version), (['b'], '2 · 1 file not saved (1 of 3)'))
+        provider.missing = frozenset()  # the file is there now
+        fetched, out, version = update()
+        self.assertEqual((fetched, version), (['b'], '2'))
+        self.assertNotIn('could not save', out)
+        self.assertEqual(update()[0], [])
+
+    def test_a_missed_file_outside_an_update_is_a_warning(self):
+        events: list[ProgressEvent] = []
+        with routed(events.append):
+            engine.missed('fake', 'attachment notes.pdf (HTTP 404)')
+        self.assertEqual([(e.kind, e.provider, e.message) for e in events],
+                         [('warning', 'fake', 'could not save attachment notes.pdf (HTTP 404)')])
 
     def test_url_and_no_match(self):
         code, _ = self.run_engine('--url', 'https://fake.test/c/zeta')

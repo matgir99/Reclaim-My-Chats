@@ -113,8 +113,9 @@ conversation's `brain/<id>/` folder in Antigravity, such as plans and reports)
 are saved in the chat's folder under a final **Artifacts** heading. An image
 that a message names only as a file is read from that file. A file that cannot
 be read (no permission, or locked), whether an artifact or such an image, is
-saved as a link to the file instead, with a warning, and the next update tries
-the chat again. An image file that is not there is saved as a link too, with a
+saved as a link to the file instead, with a warning, and the next updates try
+the chat again ([files that could not be saved](#files-that-could-not-be-saved)).
+An image file that is not there is saved as a link too, with a
 warning, and is saved once the file is there. `raw.json` holds every step
 decoded: its type, status and time, the text of messages and replies, where
 each image of a message is, the agent's thinking, tool names and arguments,
@@ -142,6 +143,20 @@ again only when one of them changed.
 Files written before November 2026 lack `format`, `provider_updated_at`,
 `saved_at`, `state` and `markdown` until the database is marked or the chat
 is saved again.
+
+## Files that could not be saved
+
+When a provider cannot download one of a chat's images or files (ChatGPT,
+Claude, DeepSeek, Kimi, Google AI Studio) or read it (Google Antigravity),
+the chat is saved without it, as a link to it (ChatGPT writes *[attachment
+could not be downloaded]* instead), and a warning names the file and why, for
+example *could not save image chart.png (HTTP 503) this time*. The chat's
+version in the sync record and its `provider_updated_at` then end in, for
+example, ` · 1 file not saved (1 of 3)`, which the next update sees as a
+change, so it fetches the chat again. When three updates in a row still could
+not save the file, the chat is recorded as saved with what it has and the
+warning says so; **Download everything again** (`--rebuild`) tries again, as
+does any change to the chat at the provider.
 
 ## Records
 
