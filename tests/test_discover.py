@@ -4,6 +4,7 @@ first start (core/discover.py). A fake home folder; nothing outside it is read."
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,9 +17,13 @@ from reclaim.core.writer import write_chat
 
 def fill(db: Path, chats: int) -> Path:
     database.init(db)
+    records = {}
     for i in range(chats):
-        write_chat(Chat(id=f'c{i}', title=f'Chat {i}', source_url='', provider='chatgpt',
-                        turns=[Turn('user', 'q')]), db / 'ChatGPT', updated_at='1')
+        stats = write_chat(Chat(id=f'c{i}', title=f'Chat {i}', source_url='', provider='chatgpt',
+                                turns=[Turn('user', 'q')]), db / 'ChatGPT', updated_at='1')
+        records[f'c{i}'] = {'updated_at': '1', 'md': stats['md'].name}
+    if records:  # chats are counted from the sync records
+        (db / 'ChatGPT' / '.last_sync_chatgpt.json').write_text(json.dumps(records))
     return db
 
 
@@ -59,6 +64,15 @@ class TestDiscover(unittest.TestCase):
         inside = fill(self.home / 'Sync' / 'chats', 2)
         fill(inside / 'ChatGPT' / 'nested', 1)  # a database is not entered
         self.assertEqual([f.database for f in self.find()], [inside])
+
+    @unittest.skipIf(os.name == 'nt' or os.geteuid() == 0, 'needs POSIX permissions, not root')
+    def test_a_folder_that_cannot_be_read_is_passed_over(self):
+        locked = self.home / 'locked'
+        (locked / 'inside').mkdir(parents=True)
+        reachable = fill(self.home / 'Sync' / 'chats', 1)
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o755)
+        self.assertEqual([f.database for f in self.find()], [reachable])
 
     def test_the_search_stops_at_its_time_limit(self):
         fill(self.home / 'Sync' / 'chats', 1)

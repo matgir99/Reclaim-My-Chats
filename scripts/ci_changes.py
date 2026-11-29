@@ -21,10 +21,13 @@ import sys
 
 TAG = re.compile(r'^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$')
 
-# A path counts when it starts with one of these.
-WINDOW = ('reclaim/gui', 'flet_integration/', 'pyproject.toml', 'uv.lock',
-          'scripts/apt_install.sh', 'scripts/ci_changes.py', '.github/actions/',
-          '.github/workflows/gui-test.yml')
+# A path counts when it starts with one of these. The window, and the core
+# modules its controls drive directly: the controller and its events, and the
+# settings its dialogs save.
+WINDOW = ('reclaim/gui', 'reclaim/core/service.py', 'reclaim/core/events.py',
+          'reclaim/core/render.py', 'reclaim/core/config.py', 'flet_integration/',
+          'pyproject.toml', 'uv.lock', 'scripts/apt_install.sh', 'scripts/ci_changes.py',
+          '.github/actions/', '.github/workflows/gui-test.yml')
 PACKAGE = ('reclaim/', 'desktop/', 'pyproject.toml', 'uv.lock',
            'scripts/pack_desktop.py', 'LICENSE')
 

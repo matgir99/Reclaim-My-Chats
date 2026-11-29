@@ -78,6 +78,10 @@ class TestDoctor(unittest.TestCase):
         self.assertEqual(other.status, doctor.INFO)
         self.assertIn('607 chats · login data', other.detail)
         self.assertIn('"archive"', other.advice)
+        with (patch.object(doctor.discover, 'find', side_effect=PermissionError('denied')),
+              patch.object(doctor.browser, 'find_chrome', return_value='/usr/bin/chrome')):
+            failed = self.by_area(doctor.run_checks(self.root))
+        self.assertEqual(failed['Found database'].detail, 'Could not look for one: denied')
         config.save(self.root, providers=['chatgpt'], archive=None)
         database.init(self.root / 'chats')
         with patch.object(doctor.discover, 'find', side_effect=AssertionError('not searched')):

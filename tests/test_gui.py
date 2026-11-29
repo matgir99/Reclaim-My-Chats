@@ -307,6 +307,15 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by_key(dialog, 'setup-archive').value, str(elsewhere))
         self.assertEqual(by_key(dialog, 'setup-profile').value, str(login))
 
+    async def test_setup_opens_when_the_search_fails(self):
+        with patch.object(discover, 'find', side_effect=PermissionError('denied')):
+            await self.window._setup_wizard()
+        dialog = self.page.dialog
+        assert dialog is not None
+        self.assertEqual(dialog.title, 'Setup Reclaim My Chats')
+        with self.assertRaises(LookupError):
+            by_key(dialog, 'setup-found-0')
+
     async def test_turning_on_compression_offers_to_compress_the_saved_raw_files(self):
         from reclaim.core import writer
         from reclaim.core.model import Chat, Turn

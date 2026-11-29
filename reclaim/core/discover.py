@@ -11,13 +11,14 @@ and the login data folder. It only reads; nothing is changed.
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import config, database, status
+from . import config, database
 
 DEPTH = 4         # folder levels below the home folder that are searched
 BUDGET = 2.0      # seconds the search may take
@@ -43,6 +44,12 @@ def _same(a: Path, b: Path) -> bool:
         return False
 
 
+def _is_file(path: Path) -> bool:
+    """Whether `path` is a file; False also when it cannot be looked at (a
+    folder the user may not read: pathlib raises then before Python 3.14)."""
+    return os.path.isfile(path)
+
+
 def _folders(start: Path, depth: int, deadline: float):
     """`start` and the folders below it, nearest first, to `depth` levels,
     skipping hidden and tool folders and not entering a database."""
@@ -50,15 +57,18 @@ def _folders(start: Path, depth: int, deadline: float):
     while queue and time.monotonic() < deadline:
         folder, level = queue.popleft()
         yield folder
-        if level >= depth or (folder / database.MARKER).is_file():
+        if level >= depth or _is_file(folder / database.MARKER):
             continue
         try:
             entries = sorted(os.scandir(folder), key=lambda e: e.name)
         except OSError:
             continue
         for entry in entries:
-            if (entry.name.startswith('.') or entry.name in _SKIP
-                    or not entry.is_dir(follow_symlinks=True)):
+            try:
+                if (entry.name.startswith('.') or entry.name in _SKIP
+                        or not entry.is_dir(follow_symlinks=True)):
+                    continue
+            except OSError:
                 continue
             queue.append((Path(entry.path), level + 1))
 
@@ -67,16 +77,30 @@ def _from_home(home: Path) -> tuple[Path, Path | None] | None:
     """The database and login data folder a Reclaim My Chats folder's settings name."""
     try:
         db, profile = config.archive_root(home), config.profile_root(home)
-    except config.SettingsError:
+    except (config.SettingsError, OSError):
         return None
-    return db, profile if profile.is_dir() else None
+    return db, profile if os.path.isdir(profile) else None
+
+
+def _usable(db: Path) -> bool:
+    try:
+        return database.inspect(db).usable
+    except OSError:
+        return False
 
 
 def _chats(db: Path) -> int:
-    try:
-        return sum(i.chats + i.archived_chats + i.deleted_chats for i in status.scan(db))
-    except OSError:
-        return 0
+    """The chats a database holds, from its sync records (one small file per
+    provider; the chat folders are not read)."""
+    count = 0
+    for provider, folder in database.PROVIDER_DIRS.items():
+        try:
+            records = json.loads((db / folder / f'.last_sync_{provider}.json')
+                                 .read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        count += len(records) if isinstance(records, dict) else 0
+    return count
 
 
 def find(root: Path, *, search: Path | None = None, depth: int = DEPTH,
@@ -87,24 +111,24 @@ def find(root: Path, *, search: Path | None = None, depth: int = DEPTH,
     deadline = time.monotonic() + budget
     homes, databases = [config.installed_home()], []
     for folder in _folders(search or Path.home(), depth, deadline):
-        if (folder / config.CONFIG_NAME).is_file():
+        if _is_file(folder / config.CONFIG_NAME):
             homes.append(folder)
-        if (folder / database.MARKER).is_file():
+        if _is_file(folder / database.MARKER):
             databases.append(folder)
     profiles: dict[Path, tuple[Path | None, Path]] = {}
     for home in homes:
         named = None if _same(home, root) else _from_home(home)
-        if named and database.inspect(named[0]).usable:
+        if named and _usable(named[0]):
             profiles.setdefault(named[0].resolve(), (named[1], home))
             databases.append(named[0])
     try:
         own = config.archive_root(root)
-    except config.SettingsError:
+    except (config.SettingsError, OSError):
         own = config.default_archive(root)
     found: dict[Path, Found] = {}
     for db in databases:
         key = db.resolve()
-        if key in found or _same(db, own) or not database.inspect(db).usable:
+        if key in found or _same(db, own) or not _usable(db):
             continue
         profile, home = profiles.get(key, (None, None))
         found[key] = Found(db, _chats(db), profile, home)

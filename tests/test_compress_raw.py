@@ -64,6 +64,27 @@ class TestCompressRaw(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in folder.iterdir()), ['raw.json'])
         self.assertIsNone(writer.read_raw(self.root))
 
+    def test_with_both_files_the_newer_one_is_read(self):
+        folder = self.root / 'chat'
+        folder.mkdir()
+        writer.write_raw(folder, {'version': 'old'}, compress=True)
+        (folder / 'raw.json').write_text('{"version": "new"}')  # an older app saved it again
+        os.utime(folder / 'raw.json.gz', ns=(1, 1))
+        self.assertEqual(writer.read_raw(folder), {'version': 'new'})
+        os.utime(folder / 'raw.json', ns=(1, 1))
+        os.utime(folder / 'raw.json.gz', ns=(2, 2))
+        self.assertEqual(writer.read_raw(folder), {'version': 'old'})
+
+    def test_only_files_still_plain_are_counted(self):
+        saved = [writer.write_chat(chat(f'c{i}', f'Chat {i}'), self.out, updated_at='1')
+                 for i in range(2)]
+        for stats in saved:
+            writer.write_raw(stats['dir'], RESPONSE)
+        listed = tidy.plain_raw_files(self.db)
+        writer.write_raw(saved[0]['dir'], RESPONSE, compress=True)  # an update since the listing
+        count, _ = tidy.compress_raw_files(self.db, listed)
+        self.assertEqual(count, 1)
+
     def test_an_update_saves_it_compressed_when_the_setting_is_on(self):
         config.save(self.root, providers=['chatgpt'], archive=None, compress_raw=True)
         args = engine.parse_args(_Provider(), ['-o', str(self.out)])

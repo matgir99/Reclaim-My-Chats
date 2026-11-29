@@ -93,7 +93,11 @@ def _database_checks(root: Path) -> list[Check]:
 def _found_checks(root: Path) -> list[Check]:
     """Databases elsewhere on this computer, for a first start that may want one."""
     checks = []
-    for found in discover.find(root):
+    try:
+        found_here = discover.find(root)
+    except Exception as exc:  # an extra: the other checks go on
+        return [Check('Found database', INFO, f'Could not look for one: {exc}')]
+    for found in found_here:
         login = f' · login data {found.profile}' if found.profile else ''
         checks.append(Check('Found database', INFO, f'{found.database} · {found.chats:,} chats{login}',
                             'To use it: Setup in the window, or set "archive" (and "profile") '
