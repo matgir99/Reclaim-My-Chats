@@ -11,6 +11,7 @@ Usage:
   reclaim status [-o DIR]                  offline database overview
   reclaim init [DIR]                       create a database (default: the configured folder)
   reclaim doctor [--live]                  check settings, database, locks, browser, logins
+  reclaim install-browser                  download Chromium when no Chrome is installed
   reclaim capture <provider> URL [-o FILE] record one chat's sanitized responses
   reclaim tidy [--apply] [-o DIR]          preview or retire duplicate chat folders
   reclaim unlock                           remove a lock left by a run that has ended
@@ -260,8 +261,28 @@ def _capture(rest: list[str]) -> int:
     return 0
 
 
+def _install_browser(rest: list[str]) -> int:
+    import argparse
+    from .core import browser, chromium, config, service
+    from .core.render import TerminalRenderer
+    ap = argparse.ArgumentParser(
+        prog='reclaim install-browser',
+        description=f'Download the Chromium this version uses ({chromium.SIZE}), for a '
+                    'computer without a usable Chrome or Chromium. It is saved in the '
+                    'Playwright browser folder; other browsers there are kept.')
+    ap.parse_args(rest)
+    try:
+        path = service.ArchiveController(config.default_root()).install_browser(
+            TerminalRenderer(sys.stdout))
+    except browser.BrowserUnavailableError as exc:
+        print(f'error: {exc}', file=sys.stderr)
+        return 2
+    return 0 if path else 130
+
+
 COMMANDS = {
     '--version': _version,
+    'install-browser': _install_browser,
     'all': _run_all,
     'init': _init,
     'unlock': _unlock,

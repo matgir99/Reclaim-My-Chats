@@ -62,7 +62,7 @@ class TestApplicationConfig(unittest.TestCase):
                   patch('reclaim.core.browser.find_playwright_chromium', return_value=None),
                   patch('reclaim.core.browser.flatpak_browser', return_value=None)):
                 with self.assertRaisesRegex(browser.BrowserUnavailableError,
-                                            'Install Chrome or Chromium'):
+                                            'Use Download Chromium in the window'):
                     browser.launch(fake, profile_dir=Path(temp) / 'profile')
 
     def test_a_packaged_app_falls_back_to_the_cached_playwright_chromium(self):
@@ -97,7 +97,7 @@ class TestApplicationConfig(unittest.TestCase):
                 self.assertEqual(browser.flatpak_browser(), 'Google Chrome')
                 message = browser.no_browser_message()
             self.assertIn('Google Chrome is installed as a Flatpak', message)
-            self.assertIn('Install Chrome or Chromium', message)
+            self.assertIn('reclaim install-browser', message)
             with (patch.object(browser.sys, 'platform', 'darwin'),
                   patch.dict('os.environ', {'XDG_DATA_HOME': temp})):
                 self.assertIsNone(browser.flatpak_browser())

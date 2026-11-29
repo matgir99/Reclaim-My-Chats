@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Protocol, TypeVar
 
 if TYPE_CHECKING:
     import flet as ft
@@ -18,7 +20,7 @@ else:
     except ImportError:  # The CLI intentionally has no GUI dependency.
         ft = None
 
-from .core import autostart, browser, config, database, doctor, lifecycle, locks, logs, releases, render, status, tidy
+from .core import autostart, browser, chromium, config, database, doctor, lifecycle, locks, logs, releases, render, status, tidy
 from .core.events import EventSink, ProgressEvent
 from .core.service import (ALL_PROVIDERS, ArchiveController, BusyOperationError, RunSummary,
                            present, uses_browser)
@@ -33,6 +35,8 @@ DISPLAY_NAMES = {
     'antigravity': 'Google Antigravity',
 }
 # Events about one chat: they move the progress bar and the status line.
+T = TypeVar('T')
+
 CHAT_PROGRESS = frozenset({'chat_started', 'chat_skipped', 'chat_completed',
                            'chat_planned', 'error'})
 
@@ -48,9 +52,17 @@ class Controller(Protocol):
     def capture(self, provider: str, url: str, sink: EventSink | None = None,
                 destination: Path | None = None) -> RunSummary: ...
 
+    def install_browser(self, sink: EventSink | None = None) -> str | None: ...
+
     def stop(self) -> None: ...
 
     def bring_browser_forward(self) -> bool: ...
+
+
+def _percent(text: str) -> float | None:
+    """The share done in a download progress line such as '40% of 199.3 MiB'."""
+    found = re.search(r'(\d+)%', text)
+    return min(1.0, int(found.group(1)) / 100) if found else None
 
 
 def configured_providers(root: Path) -> list[str]:
@@ -127,8 +139,10 @@ def _browser_status_text(root: Path) -> str:
     sandboxed = browser.flatpak_browser()
     if sandboxed:
         return (f'{sandboxed} is installed as a Flatpak, which this app cannot use — '
-                'install Chrome from google.com/chrome or Chromium, or enter its path below.')
-    return 'No Chrome or Chromium found — install Chrome or enter its path below.'
+                'use Download Chromium in the main window, install Chrome from '
+                'google.com/chrome, or enter a browser\'s path below.')
+    return ('No Chrome or Chromium found — use Download Chromium in the main window, '
+            'install Chrome, or enter its path below.')
 
 
 class ReclaimWindow:
@@ -156,6 +170,7 @@ class ReclaimWindow:
         self._capture_url = ''
         self._running = False
         self._stopping = False
+        self._downloading = False
         self._log_lines: list[str] = []
         self._provider_index = 0
         self._provider_count = 1
@@ -260,6 +275,7 @@ class ReclaimWindow:
             ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
             bgcolor=ft.Colors.PRIMARY_CONTAINER, padding=12, border_radius=8,
             visible=False, key='setup-banner')
+        self.browser_banner = self._browser_banner()
         self.notice_text = ft.Text('', selectable=True, key='notice-text',
                                    color=ft.Colors.ON_ERROR_CONTAINER)
         self.notice_actions = ft.Row([], wrap=True, key='notice-actions')
@@ -297,6 +313,7 @@ class ReclaimWindow:
                 ft.Text('Save and synchronize your AI conversations in a local database'),
                 self.release_notice,
                 self.setup_banner,
+                self.browser_banner,
                 self.notice,
                 self.login_banner,
                 ft.Divider(),
@@ -350,6 +367,7 @@ class ReclaimWindow:
         else:
             self._show_database_problem(state)
         self.setup_banner.visible = config.needs_first_run_setup(self.root) and not self.blocked
+        self._refresh_browser_banner()
         self._refresh_provider_rows(infos, preserve_prefixes)
         self.page.update()
 
@@ -519,6 +537,7 @@ class ReclaimWindow:
         # Settings cannot be edited while the settings file itself is broken.
         self.settings_button.disabled = self._running or self.settings_error is not None
         self.setup_button.disabled = self._running
+        self.download_chromium_button.disabled = self._running
         self.tidy_button.disabled = busy
         self.review_states_button.disabled = busy
         self.page.update()
@@ -544,7 +563,8 @@ class ReclaimWindow:
             return
         self._stopping = True
         self.stop_button.disabled = True
-        self.current.value = 'Stopping after current chat...'
+        self.current.value = ('Stopping the download...' if self._downloading
+                              else 'Stopping after current chat...')
         self.controller.stop()
         self.page.update()
 
@@ -615,6 +635,10 @@ class ReclaimWindow:
             self.progress.value = event.current / event.total
         elif kind == 'run_completed':
             self.progress.value = 1
+        elif kind == 'notice' and self._downloading:
+            share = _percent(event.message)
+            if share is not None:
+                self.progress.value = share
 
     def _show_status_line(self, event: ProgressEvent, name: str) -> None:
         """The line under the buttons: what the run is doing now."""
@@ -627,6 +651,8 @@ class ReclaimWindow:
             self.current.value = f'{name}: {event.message}'
         elif kind in CHAT_PROGRESS and event.title:
             self.current.value = f'{name}: {event.title}'
+        elif kind == 'notice' and self._downloading:
+            self.current.value = f'Chromium: {event.message}'
 
     def _completed_row_status(self, event: ProgressEvent) -> str | None:
         row = self.provider_status.get(event.provider)
@@ -720,6 +746,19 @@ class ReclaimWindow:
                        only_ids: list[str] | None = None,
                        no_login_wait: bool = False) -> RunSummary:
         """Run in a worker thread, showing its events as they arrive."""
+        def execute(sink: EventSink) -> RunSummary:
+            wait_ctx = browser.no_login_wait() if no_login_wait else contextlib.nullcontext()
+            with wait_ctx:
+                if mode == 'capture':
+                    return self.controller.capture(providers[0], url, sink)
+                if only_ids is not None:
+                    return self.controller.run(providers, mode, sink, only_ids=only_ids)
+                return self.controller.run(providers, mode, sink)
+
+        return await self._stream(execute)
+
+    async def _stream(self, work: Callable[[EventSink], T]) -> T:
+        """`work` in a worker thread, its events shown as they arrive."""
         queue: asyncio.Queue[ProgressEvent | None] = asyncio.Queue()
         loop = asyncio.get_running_loop()
 
@@ -728,15 +767,9 @@ class ReclaimWindow:
                 with contextlib.suppress(RuntimeError):
                     loop.call_soon_threadsafe(queue.put_nowait, item)
 
-        def execute() -> RunSummary:
-            wait_ctx = browser.no_login_wait() if no_login_wait else contextlib.nullcontext()
+        def execute() -> T:
             try:
-                with wait_ctx:
-                    if mode == 'capture':
-                        return self.controller.capture(providers[0], url, enqueue)
-                    if only_ids is not None:
-                        return self.controller.run(providers, mode, enqueue, only_ids=only_ids)
-                    return self.controller.run(providers, mode, enqueue)
+                return work(enqueue)
             finally:
                 # Use the same thread-safe channel as events so completion
                 # cannot overtake progress/error messages still in transit.
@@ -747,6 +780,64 @@ class ReclaimWindow:
             self._run_events.append(event)
             self._event(event)
         return await task
+
+    # A computer without a usable browser
+
+    def _browser_banner(self):
+        self.browser_banner_text = ft.Text('', color=ft.Colors.ON_TERTIARY_CONTAINER,
+                                           key='browser-banner-text', expand=True)
+        self.download_chromium_button = ft.FilledButton(
+            f'Download Chromium ({chromium.SIZE})', on_click=self._download_chromium,
+            key='download-chromium')
+        return ft.Container(
+            content=ft.Row([self.browser_banner_text, self.download_chromium_button,
+                            ft.Button('Choose a browser', on_click=self._settings,
+                                      key='choose-browser')], wrap=True),
+            bgcolor=ft.Colors.TERTIARY_CONTAINER, padding=12, border_radius=8,
+            visible=False, key='browser-banner')
+
+    def _refresh_browser_banner(self) -> None:
+        """Offer to download Chromium while an enabled provider needs a browser
+        and none is found."""
+        needed = any(uses_browser(name) for name in self.enabled)
+        missing = needed and browser.available(self.root) is None
+        if missing:
+            sandboxed = browser.flatpak_browser()
+            found = (f'{sandboxed} is installed as a Flatpak, which this app cannot use.'
+                     if sandboxed else 'No Chrome or Chromium was found.')
+            self.browser_banner_text.value = (
+                f'{found} The web providers need a browser: Reclaim My Chats can download '
+                'Chromium for this computer, or you can choose a browser in Settings.')
+        self.browser_banner.visible = missing
+
+    async def _download_chromium(self, _=None) -> None:
+        if self._running or self.controller.busy:
+            self._error('Another operation is already running.')
+            return
+        self._downloading = True
+        self._set_running(True)
+        self._run_events = []
+        self._log_lines.clear()
+        self.log.value = ''
+        self.summary.value = ''
+        self.progress.value = 0
+        self.current.value = 'Downloading Chromium...'
+        self.page.update()
+        try:
+            path = await self._stream(self.controller.install_browser)
+        except Exception as exc:
+            self.summary.value = f'Chromium was not downloaded: {exc}'
+            self._append_log(self.summary.value)
+            self._error(str(exc))
+        else:
+            self.summary.value = (f'Chromium is ready: {path}' if path
+                                  else 'The Chromium download was stopped.')
+            self.current.value = 'Ready'
+        finally:
+            self._downloading = False
+            self._set_running(False)
+            self._refresh_browser_banner()
+            self.page.update()
 
     def _maybe_show_review_dialog(self, providers: list[str]) -> None:
         planned, warnings = _review_items([e for e in self._run_events if e.provider in providers])

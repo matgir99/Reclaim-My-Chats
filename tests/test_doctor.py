@@ -92,7 +92,7 @@ class TestDoctor(unittest.TestCase):
         self.assertEqual(areas['Browser'].status, doctor.WARNING)
         text = doctor.report(checks)
         self.assertIn('PROBLEM  Settings', text)
-        self.assertIn('→ Install Google Chrome', text)
+        self.assertIn('→ Use Download Chromium in the window', text)
 
     def test_a_flatpak_browser_is_reported_as_unusable(self):
         with (patch.object(doctor.browser, 'find_chrome', return_value=None),

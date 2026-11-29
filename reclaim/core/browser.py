@@ -228,10 +228,16 @@ def flatpak_browser() -> str | None:
     return None
 
 
+def available(root: Path | None = None) -> str | None:
+    """The browser a run would start, or None when there is none."""
+    return find_chrome(root) or find_playwright_chromium()
+
+
 def no_browser_message() -> str:
     """Why no browser can start, and how to fix it."""
-    fix = ('Install Chrome or Chromium for this computer, or enter the location of one '
-           'in Settings (or set RECLAIM_CHROME_PATH), then retry.')
+    fix = ('Use Download Chromium in the window (or run: reclaim install-browser), or '
+           'install Chrome or Chromium, then retry. A browser elsewhere can be entered '
+           'in Settings (or set RECLAIM_CHROME_PATH).')
     sandboxed = flatpak_browser()
     if sandboxed:
         return (f'{sandboxed} is installed as a Flatpak, which Reclaim My Chats cannot use: '
