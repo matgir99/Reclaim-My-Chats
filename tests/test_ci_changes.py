@@ -46,6 +46,7 @@ class TestCiChanges(unittest.TestCase):
         docs = self.change('docs/GUI.md', 'reclaim/core/engine.py')
         self.assertEqual(self.run_script('window', base, docs), 'window=false')
         for path in ('reclaim/gui.py', 'reclaim/gui/settings.py', 'uv.lock',
+                     'reclaim/core/service.py', 'reclaim/core/config.py',
                      'flet_integration/tests/test_app.py'):
             with self.subTest(path=path):
                 head = self.change(path)

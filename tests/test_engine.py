@@ -160,6 +160,19 @@ class TestEngine(unittest.TestCase):
         self.assertNotIn('could not save', out)
         self.assertEqual(update()[0], [])
 
+    def test_without_a_timestamp_a_missed_file_promises_no_retry(self):
+        class _Undated(FakeProvider):
+            def fetch(self, session, ref):
+                engine.missed('fake', 'image chart.png (HTTP 503)')
+                return super().fetch(session, ref)
+
+        self.provider = _Undated({'a': ('Alpha', None)})
+        code, out = self.run_engine()
+        self.assertEqual(code, 0)
+        self.assertIn('could not save image chart.png (HTTP 503); the chat was saved without it '
+                      '(Download everything again tries again)', out)
+        self.assertIsNone((SyncState(self.out, 'fake').known('a') or {}).get('updated_at'))
+
     def test_a_missed_file_outside_an_update_is_a_warning(self):
         events: list[ProgressEvent] = []
         with routed(events.append):
