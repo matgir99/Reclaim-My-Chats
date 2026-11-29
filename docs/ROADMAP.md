@@ -402,7 +402,8 @@ Performance and storage:
 
 - [ ] Try two or three downloads at once on one web provider, measuring
       errors and speed (12).
-- [ ] Cache local providers' listings by file size and time (13).
+- [x] Cache local providers' listings by file size and time (13; Claude Code: 0.52 s to
+      0.001 s on the owner's 14 sessions; Codex and Antigravity are fast already).
 - [ ] An option to compress `raw.json`, or keep it only for chats that failed
       to parse (14).
 

@@ -33,6 +33,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ..core import engine
+from ..core.filecache import FileCache
 from ..core.model import Chat
 from .agent_transcript import (Transcript, code, file_name, first_line_title,
                                project_name, short)
@@ -313,35 +314,53 @@ def _version(path: Path, records: list[dict]) -> str:
     return f'{last} · {path.stat().st_size} bytes'
 
 
-def _session(path: Path, records: list[dict], parent: Session | None = None) -> Session | None:
-    subagent = parent is not None
+def _summary(path: Path, subagent: bool) -> dict | None:
+    """What the listing needs from a session file (JSON, kept in the listing's
+    cache); None for a file without a conversation."""
+    records = read_records(path)
     if not any(_conversational(r, subagent) for r in records):
         return None
-    cwd = next((r['cwd'] for r in records if isinstance(r.get('cwd'), str)), '')
-    title = _title(records, subagent)
+    return {'cwd': next((r['cwd'] for r in records if isinstance(r.get('cwd'), str)), ''),
+            'title': _title(records, subagent),
+            'version': _version(path, records),
+            'labels': {} if subagent else _labels(records)}
+
+
+def _session(path: Path, summary: dict | None, parent: Session | None = None) -> Session | None:
+    if summary is None:
+        return None
+    cwd, title = summary['cwd'], summary['title']
     if parent is not None:
         label = parent.labels.get(path.stem) or title or 'subagent'
         title = f'{label} (subagent)'
     return Session(id=path.stem, path=path, title=title or '(untitled)',
                    project=project_name(cwd) if parent is None else parent.project,
-                   updated_at=_version(path, records), cwd=cwd,
+                   updated_at=summary['version'], cwd=cwd,
                    parent=parent.id if parent is not None else '',
                    parent_title=parent.title if parent is not None else '',
-                   labels=_labels(records) if parent is None else {})
+                   labels=dict(summary['labels']))
 
 
-def list_sessions(root: Path) -> list[Session]:
-    """Every session (and subagent) in the projects folder, newest first."""
+def list_sessions(root: Path, cache: FileCache | None = None) -> list[Session]:
+    """Every session (and subagent) in the projects folder, newest first. With
+    a cache, a file that has not changed since the last listing is not read."""
+    def summary(path: Path, subagent: bool) -> dict | None:
+        if cache is None:
+            return _summary(path, subagent)
+        return cache.get(path, lambda: _summary(path, subagent))
+
     sessions: list[Session] = []
     for path in sorted((root / 'projects').glob('*/*.jsonl')):
-        session = _session(path, read_records(path))
+        session = _session(path, summary(path, False))
         if session is None:
             continue
         sessions.append(session)
         for child in sorted((path.parent / path.stem / 'subagents').glob('agent-*.jsonl')):
-            sub = _session(child, read_records(child), session)
+            sub = _session(child, summary(child, True), session)
             if sub is not None:
                 sessions.append(sub)
+    if cache is not None:
+        cache.save()
     return sorted(sessions, key=lambda s: s.updated_at, reverse=True)
 
 
@@ -387,7 +406,7 @@ class ClaudeCode(engine.Provider):
 
     def _sessions(self, s) -> list[Session]:
         if s.sessions is None:
-            s.sessions = list_sessions(s.root)
+            s.sessions = list_sessions(s.root, FileCache('claudecode-sessions'))
         return s.sessions
 
     def listing_text(self) -> str:
