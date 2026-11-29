@@ -241,6 +241,21 @@ class TestCodex(unittest.TestCase):
         self.assertIn('Old answer.', self.md('_Archived', 'Old', 'old question'))
         self.assertFalse((self.base / 'Old').exists())
 
+    def test_a_parent_thread_is_read_once_for_all_its_subagents(self):
+        day = self.root / 'sessions' / '2026' / '11' / '01'
+        second = '01a10000-0000-7000-8000-0000000000c2'
+        shutil.copy(day / f'rollout-2026-11-01T10-30-00-{C}.jsonl.zst',
+                    day / f'rollout-2026-11-01T10-31-00-{second}.jsonl.zst')
+        con = sqlite3.connect(self.root / 'state_5.sqlite')
+        source = con.execute('SELECT source FROM threads WHERE id = ?', (C,)).fetchone()[0]
+        con.execute('INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    (second, '', '/home/u/Home Build', '', '', '', 0, source, 150))
+        con.commit()
+        con.close()
+        with patch.object(codex, 'told', wraps=codex.told) as reads:
+            self.assertEqual(self.update()[0], 0)
+        self.assertEqual(reads.call_count, 1)
+
     def test_without_codexs_database_names_come_from_the_threads(self):
         (self.root / 'state_5.sqlite').unlink()
         titles = {t.id: t.title for t in codex.list_threads(self.root)}
