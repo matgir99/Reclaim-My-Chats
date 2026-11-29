@@ -110,6 +110,19 @@ Run `reclaim <provider> --help` for `--skip`, `--limit`, `--log`, `--no-raw`,
 provider is disabled in settings; `reclaim all` uses the configured provider
 list.
 
+### Which chats are saved
+
+The six web services are read from your account: an update saves every chat
+in it, whichever computer, phone or app you used. Google Antigravity keeps its
+conversations only on the computer where they ran, so Reclaim My Chats saves
+the ones on the computer it runs on. To save those of several computers, run
+it on each of them with the same database (for example a synced folder). Each
+conversation records the computer it was read from, so a run on one computer
+never files another computer's conversations as deleted.
+
+Claude Code and Codex sessions are not saved: the Claude provider saves your
+claude.ai chats, and the ChatGPT provider your chatgpt.com conversations.
+
 ### Google Antigravity
 
 Antigravity (the desktop app, its Visual Studio Code extension, and its `agy`
@@ -132,7 +145,8 @@ says which client the conversation came from. A conversation started by
 another one (a subagent) is saved too, titled as Antigravity shows it, with
 the instructions it received and the report it sent back. When a conversation
 disappears from Antigravity's folder (deleted in Antigravity, or by
-`agy conversations clean`), its saved copy moves to `_Deleted/`. Conversations
+`agy conversations clean`), its saved copy moves to `_Deleted/`; only a run on
+the computer it was read from does that. Conversations
 that early versions of the desktop app saved as encrypted `.pb` files cannot
 be read; a run reports how many there are.
 

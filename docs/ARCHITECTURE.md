@@ -49,7 +49,11 @@ exception: it answers HTTP 200 for a chat that does not exist, with business
 code 1 and the message "invalid chat session id" in the reply, and only that
 exact answer counts (`deepseek._is_missing_chat`). Antigravity has no
 requests: a conversation is deleted when its file is gone from Antigravity's
-folder.
+folder. Those files are only on the computer where the conversation ran, so
+the engine records that computer with each chat of a provider that reads
+local files (`manifest.this_computer`, the `computer` field of the sync
+record) and never asks the provider about a chat saved from another computer
+(`engine._confirm_callback`): one database can be shared by several computers.
 
 Antigravity keeps each conversation as a SQLite file whose `steps` table holds
 one protobuf message per step. `providers/antigravity_steps.py` reads that

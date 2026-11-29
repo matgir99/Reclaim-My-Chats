@@ -25,7 +25,8 @@ from typing import TYPE_CHECKING, Any
 
 from . import config
 from .events import EventSink, emit, resolve, routed
-from .manifest import KEEP, SyncState, finish_run, report_dry_run, save_chat, stats_text
+from .manifest import (KEEP, SyncState, finish_run, report_dry_run, save_chat, stats_text,
+                       this_computer)
 from .model import Chat
 
 if TYPE_CHECKING:  # lifecycle imports this module, so only the type is imported here
@@ -182,11 +183,21 @@ def run_session(provider: Provider, page, args, sink: EventSink | None = None) -
         return _session(provider, page, args, sink)
 
 
-def _confirm_callback(provider: Provider, session) -> Callable[[str], str] | None:
+def _confirm_callback(provider: Provider, session,
+                      records: dict[str, dict]) -> Callable[[str], str] | None:
+    """The provider's answer for a saved chat missing from its listing. A chat
+    read from another computer's files is kept: this computer cannot know."""
     confirm_api = getattr(provider, 'confirm_status', None)
     if not callable(confirm_api):
         return None
-    return lambda cid: str(confirm_api(session, cid))
+    here = this_computer()
+
+    def confirm(cid: str) -> str:
+        saved_on = (records.get(cid) or {}).get('computer')
+        if saved_on and saved_on != here:
+            return 'unconfirmed'
+        return str(confirm_api(session, cid))
+    return confirm
 
 
 def _move_summary(moves) -> tuple[str, str]:
@@ -294,7 +305,7 @@ def _run_lifecycle(provider: Provider, session, refs: list[ChatRef], out_dir: Pa
     lplan = lifecycle.plan_lifecycle(
         out_dir, provider.name, refs, sync,
         archived_refs=archived,
-        confirm=_confirm_callback(provider, session),
+        confirm=_confirm_callback(provider, session, sync.records()),
         stop=should_stop,
         provider_obj=provider, session=session,
     )
@@ -424,7 +435,8 @@ def _download_one(provider: Provider, session, ref: ChatRef, index: int, total: 
         version = ref.updated_at if got.version is None else got.version
         stats = save_chat(got.chat, out_dir, sync, ref.id, version,
                           got.raw if save_raw else None, sink=sink, provider=name,
-                          state=ref.state)
+                          state=ref.state,
+                          computer=KEEP if provider.uses_browser else this_computer())
         detail = got.detail or f'assets: {stats["images"] + stats["docs"]}'
         emit(sink, 'chat_completed', name, got.chat.title or label, index, total,
              stats_text(stats), f'{detail} · {time.time() - t0:.1f}s')

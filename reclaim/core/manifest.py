@@ -19,6 +19,7 @@ from __future__ import annotations
 import enum
 import json
 import os
+import socket
 import time
 from pathlib import Path
 from typing import ClassVar
@@ -255,12 +256,14 @@ class SyncState:
 
     def mark(self, chat_id: str, updated_at, md_path: str, *,
              title: str | None = None, project: str | None | _Keep = KEEP,
-             state: str = 'active'):
+             state: str = 'active', computer: str | _Keep = KEEP):
         """Record a written chat and save at once; retire its previous
         folder if it moved. Read-only states only update memory.
 
         `project` is the project the chat was saved in; None records that it
-        is in none (a chat moved out of its project), KEEP keeps the record's."""
+        is in none (a chat moved out of its project), KEEP keeps the record's.
+        `computer` names the computer whose files a chat was read from (only
+        providers reading this computer's files set it); KEEP keeps the record's."""
         out_dir = self.path.parent
         current = Path(md_path)
         prev = self._state.get(chat_id) or {}
@@ -277,11 +280,14 @@ class SyncState:
             stored = str(current)
         resolved_title = title if title is not None else prev.get('title')
         resolved_project = prev.get('project') if project is KEEP else project
+        resolved_computer = prev.get('computer') if computer is KEEP else computer
         entry: dict = {'updated_at': updated_at, 'md': stored, 'state': state}
         if resolved_title is not None:
             entry['title'] = resolved_title
         if resolved_project is not None:
             entry['project'] = resolved_project
+        if resolved_computer is not None:
+            entry['computer'] = resolved_computer
         self._state[chat_id] = entry
         self.save()
 
@@ -311,9 +317,15 @@ def finish_run(out_dir: Path, provider: str, results: list[dict], started: float
     return 0 if ok == len(results) else 2
 
 
+def this_computer() -> str:
+    """This computer's name, as recorded with chats read from its files (and
+    in lock files)."""
+    return socket.gethostname()
+
+
 def save_chat(chat: Chat, out_dir: Path, sync: SyncState, sync_id: str, updated_at,
               raw=None, *, sink: EventSink | None = None, provider: str = '',
-              state: str = 'active') -> dict:
+              state: str = 'active', computer: str | _Keep = KEEP) -> dict:
     """Save one downloaded chat: its folder, raw.json and sync record.
 
     Shared by every provider. A raw.json that cannot be written is reported
@@ -330,7 +342,7 @@ def save_chat(chat: Chat, out_dir: Path, sync: SyncState, sync_id: str, updated_
     for warning in warnings:
         emit(sink, 'warning', provider, chat.title, message=warning)
     sync.mark(sync_id, updated_at, str(stats['md']),
-              title=chat.title, project=chat.project, state=state)
+              title=chat.title, project=chat.project, state=state, computer=computer)
     stats['warnings'] = warnings
     return stats
 

@@ -134,7 +134,14 @@ is saved again.
 
 Each provider's `.last_sync_<provider>.json` maps chat IDs to provider
 timestamps, Markdown paths (relative to the provider folder), titles, project
-names, and states (`active`, `archived`, or `deleted`).
+names, and states (`active`, `archived`, or `deleted`). For a provider that
+reads files on this computer (Google Antigravity), a record also names the
+computer the chat was read from (`computer`, its network name). A run on
+another computer keeps such a chat where it is when it is missing there, so
+several computers can save into one database; only a run on the same
+computer files it as deleted. Records saved before that (v3.3.9) name no
+computer and are checked like this computer's. A computer that is renamed
+no longer files its earlier chats as deleted.
 Default update mode skips entries classified as unchanged. A chat whose title
 or project changed at the provider is downloaded again even when its
 timestamp did not change, so a chat moved into or out of a project moves to
