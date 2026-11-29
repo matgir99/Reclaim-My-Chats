@@ -71,9 +71,14 @@ def _database_checks(root: Path) -> list[Check]:
         return [Check('Database', PROBLEM, state.message(),
                       'Connect the drive or synced folder, or choose another folder in '
                       'Settings (reclaim init creates a new database).')]
-    chats = sum(info.chats for info in status.scan(path))
+    infos = status.scan(path)
+    total = sum(i.chats + i.archived_chats + i.deleted_chats for i in infos)
+    stored = [f'{n:,} {state_name}' for n, state_name in
+              ((sum(i.archived_chats for i in infos), 'archived'),
+               (sum(i.deleted_chats for i in infos), 'deleted')) if n]
+    counted = f'{total:,} chats' + (f' ({", ".join(stored)})' if stored else '')  # as the window counts
     note = '' if state.kind == 'ready' else ' · made by an earlier version; the next update marks it'
-    checks = [Check('Database', OK, f'{path} · {chats:,} chats{note}')]
+    checks = [Check('Database', OK, f'{path} · {counted}{note}')]
     if not os.access(path, os.W_OK):
         checks.append(Check('Database', PROBLEM, f'{path} is read-only for this user.',
                             'Give your user write access to the folder.'))

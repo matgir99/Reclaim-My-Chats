@@ -664,6 +664,22 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(chosen, ['chatgpt'])
         self.assertEqual(unknown, ['gemini'])
 
+    def test_offered_providers_are_remembered_and_checked(self):
+        config.save(self.root, providers=['chatgpt'], archive=None)
+        here = {'chatgpt', 'claudecode', 'codex'}
+        self.assertEqual(config.not_offered(self.root, ['chatgpt', 'kimi', 'claudecode', 'codex'],
+                                            lambda p: p in here), ['claudecode', 'codex'])
+        config.record_offer(self.root, ['claudecode'], enable=True)
+        config.record_offer(self.root, ['codex'], enable=False)
+        data = config.load(self.root)
+        self.assertEqual(data['providers'], ['chatgpt', 'claudecode'])
+        self.assertEqual(data['offered_providers'], ['claudecode', 'codex'])
+        self.assertEqual(config.not_offered(self.root, ['chatgpt', 'claudecode', 'codex'],
+                                            lambda p: True), [])
+        (self.root / config.CONFIG_NAME).write_text('{"offered_providers": "codex"}')
+        with self.assertRaisesRegex(config.SettingsError, 'offered_providers'):
+            config.load(self.root)
+
     def test_invalid_json_stops_instead_of_running_everything(self):
         # Falling back to defaults would silently enable every provider and
         # use the default database instead of the configured one.

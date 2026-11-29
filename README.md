@@ -45,7 +45,7 @@ database, confirm changes in **Review updates**, manage **Archived & deleted**
 chats, retire duplicates with **Tidy duplicates**, inspect **Diagnostics**, bring a
 browser window awaiting login forward, inspect progress and errors, and open or
 change the database folder. **Download everything again** fetches every selected
-conversation again and overwrites its copy in the database. **Check for updates**
+conversation again and overwrites its copy in the database. **Check for new chats**
 contacts the providers to list conversations, but does not write to the database.
 
 See [GUI usage and testing](docs/GUI.md) for settings, profile migration,
@@ -255,10 +255,12 @@ checkout or another data folder. In the GUI, **Settings** configures enabled pro
 optional login data folder (for reusing login sessions from a checkout without
 copying cookies), the Kimi region (`international` or `mainland`), an optional
 Chrome or Chromium executable path, the manual login wait (two minutes by default), whether to
-check for updates on startup without blocking on logins, whether to start
+check for new chats on startup without blocking on logins, whether to start
 the app at system login, and whether an update replaces older copies of a chat
 automatically (off by default; an older copy is removed only when everything it
-says is in the current copy). Desktop notifications are sent when merges
+says is in the current copy). When the settings list providers and another one
+becomes available (found on the computer, or added by an update), the window
+offers to add it, once: the answer is kept in `offered_providers`. Desktop notifications are sent when merges
 complete unless `RECLAIM_NO_NOTIFY=1` is set. Environment variables
 (`RECLAIM_KIMI_URL`, `RECLAIM_CHROME_PATH`, `RECLAIM_LOGIN_TIMEOUT`)
 remain available as overrides, and `RECLAIM_ANTIGRAVITY_DIR` names

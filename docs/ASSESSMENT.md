@@ -181,3 +181,9 @@ opening it on the desktop.
 33. **Code:** the window is one class of 1,535 lines (finding 15), and its
     tests find settings fields by position, so adding a provider shifts them
     (it happened with #68).
+34. **A banner that could not be drawn.** The *Download Chromium* banner
+    (#66) put a text that fills the remaining width inside a row that wraps;
+    Flutter cannot lay that out, and the window drew a grey error box instead
+    of the banner, on exactly the computers that need it. Unit tests check
+    controls, not layout, so only the screenshots found it (fixed in #70).
+    Every window change should be looked at this way before it is merged.

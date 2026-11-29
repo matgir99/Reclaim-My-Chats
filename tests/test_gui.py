@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+from functools import partial
 import unittest
 from io import StringIO
 from pathlib import Path
@@ -59,6 +60,22 @@ class _Page:
         previous = self.dialog
         self.dialog = None
         return previous
+
+
+def by_key(root, key: str) -> Any:
+    """The control under `root` (a dialog, row or container) with this key."""
+    stack = [root]
+    while stack:
+        control = stack.pop()
+        if getattr(control, 'key', None) == key:
+            return control
+        for attr in ('content', 'controls', 'actions'):
+            child = getattr(control, attr, None)
+            if isinstance(child, list):
+                stack.extend(child)
+            elif child is not None and not isinstance(child, str):
+                stack.append(child)
+    raise LookupError(key)
 
 
 class _Controller:
@@ -239,16 +256,15 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         dialog = self.page.dialog
         assert dialog is not None
         assert dialog.actions is not None
-        controls = dialog.content.content.controls
-        n = len(gui.ALL_PROVIDERS)  # a heading, then a row per provider
-        controls[1].controls[0].value = False         # Google AI Studio
-        controls[n + 4].value = 'mainland'            # Kimi region
-        controls[n + 5].value = '/usr/bin/chrome'     # Chrome location
-        controls[n + 6].value = '180'                 # Login wait
-        controls[n + 7].value = True                  # Check on startup
-        controls[n + 8].value = True                  # Start at login
-        self.assertFalse(controls[n + 9].value)       # Replace older copies: off
-        controls[n + 9].value = True                  # Replace older copies
+        field = partial(by_key, dialog)
+        field('settings-googleaistudio').value = False
+        field('settings-kimi-region').value = 'mainland'
+        field('settings-chrome-path').value = '/usr/bin/chrome'
+        field('settings-login-timeout').value = '180'
+        field('settings-check-on-startup').value = True
+        field('settings-start-at-login').value = True
+        self.assertFalse(field('settings-retire-older-copies').value)
+        field('settings-retire-older-copies').value = True
         with patch.object(gui.autostart, 'set_autostart') as set_auto:
             await dialog.actions[1].on_click(None)
         set_auto.assert_called_once_with(True)
@@ -420,7 +436,7 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lifecycle.list_state_chats(db), [])
 
     async def test_plain_labels_version_release_notice_and_separate_check_status(self):
-        self.assertEqual(self.window.dry_run.content, 'Check for updates')
+        self.assertEqual(self.window.dry_run.content, 'Check for new chats')
         self.assertEqual(self.window.rebuild.content, 'Download everything again')
         self.assertTrue(bool(self.window.version_text.value))
         self.assertFalse(self.window.release_notice.visible)
@@ -437,9 +453,65 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
             present=True, chats=2, chat_folders=2,
             last_sync='2026-11-01 10:00:00',
             last_checked='2026-11-17 12:00:00')
-        text = gui.status_text(info)
-        self.assertIn('last download 2026-11-01 10:00:00', text)
-        self.assertIn('last checked 2026-11-17 12:00:00', text)
+        now = gui.datetime(2026, 11, 17, 18, 0)
+        self.assertEqual(gui.status_text(info, now), '2 chats · updated 1 Nov 10:00 · '
+                                                     'checked today 12:00')
+        details = gui.status_details(info)
+        self.assertIn('Last download: 2026-11-01 10:00:00', details)
+        self.assertIn('Last checked: 2026-11-17 12:00:00', details)
+
+    async def test_status_lines_are_short_with_the_rest_in_the_tooltip(self):
+        now = gui.datetime(2026, 11, 29, 18, 0)
+        self.assertEqual(gui.when('2026-11-29 09:05:00', now), 'today 09:05')
+        self.assertEqual(gui.when('2026-11-28 23:59:00', now), 'yesterday 23:59')
+        self.assertEqual(gui.when('2026-03-03 10:00:00', now), '3 Mar 10:00')
+        self.assertEqual(gui.when('2025-03-03 10:00:00', now), '3 Mar 2025')
+        self.assertEqual(gui.when('soon', now), 'soon')
+        info = gui.status.ProviderStatus(
+            provider='codex', dir='x', present=True, chats=48, chat_folders=58,
+            archived_chats=9, last_sync='2026-11-29 15:15:25',
+            last_checked='2026-11-29 15:15:25', last_run={'ok': 55, 'failed': 2},
+            last_error='disk full')
+        self.assertEqual(gui.status_text(info, now),
+                         '48 chats · 1 older copies · 9 archived · updated today 15:15 · '
+                         '2 failed last time · last attempt failed')
+        details = gui.status_details(info)
+        self.assertIn('Last run: 55 saved, 2 failed', details)
+        self.assertIn('Last attempt failed: disk full', details)
+        empty = gui.status.ProviderStatus(provider='kimi', dir='x', present=False)
+        self.assertEqual(gui.status_text(empty, now), 'No chats saved yet')
+
+    async def test_providers_found_later_are_offered_once(self):
+        web = [p for p in gui.ALL_PROVIDERS if gui.uses_browser(p)]
+        gui.config.save(self.root, providers=web, archive=None)
+        await self.window.refresh_archive()
+        self.assertTrue(self.window.offer_banner.visible)
+        self.assertIn('Not in your providers yet: Google Antigravity, Claude Code and Codex, '
+                      'found on this computer.', self.window.offer_text.value)
+        await by_key(self.window.offer_banner, 'enable-offered').on_click(None)
+        saved = gui.config.load(self.root)
+        self.assertEqual(saved['providers'], [*web, 'antigravity', 'claudecode', 'codex'])
+        self.assertEqual(saved['offered_providers'], ['antigravity', 'claudecode', 'codex'])
+        self.assertFalse(self.window.offer_banner.visible)
+        self.assertIn('codex', self.window.enabled)
+        self.assertIn('Added Google Antigravity, Claude Code and Codex', self.window.summary.value)
+
+    async def test_a_declined_provider_is_not_offered_again(self):
+        gui.config.save(self.root, providers=['chatgpt', 'claude'], archive='elsewhere')
+        await self.window.refresh_archive()
+        offered = list(self.window._offered)
+        self.assertIn('codex', offered)
+        await by_key(self.window.offer_banner, 'dismiss-offered').on_click(None)
+        saved = gui.config.load(self.root)
+        self.assertEqual(saved['providers'], ['chatgpt', 'claude'])
+        self.assertEqual(saved['archive'], 'elsewhere')  # other settings kept
+        self.assertEqual(saved['offered_providers'], sorted(offered))
+        await self.window.refresh_archive()
+        self.assertFalse(self.window.offer_banner.visible)
+
+    async def test_without_a_providers_list_nothing_is_offered(self):
+        await self.window.refresh_archive()
+        self.assertFalse(self.window.offer_banner.visible)
 
     async def test_failure_is_visible(self):
         self.controller.fail = True
@@ -595,8 +667,7 @@ class TestGuiSafeguards(unittest.IsolatedAsyncioTestCase):
         window._settings()
         dialog = self.page.dialog
         assert dialog is not None and dialog.actions is not None
-        archive_row = dialog.content.content.controls[len(gui.ALL_PROVIDERS) + 1]
-        archive_row.controls[0].value = str(new_folder)
+        by_key(dialog, 'settings-archive').value = str(new_folder)
         await dialog.actions[1].on_click(None)  # Save
         confirm = self.page.dialog
         assert confirm is not None and confirm.actions is not None

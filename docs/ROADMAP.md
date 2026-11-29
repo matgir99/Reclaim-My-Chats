@@ -365,8 +365,8 @@ Reliability and efficacy:
 
 - [ ] A failed image or file download warns and is retried by the next
       update, for every provider, through the engine (1).
-- [ ] Offer providers newly found on the computer when the settings list
-      providers explicitly, once per provider (3, 32).
+- [x] Offer providers newly found on the computer when the settings list
+      providers explicitly, once per provider (3, 32; window PR #70).
 - [ ] Turn `reclaim capture` recordings into regression tests for the web
       providers with the lowest coverage: Google AI Studio, Kimi, Claude,
       Gemini, ChatGPT (2).
@@ -406,13 +406,13 @@ Performance and storage:
 - [ ] An option to compress `raw.json`, or keep it only for chats that failed
       to parse (14).
 
-The window (26–31), in the window PR on top of the #65–#68 stack:
+The window (26–31), done in the window PR (#70) on top of the stack:
 
-- [ ] Title, version and buttons on one line, tagline under the title.
-- [ ] Short provider status lines with the details in a tooltip.
-- [ ] Settings and Setup list the providers in a wrapping grid.
-- [ ] Diagnostics counts the chats the way the window does.
-- [ ] "Check for new chats" instead of "Check for updates".
+- [x] Title, version and buttons on one line, tagline under the title.
+- [x] Short provider status lines with the details in a tooltip.
+- [x] Settings and Setup list the providers in a wrapping grid.
+- [x] Diagnostics counts the chats the way the window does.
+- [x] "Check for new chats" instead of "Check for updates".
 
 New features (19–25), each its own decision:
 
