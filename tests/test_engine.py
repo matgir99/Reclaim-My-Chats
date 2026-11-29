@@ -27,7 +27,7 @@ class FakeProvider(engine.Provider):
     description = 'A provider for tests.'
     pace = 0.0
 
-    def __init__(self, chats: dict[str, tuple[str, str]], failing=()):
+    def __init__(self, chats: dict[str, tuple[str, str | None]], failing=()):
         self.chats = chats          # id -> (title, updated_at)
         self.failing = set(failing)
         self.fetched: list[str] = []
