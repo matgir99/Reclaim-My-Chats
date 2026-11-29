@@ -12,6 +12,7 @@ Read in this order:
 6. [`docs/GUI.md`](docs/GUI.md) — the desktop window and its tests.
 7. [`docs/UPSTREAM_REVIEW.md`](docs/UPSTREAM_REVIEW.md) — provider formats and upstream reference projects.
 8. [`docs/CLI_REDESIGN.md`](docs/CLI_REDESIGN.md) — CLI contract and offline modes.
+9. [`docs/ASSESSMENT.md`](docs/ASSESSMENT.md) — the November 2026 engineering assessment behind the roadmap's Phase 6.
 
 If local files exist in `docs/status_and_plan/` from August 2026 (`v3.0.0`), they are out of date; do not plan from them. A current local `docs/status_and_plan/HANDOVER.md` (when present) tracks local handover state and stays gitignored.
 

@@ -355,3 +355,71 @@ Decided on 29 November 2026 not to build for now:
   commands per thread).
 - The text of Codex's messages between agents: Codex keeps it encrypted, in
   the subagent's file and in the parent's; the chat says so.
+
+## Phase 6. Improvements from the November 2026 assessment
+
+Goal: act on the [assessment of 29 November 2026](ASSESSMENT.md); the
+numbers in brackets are its findings. Roughly in order of value for effort.
+
+Reliability and efficacy:
+
+- [ ] A failed image or file download warns and is retried by the next
+      update, for every provider, through the engine (1).
+- [ ] Offer providers newly found on the computer when the settings list
+      providers explicitly, once per provider (3, 32).
+- [ ] Turn `reclaim capture` recordings into regression tests for the web
+      providers with the lowest coverage: Google AI Studio, Kimi, Claude,
+      Gemini, ChatGPT (2).
+- [ ] First-run setup finds an existing database and login data folder and
+      offers to use them (4).
+- [ ] Run the unit tests on Python 3.12 and 3.13, and on Windows and macOS,
+      at least weekly or in the release (6).
+
+Waste and cost (CI is about 2,000 job-minutes a month; GitLab Free has 400) (10):
+
+- [ ] Flet GUI tests only when the window, Flet pins or device tests change,
+      and in the release.
+- [ ] Desktop packaging on PRs: Linux only; all four systems in the release.
+- [ ] CodeQL weekly and on `main` only.
+- [ ] No second CI run on the push to `develop` after a PR's run.
+- [ ] A release only when the package changed (not for documentation), or
+      on demand.
+- [ ] CI for PRs into any branch, so stacked PRs are checked (18).
+
+Organisation:
+
+- [ ] Split `gui.py` into the main view, the provider table, the dialogs and
+      the run controller; tests find controls by key, not position (15, 33).
+- [ ] Let the engine supply each provider module's `build_parser`,
+      `parse_args`, `run_session` and `main`; build Antigravity's turns with
+      `agent_transcript.py` (16).
+- [ ] Rename `CLI_REDESIGN.md` to `CLI.md`; move the format notes out of
+      `UPSTREAM_REVIEW.md`; keep finished roadmap phases short (17).
+- [ ] Run the `code-review` skill before opening a PR (18).
+- [ ] Pin GitHub Actions to commit SHAs, kept current by Dependabot (8).
+
+Performance and storage:
+
+- [ ] Try two or three downloads at once on one web provider, measuring
+      errors and speed (12).
+- [ ] Cache local providers' listings by file size and time (13).
+- [ ] An option to compress `raw.json`, or keep it only for chats that failed
+      to parse (14).
+
+The window (26–31), in the window PR on top of the #65–#68 stack:
+
+- [ ] Title, version and buttons on one line, tagline under the title.
+- [ ] Short provider status lines with the details in a tooltip.
+- [ ] Settings and Setup list the providers in a wrapping grid.
+- [ ] Diagnostics counts the chats the way the window does.
+- [ ] "Check for new chats" instead of "Check for updates".
+
+New features (19–25), each its own decision:
+
+- [ ] GitHub Copilot Chat in VS Code (26 sessions on the owner's computer).
+- [ ] Search across the database in the window.
+- [ ] Scheduled updates while the app runs.
+- [ ] Codex cloud tasks and Claude Code on the web (live, with the owner).
+- [ ] Earlier versions of a chat kept when it changes at the provider.
+- [ ] Perplexity, Grok, Microsoft Copilot, Le Chat.
+- [ ] A browsable HTML copy or an Obsidian vault.
