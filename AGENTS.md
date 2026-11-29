@@ -4,14 +4,14 @@ Reclaim My Chats saves conversations from ChatGPT, Claude, Google Gemini, Google
 
 Read in this order:
 
-1. [`docs/ROADMAP.md`](docs/ROADMAP.md) — active plan (Phases 0–5) and completed work.
+1. [`docs/ROADMAP.md`](docs/ROADMAP.md) — active plan (Phase 6), what is done, and what was decided not to build.
 2. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — how the engine, controller, providers, and UI fit together.
 3. [`README.md`](README.md) — user-facing commands, installation, and settings.
 4. [`docs/OUTPUT.md`](docs/OUTPUT.md) — database layout that users' saved chats depend on.
 5. [`docs/MAINTAINING.md`](docs/MAINTAINING.md) and [`docs/RELEASING.md`](docs/RELEASING.md) — branches, checks, fixtures, and releases.
 6. [`docs/GUI.md`](docs/GUI.md) — the desktop window and its tests.
-7. [`docs/UPSTREAM_REVIEW.md`](docs/UPSTREAM_REVIEW.md) — provider formats and upstream reference projects.
-8. [`docs/CLI_REDESIGN.md`](docs/CLI_REDESIGN.md) — CLI contract and offline modes.
+7. [`docs/UPSTREAM_REVIEW.md`](docs/UPSTREAM_REVIEW.md) — the web providers' upstream reference projects and reviews; [`docs/FORMATS.md`](docs/FORMATS.md) — Antigravity's, Claude Code's and Codex's file formats.
+8. [`docs/CLI.md`](docs/CLI.md) — CLI contract and offline modes.
 9. [`docs/ASSESSMENT.md`](docs/ASSESSMENT.md) — the November 2026 engineering assessment behind the roadmap's Phase 6.
 
 If local files exist in `docs/status_and_plan/` from August 2026 (`v3.0.0`), they are out of date; do not plan from them. A current local `docs/status_and_plan/HANDOVER.md` (when present) tracks local handover state and stays gitignored.
@@ -44,6 +44,7 @@ Run these before committing or opening a PR (matching CI):
 pyright --pythonpath .venv/bin/python reclaim tests scripts flet_integration
 ```
 
+- Before opening a PR, review the change with the `code-review` skill (`/code-review`) and fix what it finds; Codex's later review found real problems that a review first would have caught.
 - Always use `unittest`, never `pytest` (pytest collects `flet_integration/`, which requires Flutter and a display harness).
 - Ruff enforces a maximum function complexity of 12; split functions into named steps rather than raising the limit.
 - Dependencies are pinned in `uv.lock`. After changing `pyproject.toml`, run `uv lock` and commit both files.

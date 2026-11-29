@@ -77,7 +77,7 @@ incomplete. Its turns are built like those of Claude Code and Codex: a user
 message starts a user turn, and the agent's replies and one line per action
 until the next one make an assistant turn (`providers/agent_transcript.py`). The databases are opened so that SQLite creates nothing in
 Antigravity's folder (`sqlite_files.source_file`: `immutable` when no
-write-ahead log is open, a temporary copy when only half of one is there). See [UPSTREAM_REVIEW.md](UPSTREAM_REVIEW.md#google-antigravity)
+write-ahead log is open, a temporary copy when only half of one is there). See [FORMATS.md](FORMATS.md#google-antigravity)
 for the layout.
 
 Provider modules acquire conversations from each service, normalize them to
@@ -157,3 +157,69 @@ smoke test is part of release verification.
 The CLI additionally supports offline Google AI Studio folder parsing,
 ChatGPT and Kept imports, and HAEVN Markdown export. These modes use the
 same writer and database format without launching a browser.
+
+## Following chats at the provider
+
+An update mirrors what happened in the chat app since the last run, and the
+database stays a backup: a chat archived or deleted at the provider moves to
+`_Archived/` or `_Deleted/` (with its last active path, so it can be moved
+back), where the user decides whether to keep it ([output](OUTPUT.md)).
+Updates follow a *check, review, merge* flow: *Check* builds a plan without
+writing, *Review* shows it, and *Merge* downloads and moves only what was
+approved. A provider that reads local files never files a chat saved from
+another computer (above).
+
+### What an update follows
+
+| At the provider | Detected by | Database action |
+|:--|:--|:--|
+| New chat | Listed, no sync record | Download |
+| Edited chat | Listed, newer timestamp | Download again |
+| Renamed, or moved to another project | Listed title or project differs from the record | Download again and move the folder |
+| Archived | In the provider's archived listing | Move to `_Archived/` |
+| Unarchived or restored | Listed again with an `_Archived`/`_Deleted` record | Move back, then update normally |
+| Deleted | Missing from a complete listing and confirmed missing | Move to `_Deleted/` |
+
+When a chat is saved in a new folder, its previous folder is retired
+(`retire_previous`). Sync records store `title`, `project`, and `state`, so
+renames and project moves are detected in both updates and `--dry-run`
+previews even when the provider timestamp stays unchanged.
+
+### Safety rules
+
+These rules exist because an API change can make every chat look deleted;
+in November 2026 a DeepSeek and a Kimi listing change each made complete
+listings look broken.
+
+1. **Never delete.** Updates only move folders within the provider folder.
+2. **Only complete listings count.** Absence is evaluated only after a
+   provider listing finished every page without errors, rate limits or
+   truncation. Otherwise no lifecycle move happens and the run says why.
+3. **Confirm each absence.** Before moving a chat to `_Deleted`, fetch it
+   directly: an HTTP 404 answer confirms deletion, an archived flag or
+   archived listing means `_Archived`, and any other result leaves it in
+   place as "unconfirmed". Only the status counts: a rate limit, server
+   error, refused login or dropped connection never confirms a deletion,
+   whatever its message says (an error message can contain "404" in a chat
+   id).
+4. **Mass-change brake.** If a run would move more than 10% of a provider's
+   saved chats, or more than 20 (whichever is smaller; only once it has at
+   least five), it moves nothing until the user confirms in the review
+   (`lifecycle.BRAKE_SHARE`, `BRAKE_MAX`).
+5. **Audit trail.** Each move is appended to a per-provider event log
+   (time, chat id, from, to, reason), and `chat.json` records the state
+   (`active`, `archived`, `deleted`).
+
+### What each web provider tells
+
+| Provider | Archive feature | Deletion signal | Grouping |
+|:--|:--|:--|:--|
+| ChatGPT | Yes: `is_archived` on conversations; archived listing to confirm | HTTP 404 on the conversation request (verified live) | Projects (supported) |
+| Claude | None known for chats | HTTP 404 on the conversation (verified live with a missing id) | Projects: mapped when present in conversation list metadata |
+| Gemini | None known | Absent from listing; read request (`hNvQHb`) to confirm | Gems/notebooks: mapped when present in listing metadata |
+| AI Studio | None | Absent from `ListPrompts` (`ResolveDriveResource` to confirm) | None |
+| DeepSeek | None | Absent from listing; the history request answers HTTP 200 with "invalid chat session id" (verified live with a missing id) | None (pinned only) |
+| Kimi | None known | Absent from listing; `GetChat` answers HTTP 404 `not_found` (verified live with a missing id) | Projects: listing uses `project_id: ""`; mapped when present on chat metadata |
+
+All six providers are implemented with synthetic tests; verify each live with
+`reclaim doctor --live` before releasing.
