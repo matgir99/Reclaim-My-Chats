@@ -349,9 +349,9 @@ def write_raw(chat_dir: Path, obj, max_str: int = 200_000) -> Path:
 
 
 def _dump_chat_json(chat: Chat, chat_dir: Path, saved: list[dict], md_name: str,
-                    updated_at, *, state: str = 'active') -> None:
+                    updated_at, *, state: str = 'active', computer: str | None = None) -> None:
     """Write chat.json last: its presence marks a complete, owned folder."""
-    payload = {
+    payload: dict = {
         'format': CHAT_FORMAT,
         'id': chat.id,
         'title': chat.title,
@@ -366,6 +366,8 @@ def _dump_chat_json(chat: Chat, chat_dir: Path, saved: list[dict], md_name: str,
         'errors': chat.errors,
         'turns': saved,
     }
+    if computer:  # read from this computer's files: kept for rebuilding the sync record
+        payload['computer'] = computer
     atomic_write_text(chat_dir / CHAT_JSON,
                       json.dumps(payload, indent=2, ensure_ascii=False, default=str))
 
@@ -442,7 +444,8 @@ def _target_parent(out_dir: Path, state: str, project: str | None) -> Path:
     return parent
 
 
-def write_chat(chat: Chat, out_dir: Path, *, updated_at=None, state: str = 'active') -> dict:
+def write_chat(chat: Chat, out_dir: Path, *, updated_at=None, state: str = 'active',
+               computer: str | None = None) -> dict:
     """Write one chat folder. Returns stats dict.
 
     `updated_at` is the provider's own timestamp for this version of the
@@ -478,7 +481,7 @@ def write_chat(chat: Chat, out_dir: Path, *, updated_at=None, state: str = 'acti
 
     atomic_write_text(md, ''.join(out))
     # Canonical data dump for exporters / offline re-processing.
-    _dump_chat_json(chat, chat_dir, saved, md.name, updated_at, state=state)
+    _dump_chat_json(chat, chat_dir, saved, md.name, updated_at, state=state, computer=computer)
 
     return {'md': md, 'dir': chat_dir, 'images': media.images, 'docs': media.docs,
             'links': media.links, 'turns': len(visible),

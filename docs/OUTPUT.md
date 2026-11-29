@@ -124,6 +124,7 @@ again only when one of them changed.
 | `state` | `active`, `archived`, or `deleted` |
 | `markdown` | The file name of the chat's Markdown |
 | `had_thoughts`, `errors` | Whether reasoning was omitted; provider-side errors |
+| `computer` | For a chat read from local files: the computer it was read from |
 | `turns` | Normalized turns with their saved images and attachments |
 
 Files written before November 2026 lack `format`, `provider_updated_at`,
@@ -139,7 +140,8 @@ reads files on this computer (Google Antigravity), a record also names the
 computer the chat was read from (`computer`, its network name). A run on
 another computer keeps such a chat where it is when it is missing there, so
 several computers can save into one database; only a run on the same
-computer files it as deleted. Records saved before that (v3.3.9) name no
+computer files it as deleted. The computer is also in the chat's `chat.json`,
+so a rebuilt record keeps it. Records saved before that (v3.3.9) name no
 computer and are checked like this computer's. A computer that is renamed
 no longer files its earlier chats as deleted.
 Default update mode skips entries classified as unchanged. A chat whose title
