@@ -362,23 +362,26 @@ def write_raw(chat_dir: Path, obj, max_str: int = 200_000, *, compress: bool = F
 
 def read_raw(chat_dir: Path):
     """The chat's saved response, from raw.json.gz or raw.json; None without one.
-    Raises OSError or ValueError for a file that cannot be read."""
+    With both (an older version, which knows only raw.json, saved the chat
+    again in a shared database), the newer one. Raises OSError or ValueError
+    for a file that cannot be read."""
     folder = Path(chat_dir)
-    for name in (RAW_GZ, RAW_JSON):
-        path = folder / name
-        if path.is_file():
-            data = path.read_bytes()
-            return json.loads(gzip.decompress(data) if name == RAW_GZ else data)
-    return None
+    present = [folder / name for name in RAW_NAMES if (folder / name).is_file()]
+    if not present:
+        return None
+    path = max(present, key=lambda p: p.stat().st_mtime_ns)
+    data = path.read_bytes()
+    return json.loads(gzip.decompress(data) if path.name == RAW_GZ else data)
 
 
-def compress_raw(chat_dir: Path) -> int:
+def compress_raw(chat_dir: Path) -> int | None:
     """Replace the chat's raw.json by raw.json.gz holding exactly the same bytes,
-    checked before raw.json is removed. Returns the bytes saved (0 without one)."""
+    checked before raw.json is removed. Returns the bytes saved; None when
+    there is no raw.json (any more)."""
     folder = Path(chat_dir)
     plain, packed_path = folder / RAW_JSON, folder / RAW_GZ
     if not plain.is_file():
-        return 0
+        return None
     data = plain.read_bytes()
     packed = gzip.compress(data, 6, mtime=0)
     atomic_write_bytes(packed_path, packed)

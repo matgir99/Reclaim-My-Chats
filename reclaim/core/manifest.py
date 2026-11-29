@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import ClassVar
 
 from .events import EventSink, emit, resolve
-from . import config
 from .fsutil import atomic_write_text
 from .model import Chat
 from .writer import (CHAT_JSON, locate_recorded, read_chat_json, retire_previous,
@@ -329,7 +328,8 @@ def this_computer() -> str:
 
 def save_chat(chat: Chat, out_dir: Path, sync: SyncState, sync_id: str, updated_at,
               raw=None, *, sink: EventSink | None = None, provider: str = '',
-              state: str = 'active', computer: str | _Keep = KEEP) -> dict:
+              state: str = 'active', computer: str | _Keep = KEEP,
+              compress_raw: bool = False) -> dict:
     """Save one downloaded chat: its folder, raw.json and sync record.
 
     Shared by every provider. A raw.json that cannot be written is reported
@@ -341,7 +341,7 @@ def save_chat(chat: Chat, out_dir: Path, sync: SyncState, sync_id: str, updated_
     warnings: list[str] = []
     if raw is not None:
         try:
-            write_raw(stats['dir'], raw, compress=config.compress_raw())
+            write_raw(stats['dir'], raw, compress=compress_raw)
         except Exception as exc:  # noqa: BLE001 - reported, never hidden
             warnings.append(f'raw.json was not saved: {exc}')
     for warning in warnings:

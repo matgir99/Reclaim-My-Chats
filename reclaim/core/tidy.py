@@ -180,8 +180,10 @@ def compress_raw_files(db: Path, files: list[Path] | None = None) -> tuple[int, 
     (writer.compress_raw). Returns the files compressed and the bytes saved."""
     count = saved = 0
     for path in plain_raw_files(db) if files is None else files:
-        saved += writer.compress_raw(path.parent)
-        count += 1
+        result = writer.compress_raw(path.parent)
+        if result is not None:  # an update may have saved it compressed since the listing
+            saved += result
+            count += 1
     return count, saved
 
 
@@ -193,8 +195,8 @@ def _compress_command(db: Path, apply: bool) -> int:
     size = sum(path.stat().st_size for path in files) / 1e6
     if not apply:
         print(f'{len(files)} raw.json files take {size:,.0f} MB; compressed (raw.json.gz, the '
-              'same content) they usually take a fifth of that or less. Re-run with --apply '
-              'to compress them.')
+              'same content) they take about a sixth of that. Re-run with --apply to '
+              'compress them.')
         return 0
     with offline_session(db, 'tidy'):
         count, saved = compress_raw_files(db, files)
