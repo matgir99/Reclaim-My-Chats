@@ -121,6 +121,18 @@ under **Progress**, can be stopped with **Stop**, and is written to the log.
 A Chrome or Chromium installed as a Flatpak is named in the banner, since its
 sandbox cannot open the login data folder.
 
+## Code
+
+The window is the package `reclaim/gui/`: `window.py` holds the layout, the
+banners, the problems that stop runs and the button handlers, and hands the
+rest to one module each: the provider table (`parts.py`), a run's progress,
+result and review (`runs.py`), the Settings and Setup dialogs (`settings.py`),
+Diagnostics (`diagnostics.py`), Tidy duplicates and Archived & deleted
+(`database_dialogs.py`), and what the window says (`text.py`, no Flet). Every
+control that code or a test looks up has a `key`, and tests find controls by
+key (`by_key` in `tests/test_gui.py`), never by position, so adding a field
+or a provider does not shift them.
+
 ## Test and package
 
 To see a window change without opening the window on your desktop,
