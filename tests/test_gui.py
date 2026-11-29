@@ -509,6 +509,17 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         await self.window.refresh_archive()
         self.assertFalse(self.window.offer_banner.visible)
 
+    async def test_a_provider_unticked_in_settings_is_not_offered_back(self):
+        self.window._settings()
+        dialog = self.page.dialog
+        assert dialog is not None and dialog.actions is not None
+        by_key(dialog, 'settings-kimi').value = False
+        await dialog.actions[1].on_click(None)  # Save
+        saved = gui.config.load(self.root)
+        self.assertNotIn('kimi', saved['providers'])
+        self.assertIn('kimi', saved['offered_providers'])
+        self.assertFalse(self.window.offer_banner.visible)
+
     async def test_without_a_providers_list_nothing_is_offered(self):
         await self.window.refresh_archive()
         self.assertFalse(self.window.offer_banner.visible)

@@ -886,6 +886,13 @@ class ReclaimWindow:
                                      'Add them to your updates?')
         self.offer_banner.visible = bool(self._offered)
 
+    def _decided(self, enabled: list[str]) -> None:
+        """Settings and Setup show every provider: those left unticked were
+        decided, so the banner does not offer them back."""
+        left_out = [p for p in ALL_PROVIDERS if p not in enabled]
+        if left_out:
+            config.record_offer(self.root, left_out, enable=False)
+
     async def _enable_offered(self, _=None) -> None:
         await self._record_offer(enable=True)
 
@@ -1498,6 +1505,7 @@ class ReclaimWindow:
                             login_timeout=timeout, check_on_startup=check_on_startup,
                             start_at_login=start_at_login,
                             retire_older_copies=retire_older_copies)
+                self._decided(enabled)
                 if start_at_login is not None:
                     with contextlib.suppress(OSError):
                         autostart.set_autostart(start_at_login)
@@ -1601,6 +1609,7 @@ class ReclaimWindow:
                 await asyncio.to_thread(database.init, target)
             config.save(self.root, providers=enabled, archive=choice,
                         profile=profile, chrome_path=chrome_path)
+            self._decided(enabled)
         except (database.DatabaseError, OSError, ValueError) as exc:
             self._error(str(exc))
             return

@@ -14,7 +14,8 @@ without settings or an initialized database, a **First-run setup** banner
 guides folder selection, Chrome detection, provider selection, and logging in.
 When the settings list providers and another one is available (found on this
 computer, or added by an update), a banner names it with **Add** and **Not
-now**; either answer is remembered, so each provider is offered once.
+now**; either answer is remembered, so each provider is offered once, and a
+provider left unticked in **Settings** or **Setup** counts as an answer.
 When any provider waits for manual sign-in, a banner shows which provider needs
 a login with a **Bring browser forward** button. Startup reads local files
 only and checks for newer GitHub releases non-blockingly. It shows live remote
