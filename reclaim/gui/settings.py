@@ -249,8 +249,8 @@ class SettingsDialogs:
             title='Compress the raw.json files saved before?',
             content=ft.Text(f'{len(files):,} chats have a raw.json, {size:,.0f} MB in all. '
                             'Compressing replaces each with raw.json.gz, which holds the same '
-                            'content in usually a fifth of the space or less. Chats saved from '
-                            'now on are compressed either way.'),
+                            'content in about a sixth of the space. Chats saved from now on are '
+                            'compressed either way.'),
             actions=[ft.OutlinedButton('Not now', on_click=lambda _: window.page.pop_dialog(),
                                        key='compress-later'),
                      ft.FilledButton('Compress', on_click=compress, key='compress-existing')]))

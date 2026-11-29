@@ -62,12 +62,17 @@ def _missed_version(name: str, ref: ChatRef, version, sync: SyncState, missing: 
                     title: str, sink: EventSink):
     """The version to record for a chat saved without some of its files: one
     the next update sees as changed, until MISSED_ATTEMPTS updates have tried."""
+    shown = ', '.join(missing[:5]) + (f' and {len(missing) - 5} more' if len(missing) > 5 else '')
+    them = 'it' if len(missing) == 1 else 'them'
+    if version is None:  # no timestamp to mark: an update cannot tell it apart
+        emit(sink, 'warning', name, title, message=(
+            f'could not save {shown}; the chat was saved without {them} '
+            '(Download everything again tries again)'))
+        return None
     previous = (sync.known(ref.id) or {}).get('updated_at')
     found = (_ATTEMPT.search(previous) if isinstance(previous, str)
              and previous.startswith(f'{version} · ') else None)
     attempt = (int(found.group(1)) if found else 0) + 1
-    shown = ', '.join(missing[:5]) + (f' and {len(missing) - 5} more' if len(missing) > 5 else '')
-    them = 'it' if len(missing) == 1 else 'them'
     if attempt > MISSED_ATTEMPTS:
         emit(sink, 'warning', name, title, message=(
             f'could not save {shown} in {MISSED_ATTEMPTS} updates; the chat is saved without '
@@ -507,7 +512,7 @@ def capture(provider: Provider, page, url: str, destination: Path,
 
 def _download_one(provider: Provider, session, ref: ChatRef, index: int, total: int,
                   out_dir: Path, sync: SyncState, *, save_raw: bool,
-                  sink: EventSink) -> dict:
+                  sink: EventSink, compress_raw: bool = False) -> dict:
     """Fetch and save one chat; a failing chat keeps its sync record untouched."""
     name = provider.name
     label = ref.title or ref.id
@@ -525,7 +530,7 @@ def _download_one(provider: Provider, session, ref: ChatRef, index: int, total: 
                                       got.chat.title or label, sink)
         stats = save_chat(got.chat, out_dir, sync, ref.id, version,
                           got.raw if save_raw else None, sink=sink, provider=name,
-                          state=ref.state,
+                          state=ref.state, compress_raw=compress_raw,
                           computer=KEEP if provider.uses_browser else this_computer())
         detail = got.detail or f'assets: {stats["images"] + stats["docs"]}'
         emit(sink, 'chat_completed', name, got.chat.title or label, index, total,
@@ -555,6 +560,7 @@ def download(provider: Provider, session, refs: list[ChatRef], out_dir: Path, *,
     name = provider.name
     out_dir = Path(out_dir)
     sync = SyncState(out_dir, name)
+    compress = save_raw and config.compress_raw()  # read once: the run's settings
     results: list[dict] = []
     if only_ids is not None:
         refs = [r for r in refs if r.id in only_ids]
@@ -572,7 +578,8 @@ def download(provider: Provider, session, refs: list[ChatRef], out_dir: Path, *,
             emit(sink, 'chat_skipped', name, label, i, total, 'skip (unchanged)')
             continue
         results.append(_download_one(provider, session, ref, i, total, out_dir,
-                                     sync, save_raw=save_raw, sink=sink))
+                                     sync, save_raw=save_raw, sink=sink,
+                                     compress_raw=compress))
         if not should_stop(stop):
             time.sleep(provider.pace)
     sync.save()
