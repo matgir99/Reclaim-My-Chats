@@ -170,9 +170,13 @@ def _banner_row(text, buttons: list) -> ft.Row:
 
 
 def _provider_grid(checks) -> ft.Row:
-    """Provider checkboxes in rows of three or so, instead of one per line."""
-    return ft.Row([ft.Container(check, width=190) for check in checks],
-                  wrap=True, spacing=0, run_spacing=0)
+    """Provider checkboxes in rows of three or so, instead of one per line.
+    Each checkbox gets the width itself: wrapped in a sized container, a tap
+    on its centre reached the container instead (the device test showed it)."""
+    checks = list(checks)
+    for check in checks:
+        check.width = 190
+    return ft.Row(checks, wrap=True, spacing=0, run_spacing=0)
 
 
 def _review_items(events: list[ProgressEvent]) -> tuple[list[tuple[ProgressEvent, str]], list[str]]:
