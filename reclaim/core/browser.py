@@ -211,6 +211,35 @@ def find_playwright_chromium() -> str | None:
     return None
 
 
+_FLATPAK_BROWSERS = {'com.google.Chrome': 'Google Chrome', 'org.chromium.Chromium': 'Chromium'}
+
+
+def flatpak_browser() -> str | None:
+    """The name of a Chrome or Chromium installed as a Flatpak, if there is one.
+
+    The app cannot use it: the sandbox cannot open the login data folder."""
+    if not sys.platform.startswith('linux'):
+        return None
+    user = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share')
+    for base in (user / 'flatpak', Path('/var/lib/flatpak')):
+        for app, name in _FLATPAK_BROWSERS.items():
+            if (base / 'exports' / 'bin' / app).exists():
+                return name
+    return None
+
+
+def no_browser_message() -> str:
+    """Why no browser can start, and how to fix it."""
+    fix = ('Install Chrome or Chromium for this computer, or enter the location of one '
+           'in Settings (or set RECLAIM_CHROME_PATH), then retry.')
+    sandboxed = flatpak_browser()
+    if sandboxed:
+        return (f'{sandboxed} is installed as a Flatpak, which Reclaim My Chats cannot use: '
+                f'its sandbox cannot open the login data folder. {fix} For Chrome, use the '
+                'download from google.com/chrome.')
+    return f'No Chrome or Chromium browser was found. {fix}'
+
+
 def launch(p, headless: bool = False, profile_dir: Path | None = None, *,
            root: Path | None = None):
     """Launch the shared persistent profile. Returns (ctx, page)."""
@@ -219,15 +248,15 @@ def launch(p, headless: bool = False, profile_dir: Path | None = None, *,
     exe = find_chrome(root)
     if exe:
         emit(None, 'notice', message=f'Using system browser: {exe}')
-    else:
-        bundled = Path(p.chromium.executable_path)
-        if not bundled.exists():
-            raise BrowserUnavailableError(
-                'No Chrome or Chromium browser was found. Install Chrome or Chromium '
-                'for this computer, then retry. You can also set RECLAIM_CHROME_PATH '
-                'to an existing browser executable.')
+    elif Path(p.chromium.executable_path).exists():
         emit(None, 'notice',
              message='No system Chrome/Chromium found — using Playwright bundled browser.')
+    elif exe := find_playwright_chromium():
+        # Inside a packaged app Playwright looks only in the app's own folder
+        # (it sets PLAYWRIGHT_BROWSERS_PATH=0 there), which holds no browser.
+        emit(None, 'notice', message=f'No system Chrome/Chromium found — using {exe}')
+    else:
+        raise BrowserUnavailableError(no_browser_message())
     kwargs = {'user_data_dir': str(profile), 'headless': headless,
               'args': LAUNCH_ARGS,
               'viewport': {'width': 1400, 'height': 900}}

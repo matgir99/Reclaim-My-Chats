@@ -24,7 +24,11 @@ install either to run the download.
 | macOS (Apple Silicon & Intel) | `Reclaim-My-Chats-*-macos-{arm64,x86_64}.dmg` (or `.zip`) | Open the `.dmg` and drag `ReclaimMyChats.app` to Applications |
 
 Install Chrome or Chromium if the application reports that no browser is
-available. The first update of each provider may show a browser window for
+available. On Linux, a Chrome or Chromium installed as a Flatpak cannot be
+used, because its sandbox cannot open the login data folder; install Chrome
+from google.com/chrome instead, or enter another browser's location in
+**Settings**. Without an installed browser, the application also uses a
+Chromium that Playwright has already downloaded for the command line. The first update of each provider may show a browser window for
 you to log in. Reclaim My Chats keeps that session in a local Playwright
 profile and uses it for subsequent updates. The desktop download does not
 contain a browser or account credentials. Unsigned Windows and macOS builds

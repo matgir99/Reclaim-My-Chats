@@ -124,10 +124,11 @@ def _browser_check(root: Path) -> Check:
             'Optional: install Google Chrome or Chromium, or set RECLAIM_CHROME_PATH, '
             'if a provider blocks Playwright Chromium.',
         )
-    return Check(
-        'Browser', WARNING, 'No Chrome or Chromium was found.',
-        'Install Google Chrome or Chromium, or set RECLAIM_CHROME_PATH.',
-    )
+    sandboxed = browser.flatpak_browser()
+    found = (f'Only a Flatpak {sandboxed} was found; its sandbox cannot open the login data folder.'
+             if sandboxed else 'No Chrome or Chromium was found.')
+    return Check('Browser', WARNING, found,
+                 'Install Google Chrome or Chromium, or set RECLAIM_CHROME_PATH.')
 
 
 def _nearest_existing(path: Path) -> Path | None:

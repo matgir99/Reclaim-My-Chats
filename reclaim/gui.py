@@ -124,6 +124,10 @@ def _browser_status_text(root: Path) -> str:
     bundled = browser.find_playwright_chromium()
     if bundled:
         return f'Playwright Chromium detected: {bundled}'
+    sandboxed = browser.flatpak_browser()
+    if sandboxed:
+        return (f'{sandboxed} is installed as a Flatpak, which this app cannot use — '
+                'install Chrome from google.com/chrome or Chromium, or enter its path below.')
     return 'No Chrome or Chromium found — install Chrome or enter its path below.'
 
 

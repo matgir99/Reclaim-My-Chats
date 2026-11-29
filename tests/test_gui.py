@@ -751,6 +751,16 @@ class TestGuiLoginRequest(unittest.IsolatedAsyncioTestCase):
                           fallback_dialog.content.content.controls[0].value)
             page.pop_dialog()
 
+            with (patch.object(gui.browser, 'find_chrome', return_value=None),
+                  patch.object(gui.browser, 'find_playwright_chromium', return_value=None),
+                  patch.object(gui.browser, 'flatpak_browser', return_value='Google Chrome')):
+                window._setup_wizard()
+            flatpak_dialog = page.dialog
+            assert flatpak_dialog is not None
+            self.assertIn('Google Chrome is installed as a Flatpak',
+                          flatpak_dialog.content.content.controls[0].value)
+            page.pop_dialog()
+
             with patch.object(gui.browser, 'find_chrome', return_value=r'C:\Program Files\Microsoft\Edge\Application\msedge.exe'):
                 window._setup_wizard()
             edge_dialog = page.dialog
