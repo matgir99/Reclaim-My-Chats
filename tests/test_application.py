@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from reclaim.core import browser, config, fsutil, locks, logs
+from reclaim.core import browser, config, engine, fsutil, locks, logs
 from reclaim.core import status
 from reclaim.core.events import ProgressEvent
 from reclaim.core.manifest import SyncState, report_dry_run
@@ -150,14 +150,14 @@ class _FakePlaywright:
         return False
 
 
-class _FakeProvider:
+class _FakeProvider(engine.Provider):
     def __init__(self, exit_code=0):
         self.argv = None
         self.exit_code = exit_code
 
-    def parse_args(self, argv):
+    def parse_args(self, argv=None):
         self.argv = argv
-        return argv
+        return super().parse_args(argv)
 
     def run_session(self, page, args, sink=None):
         if sink:
@@ -170,7 +170,7 @@ class TestArchiveController(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             fake = _FakeProvider()
             events: list[ProgressEvent] = []
-            with (patch('reclaim.core.service.provider_module', return_value=fake),
+            with (patch('reclaim.core.service.provider', return_value=fake),
                   patch('reclaim.core.service.write_attempt', side_effect=PermissionError('read only')),
                   patch('reclaim.core.service.browser.launch', return_value=(_FakeContext(), object())),
                   patch('playwright.sync_api.sync_playwright', return_value=_FakePlaywright())):
@@ -183,7 +183,7 @@ class TestArchiveController(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             fake = _FakeProvider()
-            with (patch('reclaim.core.service.provider_module', return_value=fake),
+            with (patch('reclaim.core.service.provider', return_value=fake),
                   patch.object(fake, 'run_session', side_effect=RuntimeError('listing failed')),
                   patch('reclaim.core.service.browser.launch', return_value=(_FakeContext(), object())),
                   patch('playwright.sync_api.sync_playwright', return_value=_FakePlaywright())):
@@ -209,7 +209,7 @@ class TestArchiveController(unittest.TestCase):
             previous = manifest.read_bytes()
             ctx = _FakeContext()
             events: list[ProgressEvent] = []
-            with (patch('reclaim.core.service.provider_module',
+            with (patch('reclaim.core.service.provider',
                         side_effect=lambda name: failed if name == 'chatgpt' else good),
                   patch.object(failed, 'run_session', side_effect=RuntimeError('listing failed')),
                   patch('reclaim.core.service.browser.launch', return_value=(ctx, object())),
@@ -234,7 +234,7 @@ class TestArchiveController(unittest.TestCase):
             fake = _FakeProvider()
             ctx = _FakeContext()
             events: list[ProgressEvent] = []
-            with (patch('reclaim.core.service.provider_module', return_value=fake),
+            with (patch('reclaim.core.service.provider', return_value=fake),
                   patch('reclaim.core.service.browser.launch', return_value=(ctx, object())),
                   patch('playwright.sync_api.sync_playwright', return_value=_FakePlaywright())):
                 summary = controller.run(['chatgpt'], 'dry-run', events.append)

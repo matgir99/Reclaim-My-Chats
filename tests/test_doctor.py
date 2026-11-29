@@ -42,17 +42,7 @@ class _Spec(engine.Provider):
     def listing(self, session):
         return [engine.ChatRef(id='a'), engine.ChatRef(id='b')]
 
-
-class _Module:
-    SPEC = _Spec()
-
-    @staticmethod
-    def parse_args(argv):
-        from argparse import Namespace
-        return Namespace(output_dir=argv[argv.index('-o') + 1], dry_run=True, list=False)
-
-    @staticmethod
-    def run_session(*_args, **_kwargs):
+    def run_session(self, *_args, **_kwargs):
         raise AssertionError('a live check must not run an update')
 
 
@@ -186,7 +176,7 @@ class TestDoctor(unittest.TestCase):
 
     def test_live_check_lists_without_writing(self):
         events: list[ProgressEvent] = []
-        with (patch('reclaim.core.service.provider_module', return_value=_Module()),
+        with (patch('reclaim.core.service.provider', return_value=_Spec()),
               patch('reclaim.core.service.browser.launch', return_value=(_Context(), object())),
               patch('playwright.sync_api.sync_playwright', return_value=_Playwright()),
               contextlib.redirect_stdout(io.StringIO())):

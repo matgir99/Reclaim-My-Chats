@@ -30,7 +30,7 @@ ALL_PROVIDERS = [googleaistudio, deepseek, kimi, chatgpt]
 class TestProviderArgparse(unittest.TestCase):
     def test_new_flags_parsed(self):
         for mod in ALL_PROVIDERS:
-            ap = mod.build_parser()
+            ap = mod.SPEC.build_parser()
             args = ap.parse_args([
                 'Some Title', '--rebuild', '--list', '--log',
                 '--dry-run', '--skip', '3', '--limit', '5', '--no-raw',
@@ -47,7 +47,7 @@ class TestProviderArgparse(unittest.TestCase):
 
     def test_defaults(self):
         for mod in ALL_PROVIDERS:
-            args = mod.build_parser().parse_args([])
+            args = mod.SPEC.build_parser().parse_args([])
             self.assertIsNone(args.title, mod.__name__)
             self.assertEqual(args.skip, 0, mod.__name__)
             self.assertEqual(args.limit, 0, mod.__name__)
@@ -58,7 +58,7 @@ class TestProviderArgparse(unittest.TestCase):
 
     def test_removed_flags_rejected(self):
         for mod in ALL_PROVIDERS:
-            ap = mod.build_parser()
+            ap = mod.SPEC.build_parser()
             for flag in ('--resume', '--only', '--start', '--keep-raw',
                          '--retrieve', '--update', '--match',
                          '--incremental', '--fresh'):
@@ -68,7 +68,7 @@ class TestProviderArgparse(unittest.TestCase):
     def test_title_url_conflict_exits_2(self):
         for mod in ALL_PROVIDERS:
             with self.assertRaises(SystemExit) as cm:
-                mod.main(['--url', 'https://example.com/chat/abc123', 'title'])
+                mod.SPEC.main(['--url', 'https://example.com/chat/abc123', 'title'])
             self.assertEqual(cm.exception.code, 2, mod.__name__)
 
     def test_output_dir_defaults(self):
@@ -76,7 +76,7 @@ class TestProviderArgparse(unittest.TestCase):
                               (deepseek, 'Deepseek Chat'),
                               (kimi, 'Kimi Chat'),
                               (chatgpt, 'ChatGPT')):
-            args = mod.build_parser().parse_args([])
+            args = mod.SPEC.build_parser().parse_args([])
             self.assertTrue(args.output_dir.endswith(expected), mod.__name__)
             # every provider writes under the single archive root (chats/),
             # which is a symlink to the cloud folder in the owner's setup

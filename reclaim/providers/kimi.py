@@ -30,7 +30,6 @@ import time
 from types import SimpleNamespace
 
 from ..core import browser, config, engine, retry
-from ..core.events import EventSink
 from ..core.model import Chat, Turn
 
 BASE_URL = os.environ.get('RECLAIM_KIMI_URL', '').strip().rstrip('/') or 'https://www.kimi.ai'
@@ -303,22 +302,5 @@ class Kimi(engine.Provider):
 SPEC = Kimi()
 
 
-def build_parser():
-    return engine.build_parser(SPEC)
-
-
-def parse_args(argv=None):
-    return engine.parse_args(SPEC, argv)
-
-
-def run_session(page, args, sink: EventSink | None = None) -> int:
-    """This provider on an already opened page (window and command line)."""
-    return engine.run_session(SPEC, page, args, sink)
-
-
-def main(argv=None):
-    return engine.main(SPEC, argv)
-
-
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(SPEC.main())

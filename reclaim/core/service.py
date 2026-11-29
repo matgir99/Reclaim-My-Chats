@@ -20,7 +20,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import browser, config, database, locks, logs
 from .database import PROVIDER_DIRS
@@ -28,11 +28,15 @@ from .events import EventSink, emit, routed
 from .render import LogRenderer, TerminalRenderer, fanout
 from .manifest import record_check, write_attempt
 
+if TYPE_CHECKING:  # the engine is imported when a run starts
+    from . import engine
+
 ALL_PROVIDERS = list(PROVIDER_DIRS)
 
 
 def provider_module(name: str):
-    """Explicit imports keep every provider visible to PyInstaller."""
+    """The provider's module. Explicit imports keep every provider visible to
+    PyInstaller."""
     from ..providers import (antigravity, chatgpt, claude, claudecode, codex, deepseek,
                              googleaistudio, googlegemini, kimi)
     return {
@@ -48,16 +52,19 @@ def provider_module(name: str):
     }[name]
 
 
+def provider(name: str) -> engine.Provider:
+    """The provider called `name` (`reclaim <name>`)."""
+    return provider_module(name).SPEC
+
+
 def uses_browser(name: str) -> bool:
     """False for a provider that reads files on this computer (no browser, no login)."""
-    spec = getattr(provider_module(name), 'SPEC', None)
-    return bool(getattr(spec, 'uses_browser', True))
+    return provider(name).uses_browser
 
 
 def present(name: str) -> bool:
     """Whether this computer has what the provider reads (see engine.Provider.present)."""
-    check = getattr(getattr(provider_module(name), 'SPEC', None), 'present', None)
-    return bool(check()) if callable(check) else True
+    return provider(name).present()
 
 
 class _Browser:
@@ -192,7 +199,7 @@ class ArchiveController:
             parsed = {}
             for name in chosen:
                 out_dir = archive / PROVIDER_DIRS[name]
-                parsed[name] = provider_module(name).parse_args(
+                parsed[name] = provider(name).parse_args(
                     [*flags, *only_flags, '-o', str(out_dir), *(['--log'] if log else [])])
             return self._execute(chosen, parsed, mode, sink, {archive},
                                  readonly=mode in ('dry-run', 'check'))
@@ -241,7 +248,7 @@ class ArchiveController:
         if not self._lock.acquire(blocking=False):
             raise BusyOperationError(_BUSY)
         try:
-            parsed = {name: provider_module(name).parse_args(list(argv))
+            parsed = {name: provider(name).parse_args(list(argv))
                       for name in providers}
             roots = {Path(args.output_dir).parent for args in parsed.values()}
             readonly = all(_readonly(args) for args in parsed.values())
@@ -319,13 +326,13 @@ class ArchiveController:
             page = get_page()
             if mode == 'check':  # diagnostics: log in and list, nothing else
                 from . import engine
-                code = engine.check(provider_module(name).SPEC, page, sink)
+                code = engine.check(provider(name), page, sink)
             elif mode == 'capture':
                 from . import engine
-                code = engine.capture(provider_module(name).SPEC, page,
+                code = engine.capture(provider(name), page,
                                       args.url, args.destination, sink)
             else:
-                code = provider_module(name).run_session(page, args, sink=sink)
+                code = provider(name).run_session(page, args, sink=sink)
         except browser.LoginCancelledError:
             code = 0
             emit(sink, 'stopped', name, message='Stopped while waiting for login')

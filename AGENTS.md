@@ -55,7 +55,7 @@ pyright --pythonpath .venv/bin/python reclaim tests scripts flet_integration
 | Path | Responsibility |
 |:--|:--|
 | `reclaim/core/service.py` | `ArchiveController` (`run`, `run_cli`, `capture`, `_execute`) shared by GUI and CLI. |
-| `reclaim/core/engine.py` | Shared provider engine (`run_session`, `download`, `check`, `capture`, lifecycle invocation, cancellation). |
+| `reclaim/core/engine.py` | Shared provider engine: the `Provider` base class (each provider module holds one, `SPEC`), `run_session`, `download`, `check`, `capture`, lifecycle invocation, cancellation. |
 | `reclaim/core/lifecycle.py`, `tidy.py` | Cross-provider `_Archived`/`_Deleted` moves, absence confirmation, mass-change brake, `.reclaim_events.jsonl`, duplicate cleanup (`reclaim tidy`). |
 | `reclaim/core/retry.py` | `send()` request policy and `recording()` capture recorder. |
 | `reclaim/core/events.py`, `render.py`, `progress.py` | `ProgressEvent` routing (`routed()`) and terminal/log/GUI rendering. |

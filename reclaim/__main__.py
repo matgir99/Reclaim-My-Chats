@@ -95,7 +95,7 @@ def _run_all(rest: list[str]) -> int:
         print(USAGE)
         return 0
     from .core import config, service
-    service.provider_module(ALL_PROVIDERS[0]).parse_args(list(rest))
+    service.provider(ALL_PROVIDERS[0]).parse_args(list(rest))
     root = config.default_root()
     chosen, skipped, unknown = config.selected_providers(root, ALL_PROVIDERS,
                                                          present=service.present)

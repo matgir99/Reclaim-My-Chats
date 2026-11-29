@@ -25,7 +25,6 @@ from types import SimpleNamespace
 from urllib.parse import urlencode
 
 from ..core import browser, engine, retry
-from ..core.events import EventSink
 from ..core.model import Attachment, Chat, Turn
 from .chatgpt_canvas import replay_canvases
 from .chatgpt_import import _IMG_EXT, _content_parts, _linearize, _visible_message
@@ -409,22 +408,5 @@ class ChatGPT(engine.Provider):
 SPEC = ChatGPT()
 
 
-def build_parser():
-    return engine.build_parser(SPEC)
-
-
-def parse_args(argv=None):
-    return engine.parse_args(SPEC, argv)
-
-
-def run_session(page, args, sink: EventSink | None = None) -> int:
-    """This provider on an already opened page (window and command line)."""
-    return engine.run_session(SPEC, page, args, sink)
-
-
-def main(argv=None):
-    return engine.main(SPEC, argv)
-
-
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(SPEC.main())

@@ -31,7 +31,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ..core import engine
-from ..core.events import EventSink, emit
+from ..core.events import emit
 from ..core.model import Attachment, Chat, Turn
 from . import antigravity_steps as steps_mod
 from . import sqlite_files
@@ -374,22 +374,5 @@ class Antigravity(engine.Provider):
 SPEC = Antigravity()
 
 
-def build_parser():
-    return engine.build_parser(SPEC)
-
-
-def parse_args(argv=None):
-    return engine.parse_args(SPEC, argv)
-
-
-def run_session(page, args, sink: EventSink | None = None) -> int:
-    """This provider (no browser: `page` is not used)."""
-    return engine.run_session(SPEC, page, args, sink)
-
-
-def main(argv=None):
-    return engine.main(SPEC, argv)
-
-
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(SPEC.main())

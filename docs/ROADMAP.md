@@ -390,7 +390,7 @@ Organisation:
 
 - [ ] Split `gui.py` into the main view, the provider table, the dialogs and
       the run controller; tests find controls by key, not position (15, 33).
-- [ ] Let the engine supply each provider module's `build_parser`,
+- [x] Let the engine supply each provider module's `build_parser`,
       `parse_args`, `run_session` and `main`; build Antigravity's turns with
       `agent_transcript.py` (16).
 - [ ] Rename `CLI_REDESIGN.md` to `CLI.md`; move the format notes out of
