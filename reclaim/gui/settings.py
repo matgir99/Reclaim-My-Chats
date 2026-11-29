@@ -140,9 +140,10 @@ class SettingsDialogs:
         retire_check = ft.Checkbox(
             label='Replace older copies of a chat automatically after an update',
             value=config.retire_older_copies(window.root), key='settings-retire-older-copies')
+        # A checkbox's label does not wrap: longer than the dialog is wide, it
+        # overflows, which Flutter reports as an error (the device test fails).
         compress_check = ft.Checkbox(
-            label='Compress each chat’s raw.json (raw.json.gz: the same content, '
-                  'about a sixth of the size)',
+            label='Compress each chat’s raw.json (about a sixth of the size)',
             value=config.compress_raw(window.root), key='settings-compress-raw')
 
         async def save(_=None) -> None:
