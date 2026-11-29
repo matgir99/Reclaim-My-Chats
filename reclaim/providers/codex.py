@@ -30,6 +30,7 @@ import os
 import re
 import sys
 from collections import defaultdict
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -67,41 +68,32 @@ def data_dir() -> Path:
     return Path(override).expanduser() if override else Path.home() / '.codex'
 
 
+def iter_records(path: Path, state: dict) -> Iterator[dict]:
+    """The file's records, read and decompressed one line at a time (a thread
+    can be hundreds of megabytes). `state['complete']` becomes False when a
+    line or the end of the file cannot be read: a file Codex is still writing
+    may end in the middle of a record or a compressed frame."""
+    try:
+        with (zstd.open(path, 'rt', encoding='utf-8', errors='replace')
+              if path.suffix == '.zst' else
+              open(path, encoding='utf-8', errors='replace')) as fh:
+            for line in fh:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    state['complete'] = False
+                    continue
+                if isinstance(record, dict):
+                    yield record
+    except (EOFError, zstd.ZstdError):
+        state['complete'] = False
+
+
 def read_lines(path: Path) -> tuple[list[dict], bool]:
-    """The file's records, and whether all of it could be read (a file Codex
-    is still writing may end in the middle of a record or a compressed frame)."""
-    data = path.read_bytes()
-    complete = True
-    if path.suffix == '.zst':
-        try:
-            data = zstd.decompress(data)
-        except zstd.ZstdError:
-            data, complete = _readable_part(data), False
-    records = []
-    for line in data.decode('utf-8', errors='replace').splitlines():
-        try:
-            record = json.loads(line)
-        except ValueError:
-            complete = False
-            continue
-        if isinstance(record, dict):
-            records.append(record)
-    return records, complete
-
-
-def _readable_part(data: bytes) -> bytes:
-    """What decompresses of a file whose last frame is not finished."""
-    out = bytearray()
-    while data:
-        decompressor = zstd.ZstdDecompressor()
-        try:
-            out += decompressor.decompress(data)
-        except zstd.ZstdError:
-            break
-        if not decompressor.eof:
-            break
-        data = decompressor.unused_data
-    return bytes(out)
+    """All of the file's records, and whether all of it could be read."""
+    state = {'complete': True}
+    records = list(iter_records(path, state))
+    return records, state['complete']
 
 
 @dataclass
@@ -167,7 +159,7 @@ def _subagent(row: dict, meta: dict) -> dict:
 
 
 def _first_meta(path: Path) -> dict:
-    records, _ = read_lines(path)
+    records = iter_records(path, {'complete': True})
     return next((r.get('payload') or {} for r in records if r.get('type') == 'session_meta'), {})
 
 
@@ -326,9 +318,15 @@ def _item(record: dict, agent_path: str) -> dict | None:
     return None
 
 
-def items(records: list[dict], agent_path: str = '') -> list[dict]:
+def _trimmed(item: dict) -> dict:
+    """The item with a command's or tool's long output cut to what raw.json keeps."""
+    return {key: value[:_TEXT_LIMIT] if key in _LONG_FIELDS and isinstance(value, str) else value
+            for key, value in item.items()}
+
+
+def items(records: Iterable[dict], agent_path: str = '') -> list[dict]:
     """The completed items, in order, each once (a long thread's next file
-    may repeat the records where the last one ended)."""
+    may repeat the records where the last one ended), output shortened."""
     seen: set[str] = set()
     out = []
     for record in records:
@@ -338,17 +336,15 @@ def items(records: list[dict], agent_path: str = '') -> list[dict]:
         key = str(item.get('id') or f'#{len(out)}')
         if key not in seen:
             seen.add(key)
-            out.append(item)
+            out.append(_trimmed(item))
     return out
 
 
 def raw_item(item: dict) -> dict:
     """An item for raw.json: long output and images shortened."""
     out = {}
-    for key, value in item.items():
-        if key in _LONG_FIELDS and isinstance(value, str):
-            out[key] = value[:_TEXT_LIMIT]
-        elif key == 'content' and isinstance(value, list):
+    for key, value in _trimmed(item).items():
+        if key == 'content' and isinstance(value, list):
             out[key] = [{'type': 'image', 'bytes': len(_image(str(c.get('image_url') or '')))}
                         if isinstance(c, dict) and c.get('type') == 'image' else c for c in value]
         else:
@@ -356,25 +352,26 @@ def raw_item(item: dict) -> dict:
     return out
 
 
-def _records(thread: Thread) -> tuple[list[dict], bool]:
-    records, complete = [], True
+def _records(thread: Thread, state: dict) -> Iterator[dict]:
+    """The records of all the thread's files, in order, read as they are used."""
     for path in thread.files:
-        part, whole = read_lines(path)
-        records += part
-        complete = complete and whole
-    return records, complete
+        yield from iter_records(path, state)
 
 
 _TO_SUBAGENT = ('spawn_agent', 'followup_task', 'send_message')
 
 
-def sent_to(parent: Thread, agent_path: str) -> list[str]:
-    """What `parent` told the subagent at `agent_path`, in order ('' for a
+def _agent_name(path: str) -> str:
+    return path.rstrip('/').rsplit('/', 1)[-1]
+
+
+def told(parent: Thread) -> dict[str, list[str]]:
+    """What `parent` told each of its subagents, by name, in order ('' for a
     message whose text is encrypted, as recent versions keep it: the
-    subagent's own file then has only its header)."""
-    name = agent_path.rstrip('/').rsplit('/', 1)[-1]
-    messages = []
-    for record in _records(parent)[0]:
+    subagent's own file then has only its header). One pass over the parent
+    serves all its subagents."""
+    messages: dict[str, list[str]] = defaultdict(list)
+    for record in _records(parent, {'complete': True}):
         payload = record.get('payload') or {}
         if record.get('type') != 'response_item' or payload.get('name') not in _TO_SUBAGENT:
             continue
@@ -382,29 +379,49 @@ def sent_to(parent: Thread, agent_path: str) -> list[str]:
             args = json.loads(payload.get('arguments') or '{}')
         except ValueError:
             continue
+        if not isinstance(args, dict):
+            continue
         target = str(args.get('task_name') or args.get('target') or '')
-        if isinstance(args, dict) and target.rstrip('/').rsplit('/', 1)[-1] == name:
-            message = str(args.get('message') or '')
-            messages.append('' if message.startswith(_FERNET) else message)
-    return messages
+        message = str(args.get('message') or '')
+        messages[_agent_name(target)].append('' if message.startswith(_FERNET) else message)
+    return dict(messages)
 
 
-def _fill_tasks(found: list[dict], parent: Thread | None, agent_path: str) -> None:
+def sent_to(parent: Thread, agent_path: str) -> list[str]:
+    """What `parent` told the subagent at `agent_path`, in order."""
+    return told(parent).get(_agent_name(agent_path), [])
+
+
+def _fill_tasks(found: list[dict], parent: Thread | None, agent_path: str,
+                messages: dict[str, list[str]] | None) -> None:
     """Gives each message the parent sent this subagent its text."""
     if parent is None:
         return
-    texts = iter(sent_to(parent, agent_path))
+    if messages is None:
+        messages = told(parent)
+    texts = iter(messages.get(_agent_name(agent_path), []))
     from_parent = parent.agent_path or '/root'
     for item in found:
         if item['type'] == TASK and item.get('author') == from_parent:
             item['text'] = next(texts, '') or item['text']
 
 
-def read_chat(thread: Thread, parent: Thread | None = None) -> tuple[Chat, dict, bool]:
-    """The thread's chat, its raw.json, and whether every file could be read."""
-    records, complete = _records(thread)
-    found = items(records, thread.agent_path)
-    _fill_tasks(found, parent, thread.agent_path)
+def read_chat(thread: Thread, parent: Thread | None = None,
+              messages: dict[str, list[str]] | None = None) -> tuple[Chat, dict, bool]:
+    """The thread's chat, its raw.json, and whether every file could be read.
+    `messages`: what the parent told its subagents (`told`), when known."""
+    state = {'complete': True}
+    meta: dict = {}
+
+    def records() -> Iterator[dict]:
+        for record in _records(thread, state):
+            if not meta and record.get('type') == 'session_meta':
+                meta.update(record.get('payload') or {})
+            yield record
+
+    found = items(records(), thread.agent_path)
+    complete = state['complete']
+    _fill_tasks(found, parent, thread.agent_path, messages)
     transcript = ThreadTranscript(thread.parent_title if thread.parent else None)
     for item in found:
         transcript.add(item)
@@ -417,7 +434,6 @@ def read_chat(thread: Thread, parent: Thread | None = None) -> tuple[Chat, dict,
                 turns=transcript.turns(), provider=PROVIDER, project=thread.project)
     if not chat.turns:
         raise RuntimeError('the thread has no messages to save')
-    meta = next((r.get('payload') or {} for r in records if r.get('type') == 'session_meta'), {})
     raw = {'thread': {'id': thread.id, 'cwd': thread.cwd, 'archived': thread.archived,
                       'parent': thread.parent or None,
                       'files': [p.name for p in thread.files],
@@ -481,7 +497,13 @@ class Codex(engine.Provider):
     def fetch(self, s, ref: engine.ChatRef) -> engine.Fetched:
         thread = ref.data if isinstance(ref.data, Thread) else self.from_url(s, ref.id).data
         parent = next((t for t in self._threads(s) if t.id == thread.parent), None)
-        chat, raw, complete = read_chat(thread, parent)
+        messages = None
+        if parent is not None:  # read each parent once, however many subagents it has
+            cache = s.__dict__.setdefault('told', {})
+            if parent.id not in cache:
+                cache[parent.id] = told(parent)
+            messages = cache[parent.id]
+        chat, raw, complete = read_chat(thread, parent, messages)
         version = None
         if not complete:  # a version of its own makes the next update read it again
             emit(None, 'warning', PROVIDER, chat.title, message=(
