@@ -563,6 +563,13 @@ class TestRunsWithoutABrowser(unittest.TestCase):
         from reclaim.core.service import ALL_PROVIDERS, present
         with tempfile.TemporaryDirectory() as temp:
             root, store = Path(temp), Store(Path(temp) / 'gemini')
+            # The other providers that read this computer's files are here.
+            (root / 'claude' / 'projects').mkdir(parents=True)
+            (root / 'codex' / 'sessions').mkdir(parents=True)
+            others = patch.dict(os.environ, {'RECLAIM_CLAUDE_CODE_DIR': str(root / 'claude'),
+                                             'RECLAIM_CODEX_DIR': str(root / 'codex')})
+            others.start()
+            self.addCleanup(others.stop)
             with patch.dict(os.environ, {antigravity.ENV_DIR: str(root / 'nowhere')}):
                 chosen, skipped, _ = config.selected_providers(root, ALL_PROVIDERS,
                                                                present=present)

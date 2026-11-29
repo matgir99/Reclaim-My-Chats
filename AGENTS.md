@@ -1,6 +1,6 @@
 # Agents guide for Reclaim My Chats
 
-Reclaim My Chats saves conversations from ChatGPT, Claude, Google Gemini, Google AI Studio, DeepSeek, Kimi, and Google Antigravity (read from its files on this computer) into a local folder of Markdown, JSON, and media called the **database**. Two front ends share one controller: a Flet desktop window (`reclaim/gui.py`) and a command line (`reclaim/__main__.py`).
+Reclaim My Chats saves conversations from ChatGPT, Claude, Google Gemini, Google AI Studio, DeepSeek, Kimi, and, read from their files on this computer, Google Antigravity, Claude Code and Codex into a local folder of Markdown, JSON, and media called the **database**. Two front ends share one controller: a Flet desktop window (`reclaim/gui.py`) and a command line (`reclaim/__main__.py`).
 
 Read in this order:
 
@@ -29,7 +29,7 @@ If local files exist in `docs/status_and_plan/` from August 2026 (`v3.0.0`), the
 - Run Python commands from the project `.venv` (`.venv/bin/python`, `.venv/bin/reclaim`). Ignore any stale global `~/.local/bin/reclaim` install.
 - Treat `chats/` and `.playwright-profile/` in a local checkout as live user data: use them only for read-only commands (`reclaim status`, `reclaim doctor`, `--dry-run`, `--list`) unless the owner asks for more, and point `RECLAIM_HOME` at a temporary directory for any write experiment.
 - Live provider runs (`reclaim <provider>`, `reclaim all`, `reclaim doctor --live`, `reclaim capture`) launch Chrome and may wait for logins; only run them with the owner present.
-- `reclaim antigravity` opens no browser but reads the owner's Antigravity conversations in `~/.gemini/antigravity`. Treat that folder as live user data: never write to it, and send any test run's output to a temporary `RECLAIM_HOME` (or a copy via `RECLAIM_ANTIGRAVITY_DIR`).
+- `reclaim antigravity`, `reclaim claudecode` and `reclaim codex` open no browser but read the owner's own files: Antigravity conversations in `~/.gemini/antigravity`, Claude Code sessions in `~/.claude/projects`, Codex threads in `~/.codex`. Treat those folders as live user data: never write to them, and send any test run's output to a temporary `RECLAIM_HOME` (or point `RECLAIM_ANTIGRAVITY_DIR`, `RECLAIM_CLAUDE_CODE_DIR` or `RECLAIM_CODEX_DIR` at a copy). An agent working here is itself writing a Claude Code or Codex session, so that session's file changes while you read it.
 - When inspecting or scripting the app window on Linux (`wmctrl`, `xprop`, screenshots), match the exact title `"Reclaim My Chats"` and verify `WM_CLASS` is `com.appveyor.flet` (or run with an isolated `RECLAIM_HOME` and target that window ID).
 
 ## Checks
@@ -61,7 +61,7 @@ pyright --pythonpath .venv/bin/python reclaim tests scripts flet_integration
 | `reclaim/core/database.py`, `locks.py`, `config.py`, `logs.py`, `status.py` | Database marker, lock files, `.reclaim.json` settings validation, run logs, offline status. |
 | `reclaim/core/writer.py`, `manifest.py`, `model.py`, `fsutil.py`, `batchexecute.py`, `browser.py`, `autostart.py` | Atomic chat folder writing, sync records, chat model, helpers, browser discovery/login wait, OS autostart/notifications. |
 | `reclaim/core/doctor.py`, `capture.py`, `releases.py` | Offline/live diagnostics (`reclaim doctor [--live]`), response sanitization (`reclaim capture`), GitHub update checks. |
-| `reclaim/providers/` | Native providers (`chatgpt.py`, `chatgpt_references.py`, `claude.py`, `deepseek.py`, `googleaistudio.py`, `googlegemini.py`, `kimi.py`; `antigravity.py` and `antigravity_steps.py` read Antigravity's local files, no browser) and offline importers (`chatgpt_import.py`, `kept_vault.py`, `aistudio_files.py`). |
+| `reclaim/providers/` | Native providers (`chatgpt.py`, `chatgpt_references.py`, `claude.py`, `deepseek.py`, `googleaistudio.py`, `googlegemini.py`, `kimi.py`; `antigravity.py` and `antigravity_steps.py`, `claudecode.py` and `codex.py` (sharing `agent_transcript.py` and `sqlite_files.py`) read those programs' local files, no browser) and offline importers (`chatgpt_import.py`, `kept_vault.py`, `aistudio_files.py`). |
 | `reclaim/exporters/haevn_md.py` | Offline HAEVN Markdown archive exporter (`reclaim export haevn-md`). |
 | `reclaim/gui.py`, `reclaim/__main__.py`, `reclaim/desktop_smoke.py` | Flet desktop window, CLI entry point, and isolated packaged-app startup check. |
 | `tests/`, `flet_integration/`, `scripts/` | Offline unit/browser-protocol suites, Flet device integration suite, and release/maintenance scripts. |

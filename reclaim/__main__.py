@@ -25,7 +25,7 @@ Usage:
   reclaim export haevn-md . chats.zip
 
 Providers: googleaistudio, deepseek, kimi, chatgpt, claude, googlegemini,
-antigravity (all = every provider). Common options: --skip N, --limit N, --dry-run,
+antigravity, claudecode, codex (all = every provider). Common options: --skip N, --limit N, --dry-run,
 --no-raw, -o/--output-dir.
 Output has exactly two levels: default = essential info + summary only;
 --log = full per-chat log + progress/ETA (failures always print).
@@ -39,6 +39,8 @@ Examples:
   reclaim claude --dry-run                # preview Claude, nothing downloaded
   reclaim googlegemini --list             # list Gemini chat titles
   reclaim antigravity                     # Antigravity conversations on this computer
+  reclaim claudecode                      # Claude Code sessions on this computer
+  reclaim codex                           # Codex threads on this computer
   reclaim status                          # offline database overview
 """
 
@@ -57,6 +59,8 @@ PROVIDERS = {
     'claude': 'reclaim.providers.claude',
     'googlegemini': 'reclaim.providers.googlegemini',
     'antigravity': 'reclaim.providers.antigravity',
+    'claudecode': 'reclaim.providers.claudecode',
+    'codex': 'reclaim.providers.codex',
 }
 ALL_PROVIDERS = list(PROVIDERS)
 PARSERS = {

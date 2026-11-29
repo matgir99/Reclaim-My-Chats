@@ -15,6 +15,8 @@ names:
 | `claude` | `Claude` |
 | `googlegemini` | `Google Gemini` |
 | `antigravity` | `Google Antigravity` |
+| `claudecode` | `Claude Code` |
+| `codex` | `Codex` |
 
 ```text
 chats/
@@ -91,6 +93,16 @@ to saved media. Provider thought content is omitted where the provider
 identifies it; a structural marker can indicate that omission. `raw.json`
 retains a scrubbed provider response to help recover from parser errors.
 
+Claude Code sessions and Codex threads are saved the same way as Antigravity
+conversations (below): the Source line names the session or thread
+(`Claude Code, session <id>`, `Codex, thread <id>`, and for a subagent the one
+that started it), and assistant turns list the agent's actions as italic
+bullet lines, *(failed)* when one failed. A subagent's chat opens with the
+task it was given, labelled with the session or thread it came from; Codex
+keeps those tasks encrypted, which the chat then says. Images pasted into a
+message are saved with it. `raw.json` holds the records the chat was made of,
+with long tool output and image data shortened.
+
 Google Antigravity chats are read from Antigravity's own files, so they differ
 in three ways. The Source line names the client and the conversation instead of
 a web address, for example `Antigravity for VS Code, conversation <id>`
@@ -135,7 +147,7 @@ is saved again.
 Each provider's `.last_sync_<provider>.json` maps chat IDs to provider
 timestamps, Markdown paths (relative to the provider folder), titles, project
 names, and states (`active`, `archived`, or `deleted`). For a provider that
-reads files on this computer (Google Antigravity), a record also names the
+reads files on this computer (Google Antigravity, Claude Code, Codex), a record also names the
 computer the chat was read from (`computer`, its network name). A run on
 another computer keeps such a chat where it is when it is missing there, so
 several computers can save into one database; only a run on the same
@@ -157,7 +169,10 @@ A chat goes to `_Deleted/` only when it is missing from a complete listing
 and the provider says the chat does not exist: HTTP 404, or, from DeepSeek,
 which answers such a request with HTTP 200, the error "invalid chat session
 id". For Google Antigravity it is when the conversation's file is no longer in
-Antigravity's `conversations/` folder. That includes a chat already in `_Archived/`, when the provider lists its
+Antigravity's `conversations/` folder. Claude Code and Codex chats never go
+to `_Deleted/`: Claude Code removes old sessions itself, so a missing file
+says nothing about the user; a Codex thread archived in Codex goes to
+`_Archived/`. That includes a chat already in `_Archived/`, when the provider lists its
 archived chats (ChatGPT does) and the chat is missing from both lists: it moves
 from `_Archived/` to `_Deleted/`.
 

@@ -1,8 +1,8 @@
 # Reclaim My Chats
 
 Reclaim My Chats saves conversations from ChatGPT, Claude, Google Gemini,
-Google AI Studio, DeepSeek, Kimi, and Google Antigravity (the desktop app and
-its VS Code extension) as local Markdown, JSON, and downloaded media. It has a desktop synchronization manager and a full command line
+Google AI Studio, DeepSeek, Kimi, and the coding agents Google Antigravity,
+Claude Code and Codex as local Markdown, JSON, and downloaded media. It has a desktop synchronization manager and a full command line
 interface (CLI). Your chats are saved in a local database: a folder on your
 computer, or one you choose.
 
@@ -85,6 +85,8 @@ reclaim googleaistudio "latex"       # one title match
 reclaim deepseek --list               # list titles without saving
 reclaim kimi --url CHAT_URL           # one exact chat
 reclaim antigravity                   # Antigravity conversations on this computer
+reclaim claudecode                    # Claude Code sessions on this computer
+reclaim codex                         # Codex threads on this computer
 reclaim all                           # update enabled providers in one browser session
 reclaim status                        # inspect the local database offline
 ```
@@ -113,15 +115,39 @@ list.
 ### Which chats are saved
 
 The six web services are read from your account: an update saves every chat
-in it, whichever computer, phone or app you used. Google Antigravity keeps its
-conversations only on the computer where they ran, so Reclaim My Chats saves
-the ones on the computer it runs on. To save those of several computers, run
-it on each of them with the same database (for example a synced folder). Each
-conversation records the computer it was read from, so a run on one computer
-never files another computer's conversations as deleted.
+in it, whichever computer, phone or app you used. The coding agents Google
+Antigravity, Claude Code and Codex keep their conversations only on the
+computer where they ran, so Reclaim My Chats saves the ones on the computer it
+runs on. To save those of several computers, run it on each of them with the
+same database (for example a synced folder). Each conversation records the
+computer it was read from, so a run on one computer never files another
+computer's conversations as deleted.
 
-Claude Code and Codex sessions are not saved: the Claude provider saves your
-claude.ai chats, and the ChatGPT provider your chatgpt.com conversations.
+Not saved yet: Codex tasks run in the cloud (chatgpt.com/codex) and Claude
+Code sessions on the web (claude.ai/code), which those services keep in your
+account rather than on a computer. The Claude and ChatGPT providers save your
+claude.ai and chatgpt.com chats.
+
+### Claude Code and Codex
+
+Claude Code (in the terminal, the IDE extensions and the desktop app) keeps
+each session in `~/.claude/projects`; Codex (its IDE extension, command line
+and desktop app) keeps each thread in `~/.codex`. Reclaim My Chats reads them
+from there, like Antigravity's: no browser and no login, and nothing in those
+folders is changed. Their rows in the window have **Check** instead of
+**Log in**, and when the settings name no providers, each is included only if
+its folder exists. Claude Code's own `CLAUDE_CONFIG_DIR` and Codex's
+`CODEX_HOME` are followed; `RECLAIM_CLAUDE_CODE_DIR` and `RECLAIM_CODEX_DIR`
+name other folders.
+
+Each session is saved with your messages (including pasted images), the
+agent's replies, and one line for each action it took (*Ran `git status`*,
+*Edited `main.py` (+3 −1)*, *(failed)* when it failed); its thinking is left
+out. The folder a session ran in becomes its project folder, and a session's
+subagents are saved too, each opening with the task it was given. Claude Code
+removes sessions older than 30 days by default, so saving them keeps them; a
+session that disappears is not treated as deleted. A Codex thread archived in
+Codex moves to `_Archived/`.
 
 ### Google Antigravity
 

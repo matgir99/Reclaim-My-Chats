@@ -317,3 +317,34 @@ Decided on 28 November 2026 not to build for now:
   A run says how many there are.
 - A window setting for Antigravity's folder. It is the same on every system;
   `RECLAIM_ANTIGRAVITY_DIR` covers the exception.
+
+## Claude Code and Codex (November 2026)
+
+Goal: the sessions of the coding agents Claude Code and Codex are saved like
+Antigravity's, from every computer that runs Reclaim My Chats into one
+database.
+
+- [x] A database shared by several computers: a chat read from local files
+      records the computer, and only a run on that computer files it as
+      deleted (29 November 2026).
+- [x] Claude Code: sessions and subagents from `~/.claude/projects`, the
+      conversation as Claude Code shows it after rewinds and compactions,
+      titles as Claude Code shows them, the session's folder as project,
+      pasted images, one line per action ([format notes](UPSTREAM_REVIEW.md#claude-code)).
+- [x] Codex: threads and subagents from `~/.codex` (zstd-compressed, a long
+      thread in several files), names, folders and archived state from
+      Codex's index, one line per action ([format notes](UPSTREAM_REVIEW.md#codex)).
+- [x] A local folder with nothing in it is nothing to save, not a failed run.
+- [ ] Codex cloud tasks (chatgpt.com/codex) and Claude Code on the web
+      (claude.ai/code): they are kept in the account, not on a computer, and
+      need the web services' requests checked live with the owner present.
+
+Decided on 29 November 2026 not to build for now:
+
+- `_Deleted/` for Claude Code and Codex. Claude Code removes sessions older
+  than 30 days by default, so a missing file says nothing about the user.
+- Tool output in the Markdown, as for Antigravity; `raw.json` keeps the
+  first 2,000 characters of each output (these agents run thousands of
+  commands per thread).
+- The text of Codex's messages between agents: Codex keeps it encrypted, in
+  the subagent's file and in the parent's; the chat says so.

@@ -200,6 +200,18 @@ def _confirm_callback(provider: Provider, session,
     return confirm
 
 
+def _nothing(provider: Provider, args, sink: EventSink) -> int:
+    """No chat to save or list. A provider reading this computer's files may
+    simply have none here (Claude Code removes old sessions itself): that is
+    not an error. Otherwise nothing matched what was asked (exit 1); an empty
+    listing from a web service may mean its answers changed."""
+    if not provider.uses_browser and not (args.title or args.url or args.skip or args.limit):
+        emit(sink, 'notice', provider.name, message=f'No {provider.noun} on this computer.')
+        return 0
+    emit(sink, 'nothing_matched', provider.name, message='No chats matched.')
+    return 1
+
+
 def _move_summary(moves) -> tuple[str, str]:
     counts: dict[str, int] = {}
     for move in moves:
@@ -328,8 +340,7 @@ def _dry_run_session(provider: Provider, session, refs: list[ChatRef], out_dir: 
              message=f'Stopped before reporting plan (0 of {len(refs)} {provider.noun})')
         return 0
     if not refs and not had_lifecycle:
-        emit(sink, 'nothing_matched', provider.name, message='No chats matched.')
-        return 1
+        return _nothing(provider, args, sink)
     sync = SyncState(out_dir, provider.name, migrate=False)
     chats = [{'id': r.id, 'title': r.title, 'project': r.listed_project(), 'state': r.state}
              for r in refs]
@@ -352,8 +363,7 @@ def _session(provider: Provider, page, args, sink: EventSink) -> int:
     refs = select(refs, args)
     if args.list:
         if not refs:
-            emit(sink, 'nothing_matched', name, message='No chats matched.')
-            return 1
+            return _nothing(provider, args, sink)
         for n, ref in enumerate(refs, 1):
             emit(sink, 'chat_listed', name, ref.title or ref.id, n, len(refs))
         emit(sink, 'notice', name, message=f'-- {len(refs)} chat(s)')
@@ -372,8 +382,7 @@ def _session(provider: Provider, page, args, sink: EventSink) -> int:
              message=f'Stopped before downloading (0 of {len(refs)} {provider.noun})')
         return 0
     if not refs and not had_lifecycle:
-        emit(sink, 'nothing_matched', name, message='No chats matched.')
-        return 1
+        return _nothing(provider, args, sink)
     out_dir.mkdir(parents=True, exist_ok=True)
     emit(sink, 'downloading', name, total=len(refs), message=f'{len(refs)} {provider.noun}')
     only = getattr(args, 'only_ids', None)

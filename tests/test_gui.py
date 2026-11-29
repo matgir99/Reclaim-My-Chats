@@ -13,19 +13,25 @@ from reclaim.core.events import ProgressEvent
 from reclaim.core.service import RunSummary
 from reclaim import gui
 
-_ANTIGRAVITY = tempfile.TemporaryDirectory()
-_ANTIGRAVITY_ENV = patch.dict('os.environ', {'RECLAIM_ANTIGRAVITY_DIR': _ANTIGRAVITY.name})
+# The folders the providers that read this computer's files look for.
+_LOCAL = tempfile.TemporaryDirectory()
+_LOCAL_ENV = patch.dict('os.environ', {
+    'RECLAIM_ANTIGRAVITY_DIR': str(Path(_LOCAL.name) / 'antigravity'),
+    'RECLAIM_CLAUDE_CODE_DIR': str(Path(_LOCAL.name) / 'claude'),
+    'RECLAIM_CODEX_DIR': str(Path(_LOCAL.name) / 'codex')})
 
 
 def setUpModule():
-    # Every computer the same: Antigravity is present, so all seven providers are on.
-    (Path(_ANTIGRAVITY.name) / 'conversations').mkdir(exist_ok=True)
-    _ANTIGRAVITY_ENV.start()
+    # Every computer the same: Antigravity, Claude Code and Codex are present,
+    # so every provider is on.
+    for folder in ('antigravity/conversations', 'claude/projects', 'codex/sessions'):
+        (Path(_LOCAL.name) / folder).mkdir(parents=True, exist_ok=True)
+    _LOCAL_ENV.start()
 
 
 def tearDownModule():
-    _ANTIGRAVITY_ENV.stop()
-    _ANTIGRAVITY.cleanup()
+    _LOCAL_ENV.stop()
+    _LOCAL.cleanup()
 
 
 class _Window:
@@ -122,7 +128,8 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         self.temp.cleanup()
 
     async def test_opens_with_all_providers_and_archive_path(self):
-        self.assertEqual(len(self.window.checks), 7)
+        self.assertEqual(len(self.window.checks), len(gui.ALL_PROVIDERS))
+        self.assertEqual(len(gui.ALL_PROVIDERS), 9)
         self.assertEqual(self.window.archive_path.value, str(self.root / 'chats'))
         self.assertEqual(self.window.archive_total.value, '0 chats in the database')
 
@@ -184,14 +191,16 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         dialog = self.page.dialog
         assert dialog is not None
         assert dialog.actions is not None
-        dialog.content.content.controls[1].controls[0].value = False  # Google AI Studio
-        dialog.content.content.controls[11].value = 'mainland'         # Kimi region
-        dialog.content.content.controls[12].value = '/usr/bin/chrome'  # Chrome location
-        dialog.content.content.controls[13].value = '180'              # Login wait
-        dialog.content.content.controls[14].value = True               # Check on startup
-        dialog.content.content.controls[15].value = True               # Start at login
-        self.assertFalse(dialog.content.content.controls[16].value)    # Replace older copies: off
-        dialog.content.content.controls[16].value = True               # Replace older copies
+        controls = dialog.content.content.controls
+        n = len(gui.ALL_PROVIDERS)  # a heading, then a row per provider
+        controls[1].controls[0].value = False         # Google AI Studio
+        controls[n + 4].value = 'mainland'            # Kimi region
+        controls[n + 5].value = '/usr/bin/chrome'     # Chrome location
+        controls[n + 6].value = '180'                 # Login wait
+        controls[n + 7].value = True                  # Check on startup
+        controls[n + 8].value = True                  # Start at login
+        self.assertFalse(controls[n + 9].value)       # Replace older copies: off
+        controls[n + 9].value = True                  # Replace older copies
         with patch.object(gui.autostart, 'set_autostart') as set_auto:
             await dialog.actions[1].on_click(None)
         set_auto.assert_called_once_with(True)
@@ -237,7 +246,8 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         self.page.pop_dialog()
         await self.window.run_startup_check_if_enabled()
         self.assertEqual(ctrl.calls[-1], (['googleaistudio', 'deepseek', 'kimi', 'chatgpt',
-                                           'claude', 'googlegemini', 'antigravity'],
+                                           'claude', 'googlegemini', 'antigravity',
+                                           'claudecode', 'codex'],
                                           'dry-run'))
 
     async def test_review_dialog_shows_moves_pairs_restore_and_confirms_brake(self):
@@ -484,7 +494,7 @@ class TestGuiSafeguards(unittest.IsolatedAsyncioTestCase):
         await self.actions(window)['notice-reset-settings'].on_click(None)
         self.assertFalse(window.notice.visible)
         self.assertFalse(window.update_all.disabled)
-        self.assertEqual(len(window.enabled), 7)
+        self.assertEqual(len(window.enabled), len(gui.ALL_PROVIDERS))
         self.assertIn('old file was kept', window.summary.value)
         self.assertEqual(len(list(self.root.glob('.reclaim.json.invalid-*'))), 1)
 
@@ -537,7 +547,7 @@ class TestGuiSafeguards(unittest.IsolatedAsyncioTestCase):
         window._settings()
         dialog = self.page.dialog
         assert dialog is not None and dialog.actions is not None
-        archive_row = dialog.content.content.controls[8]
+        archive_row = dialog.content.content.controls[len(gui.ALL_PROVIDERS) + 1]
         archive_row.controls[0].value = str(new_folder)
         await dialog.actions[1].on_click(None)  # Save
         confirm = self.page.dialog

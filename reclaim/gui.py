@@ -31,6 +31,8 @@ DISPLAY_NAMES = {
     'claude': 'Claude',
     'googlegemini': 'Google Gemini',
     'antigravity': 'Google Antigravity',
+    'claudecode': 'Claude Code',
+    'codex': 'Codex',
 }
 # Events about one chat: they move the progress bar and the status line.
 CHAT_PROGRESS = frozenset({'chat_started', 'chat_skipped', 'chat_completed',
@@ -297,7 +299,9 @@ class ReclaimWindow:
                 self.login_banner,
                 ft.Divider(),
                 ft.Text('Providers', size=20, weight=ft.FontWeight.BOLD),
-                *rows,
+                # One block, without the page's spacing between rows: nine rows
+                # and the run buttons below them fit the device test's surface.
+                ft.Column(rows, spacing=0, key='provider-rows'),
                 ft.Row([self.update_selected, self.update_all, self.stop_button], wrap=True),
                 ft.Row([self.dry_run, self.rebuild], wrap=True),
                 ft.Divider(),

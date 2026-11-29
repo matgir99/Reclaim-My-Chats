@@ -33,8 +33,8 @@ ALL_PROVIDERS = list(PROVIDER_DIRS)
 
 def provider_module(name: str):
     """Explicit imports keep every provider visible to PyInstaller."""
-    from ..providers import (antigravity, chatgpt, claude, deepseek, googleaistudio,
-                             googlegemini, kimi)
+    from ..providers import (antigravity, chatgpt, claude, claudecode, codex, deepseek,
+                             googleaistudio, googlegemini, kimi)
     return {
         'googleaistudio': googleaistudio,
         'deepseek': deepseek,
@@ -43,6 +43,8 @@ def provider_module(name: str):
         'claude': claude,
         'googlegemini': googlegemini,
         'antigravity': antigravity,
+        'claudecode': claudecode,
+        'codex': codex,
     }[name]
 
 

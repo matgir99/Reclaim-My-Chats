@@ -8,7 +8,8 @@ reclaim CLI ───────┐
                    ├── ArchiveController ─┬─ shared Playwright session
 Flet desktop GUI ──┘                      │   ├── ChatGPT, Claude, Gemini
                                           │   └── Google AI Studio, DeepSeek, Kimi
-                                          ├─ Google Antigravity (files on this computer)
+                                          ├─ Google Antigravity, Claude Code, Codex
+                                          │   (files on this computer)
                                           └─ writer, sync state, run manifests
 
 Offline import and export commands ─────── importers/exporters ── database
@@ -22,7 +23,9 @@ folder (`core/database.py`: the `.reclaim-database.json` marker, adopting
 older databases), takes lock files on the login data folder and the
 database (`core/locks.py`), and opens the run log (`core/logs.py`). A
 provider whose class sets `uses_browser = False` reads files on this
-computer: Google Antigravity (`providers/antigravity.py`). It is handed no
+computer: Google Antigravity (`providers/antigravity.py`), Claude Code
+(`providers/claudecode.py`) and Codex (`providers/codex.py`; the last two
+build their turns with `providers/agent_transcript.py`). Such a provider is handed no
 page, a run of only such providers takes no lock on the login data folder,
 and the browser opens when the first provider that needs it starts
 (`service._Browser`). A browser that cannot start fails the providers that
@@ -61,7 +64,7 @@ wire format directly (no protobuf library), using only the field numbers it
 needs, taken from the schema embedded in Antigravity's `agy` program; a step
 that does not parse stops that chat with a message instead of saving it
 incomplete. The databases are opened so that SQLite creates nothing in
-Antigravity's folder (`antigravity._source_file`: `immutable` when no
+Antigravity's folder (`sqlite_files.source_file`: `immutable` when no
 write-ahead log is open, a temporary copy when only half of one is there). See [UPSTREAM_REVIEW.md](UPSTREAM_REVIEW.md#google-antigravity)
 for the layout.
 
