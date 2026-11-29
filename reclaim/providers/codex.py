@@ -371,10 +371,15 @@ def told(parent: Thread) -> dict[str, list[str]]:
     subagent's own file then has only its header). One pass over the parent
     serves all its subagents."""
     messages: dict[str, list[str]] = defaultdict(list)
+    seen: set[str] = set()
     for record in _records(parent, {'complete': True}):
         payload = record.get('payload') or {}
         if record.get('type') != 'response_item' or payload.get('name') not in _TO_SUBAGENT:
             continue
+        call = str(payload.get('call_id') or payload.get('id') or '')
+        if call and call in seen:  # a later file repeats where the last one ended
+            continue
+        seen.add(call)
         try:
             args = json.loads(payload.get('arguments') or '{}')
         except ValueError:

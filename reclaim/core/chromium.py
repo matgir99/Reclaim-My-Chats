@@ -10,6 +10,7 @@ finds it. It never removes other browsers in that folder.
 from __future__ import annotations
 
 import subprocess
+import sys
 import threading
 from collections.abc import Iterable, Iterator
 
@@ -27,8 +28,15 @@ def _command() -> list[str]:
 
 
 def _environment() -> dict[str, str]:
+    """The installer's environment. It installs where browser.launch looks:
+    in a packaged app always the user's own Playwright folder. (Playwright
+    sets PLAYWRIGHT_BROWSERS_PATH=0 only for its own driver connection, which
+    would mean the app's folder, read-only once installed.)"""
     from playwright._impl._driver import get_driver_env
-    return get_driver_env()
+    env = get_driver_env()
+    if getattr(sys, 'frozen', False) and env.get('PLAYWRIGHT_BROWSERS_PATH', '').strip() in ('', '0'):
+        env['PLAYWRIGHT_BROWSERS_PATH'] = str(browser.user_browsers_dir())
+    return env
 
 
 def _lines(output: Iterable[str]) -> Iterator[str]:

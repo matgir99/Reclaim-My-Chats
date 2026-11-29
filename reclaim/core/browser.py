@@ -182,12 +182,20 @@ def _playwright_chromium_revision() -> str | None:
 
 
 def _playwright_cache_dir() -> Path | None:
+    """Where Playwright's browsers are: PLAYWRIGHT_BROWSERS_PATH, else the
+    user's own folder. `0` means inside the Playwright package, except in a
+    packaged app, whose folder may be read-only (and holds no browser)."""
     env = os.environ.get('PLAYWRIGHT_BROWSERS_PATH', '').strip()
-    if env == '0':
+    if env == '0' and not getattr(sys, 'frozen', False):
         pkg_dir = _playwright_package_dir()
         return (pkg_dir / 'driver' / 'package' / '.local-browsers') if pkg_dir else None
-    if env:
+    if env and env != '0':
         return Path(env).expanduser().resolve()
+    return user_browsers_dir()
+
+
+def user_browsers_dir() -> Path:
+    """Playwright's default browser folder for this user and system."""
     if sys.platform == 'darwin':
         return Path.home() / 'Library' / 'Caches' / 'ms-playwright'
     if _is_windows() or sys.platform in ('win32', 'nt', 'cygwin'):

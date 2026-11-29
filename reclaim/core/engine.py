@@ -324,8 +324,19 @@ def _run_lifecycle(provider: Provider, session, refs: list[ChatRef], out_dir: Pa
     if should_stop():
         return refs, False
     _emit_and_apply_lifecycle(lplan, out_dir, sync, args, provider, sink, dry_run=dry_run)
-    filtered = [r for r in refs if not (r.state == 'archived' and sync.known(r.id) is not None)]
+    filtered = [r for r in refs if not _archived_and_saved(r, sync)]
     return filtered, bool(lplan.moves or lplan.brake_triggered)
+
+
+def _archived_and_saved(ref: ChatRef, sync: SyncState) -> bool:
+    """An archived chat whose saved copy is current: the lifecycle move covers
+    it. One that changed before it was archived (or was saved only in part)
+    is still downloaded."""
+    prev = sync.known(ref.id) if ref.state == 'archived' else None
+    if prev is None:
+        return False
+    return sync.is_unchanged(ref.id, ref.updated_at, title=ref.title or None,
+                             project=ref.listed_project(), state=prev.get('state') or 'active')
 
 
 def _dry_run_session(provider: Provider, session, refs: list[ChatRef], out_dir: Path,

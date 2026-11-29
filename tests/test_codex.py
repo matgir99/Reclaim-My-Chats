@@ -59,7 +59,7 @@ def write(path: Path, records: list[dict], compress: bool) -> None:
 
 def spawn(message: str) -> dict:
     return {'type': 'response_item', 'payload': {
-        'type': 'function_call', 'name': 'spawn_agent',
+        'type': 'function_call', 'name': 'spawn_agent', 'call_id': 'c1', 'id': 'fc1',
         'arguments': json.dumps({'task_name': 'check_logs', 'message': message})}}
 
 
@@ -240,6 +240,42 @@ class TestCodex(unittest.TestCase):
         self.assertEqual(summary.exit_code, 0)
         self.assertIn('Old answer.', self.md('_Archived', 'Old', 'old question'))
         self.assertFalse((self.base / 'Old').exists())
+
+    def test_a_thread_that_changed_and_was_then_archived_is_saved_again(self):
+        self.assertEqual(self.update()[0], 0)
+        day = self.root / 'sessions' / '2026' / '11' / '01'
+        write(day / f'rollout-2026-11-01T12-00-00-{D}.jsonl.zst', [
+            meta(D, '/home/u/Elsewhere'), user_message(1, 'a question'), agent(2, 'An answer.'),
+            user_message(3, 'one more'), agent(4, 'A later answer.')], compress=True)
+        shutil.move(day / f'rollout-2026-11-01T12-00-00-{D}.jsonl.zst',
+                    self.root / 'archived_sessions')
+        self.assertEqual(self.update()[0], 0)
+        self.assertIn('A later answer.', self.md('_Archived', 'Elsewhere', 'Indexed name'))
+        self.assertFalse((self.base / 'Elsewhere' / 'Indexed name').exists())
+        code, events = self.update()  # and then it is current: nothing to do
+        self.assertEqual(code, 0)
+        self.assertFalse([e for e in events if e.kind == 'chat_completed'])
+
+    def test_a_repeated_parent_call_does_not_shift_the_subagents_tasks(self):
+        day = self.root / 'sessions' / '2026' / '11' / '01'
+        spawn_call = spawn('Check the logs.')  # the same call as in the first file
+        follow_up = {'type': 'response_item', 'payload': {
+            'type': 'function_call', 'name': 'followup_task', 'call_id': 'c2',
+            'arguments': json.dumps({'target': '/root/check_logs', 'message': 'Now the disk.'})}}
+        write(day / f'rollout-2026-11-01T11-00-00-{A}_{SEG}.jsonl', [
+            meta(A, '/home/u/Home Build'), spawn_call,  # repeated where the first file ended
+            follow_up, user_message(12, 'thanks')], compress=False)
+        task = {'type': 'response_item', 'payload': {
+            'type': 'agent_message', 'author': '/root', 'recipient': '/root/check_logs',
+            'content': [{'type': 'input_text', 'text': 'Message Type: NEW_TASK\nPayload:\n'}]}}
+        write(day / f'rollout-2026-11-01T10-30-00-{C}.jsonl.zst', [
+            meta(C, '/home/u/Home Build'), {**task, 'payload': {**task['payload'], 'id': 'm1'}},
+            agent(1, 'Logs are fine.'), {**task, 'payload': {**task['payload'], 'id': 'm2'}},
+            agent(2, 'Disk is fine.')], compress=True)
+        threads = {t.id: t for t in codex.list_threads(self.root)}
+        texts = [t.text for t in codex.read_chat(threads[C], threads[A])[0].turns if t.role == 'user']
+        self.assertEqual(texts, ['*From the thread “Shelf”:*\n\nCheck the logs.',
+                                 '*From the thread “Shelf”:*\n\nNow the disk.'])
 
     def test_a_parent_thread_is_read_once_for_all_its_subagents(self):
         day = self.root / 'sessions' / '2026' / '11' / '01'

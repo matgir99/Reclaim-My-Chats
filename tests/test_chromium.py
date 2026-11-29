@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import sys
 import tempfile
 import threading
@@ -87,6 +88,16 @@ class TestInstall(unittest.TestCase):
             with self.assertRaisesRegex(browser.BrowserUnavailableError,
                                         'Playwright driver did not start'):
                 chromium.install()
+
+    def test_a_packaged_app_installs_where_it_looks(self):
+        """Not into the app's own folder, which is read-only once installed."""
+        with (patch.object(chromium.sys, 'frozen', True, create=True),
+              patch.dict(os.environ, {'PLAYWRIGHT_BROWSERS_PATH': '0'})):
+            env = chromium._environment()
+            self.assertEqual(env['PLAYWRIGHT_BROWSERS_PATH'], str(browser.user_browsers_dir()))
+            self.assertEqual(browser._playwright_cache_dir(), browser.user_browsers_dir())
+        with patch.dict(os.environ, {'PLAYWRIGHT_BROWSERS_PATH': '/chosen'}):
+            self.assertEqual(chromium._environment()['PLAYWRIGHT_BROWSERS_PATH'], '/chosen')
 
     def test_the_command_runs_the_bundled_playwright_installer(self):
         """Uses Playwright's private driver helpers: an upgrade that moves them fails here."""
