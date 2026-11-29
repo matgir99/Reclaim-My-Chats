@@ -9,6 +9,7 @@ reclaim all [options]                    update enabled native providers
 reclaim status [-o DIR]                  offline database overview
 reclaim init [DIR]                       create a database (default: the configured folder)
 reclaim doctor [--live]                  check settings, database, locks, browser, logins
+reclaim install-browser                  download Chromium when no Chrome is installed
 reclaim capture <provider> URL [-o FILE] record one chat's sanitized responses
 reclaim tidy [--apply] [-o DIR]          preview or retire duplicate chat folders
 reclaim unlock                           remove a lock left by a run that has ended

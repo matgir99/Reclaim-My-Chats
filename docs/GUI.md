@@ -108,7 +108,13 @@ reclaim-gui
 `reclaim gui` reports how to install the extra if Flet is absent. On Linux,
 the directory chooser uses `zenity`; the path can always be typed directly.
 Chrome or Chromium must be available on the machine or in Playwright's
-browser cache. The desktop package does not include Chromium.
+browser cache. The desktop package does not include Chromium: when an enabled
+provider needs a browser and none is found, a banner under the title offers
+**Download Chromium** (about 200 MB, the build this version's Playwright
+drives) or **Choose a browser** (Settings). The download shows its progress
+under **Progress**, can be stopped with **Stop**, and is written to the log.
+A Chrome or Chromium installed as a Flatpak is named in the banner, since its
+sandbox cannot open the login data folder.
 
 ## Test and package
 

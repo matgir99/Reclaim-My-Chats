@@ -123,11 +123,19 @@ The profile contains browser sessions and is never part of a release asset.
 
 The desktop package is made with `flet pack` and PyInstaller. The native
 provider imports in `core/service.py` are explicit so PyInstaller can include
-them. Chrome or Chromium comes from the user's system, or from an existing
-Playwright browser installation; it is not bundled in the desktop download.
+them. Chrome or Chromium comes from the user's system, or from Playwright's
+browser folder; it is not bundled in the desktop download.
 `browser.find_chrome` looks for the system browser and
 `browser.find_playwright_chromium` for Playwright's cached one; `reclaim
-doctor` and the setup wizard report whichever a run would use.
+doctor` and the setup wizard report whichever a run would use, and
+`browser.launch` starts it. A packaged app's Playwright looks for Chromium
+only inside the app (it sets `PLAYWRIGHT_BROWSERS_PATH=0` when frozen), so
+`launch` passes the cached one's path itself. Without either,
+`core/chromium.py` runs Playwright's own installer through the bundled driver
+(**Download Chromium** in the window, `reclaim install-browser` on the command
+line): it fetches the build matching the bundled Playwright for this system
+and processor into the user's Playwright folder, and never removes other
+browsers there.
 Flet's `flet test` uses a different Flutter host, so a separate packaged-app
 smoke test is part of release verification.
 
