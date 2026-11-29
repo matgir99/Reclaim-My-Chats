@@ -3,7 +3,6 @@ name: Desktop packaging
 on:
   workflow_dispatch:
   pull_request:
-    branches: [develop, main]
     paths:
       - pyproject.toml
       - uv.lock
@@ -29,30 +28,22 @@ jobs:
     timeout-minutes: 25
     strategy:
       fail-fast: false
+      # Pull requests build and start the Linux app; a manual run builds all
+      # four, as every release does.
       matrix:
-        include:
-          - os: ubuntu-22.04
-            python-arch: x64
-            arch: x86_64
-            name: ubuntu-22.04
-          - os: windows-latest
-            python-arch: x64
-            arch: x86_64
-            name: windows-latest
-          - os: macos-latest
-            python-arch: arm64
-            arch: arm64
-            name: macos-arm64
-          - os: macos-latest
-            python-arch: x64
-            arch: x86_64
-            name: macos-x86_64
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"os": "ubuntu-22.04", "python-arch": "x64", "arch": "x86_64", "name": "ubuntu-22.04"}]'
+          || '[{"os": "ubuntu-22.04", "python-arch": "x64", "arch": "x86_64", "name": "ubuntu-22.04"},
+          {"os": "windows-latest", "python-arch": "x64", "arch": "x86_64", "name": "windows-latest"},
+          {"os": "macos-latest", "python-arch": "arm64", "arch": "arm64", "name": "macos-arm64"},
+          {"os": "macos-latest", "python-arch": "x64", "arch": "x86_64", "name": "macos-x86_64"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
           architecture: ${{ matrix.python-arch }}
