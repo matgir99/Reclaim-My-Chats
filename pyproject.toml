@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "reclaimmychats"
 dynamic = ["version"]
-description = "Save AI chat history from six providers to a local Markdown database"
+description = "Save AI chat history from six chat services and three coding agents to a local Markdown database"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"

@@ -330,8 +330,8 @@ PyInstaller and does not need that Flutter toolchain. A packaged executable
 must also be launched outside the development environment as a separate
 smoke test.
 
-The seven provider modules (six web services read through the browser, and
-Antigravity read from files on this computer) share manifest and writer code in
+The nine provider modules (six web services read through the browser, and
+Antigravity, Claude Code and Codex read from files on this computer) share manifest and writer code in
 `reclaim/core`. The CLI and Flet GUI use the same `ArchiveController`; the GUI
 runs its blocking provider work in a worker thread. See [architecture](docs/ARCHITECTURE.md).
 
