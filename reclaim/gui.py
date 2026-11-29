@@ -5,10 +5,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Protocol, TypeVar
 
 if TYPE_CHECKING:
     import flet as ft
@@ -18,7 +21,7 @@ else:
     except ImportError:  # The CLI intentionally has no GUI dependency.
         ft = None
 
-from .core import autostart, browser, config, database, doctor, lifecycle, locks, logs, releases, render, status, tidy
+from .core import autostart, browser, chromium, config, database, doctor, lifecycle, locks, logs, releases, render, status, tidy
 from .core.events import EventSink, ProgressEvent
 from .core.service import (ALL_PROVIDERS, ArchiveController, BusyOperationError, RunSummary,
                            present, uses_browser)
@@ -31,8 +34,12 @@ DISPLAY_NAMES = {
     'claude': 'Claude',
     'googlegemini': 'Google Gemini',
     'antigravity': 'Google Antigravity',
+    'claudecode': 'Claude Code',
+    'codex': 'Codex',
 }
 # Events about one chat: they move the progress bar and the status line.
+T = TypeVar('T')
+
 CHAT_PROGRESS = frozenset({'chat_started', 'chat_skipped', 'chat_completed',
                            'chat_planned', 'error'})
 
@@ -48,9 +55,17 @@ class Controller(Protocol):
     def capture(self, provider: str, url: str, sink: EventSink | None = None,
                 destination: Path | None = None) -> RunSummary: ...
 
+    def install_browser(self, sink: EventSink | None = None) -> str | None: ...
+
     def stop(self) -> None: ...
 
     def bring_browser_forward(self) -> bool: ...
+
+
+def _percent(text: str) -> float | None:
+    """The share done in a download progress line such as '40% of 199.3 MiB'."""
+    found = re.search(r'(\d+)%', text)
+    return min(1.0, int(found.group(1)) / 100) if found else None
 
 
 def configured_providers(root: Path) -> list[str]:
@@ -74,28 +89,94 @@ def open_directory(path: Path) -> None:
         subprocess.Popen(['xdg-open', str(path)])
 
 
-def status_text(info: status.ProviderStatus) -> str:
-    if not info.present:
-        return (f'No chats saved yet · last checked {info.last_checked}'
-                if info.last_checked else 'No chats saved yet')
-    summary = f'{info.chats} chats in database'
+def when(text: str | None, now: datetime | None = None) -> str:
+    """A saved time as people say it: today 15:15, yesterday 09:02, 29 Nov 15:15,
+    3 Mar 2025 (the text itself when it is not a time)."""
+    if not text:
+        return ''
+    try:
+        moment = datetime.strptime(text, '%Y-%m-%d %H:%M:%S')
+    except ValueError:
+        return text
+    now = now or datetime.now()
+    days, clock = (now.date() - moment.date()).days, moment.strftime('%H:%M')
+    if days == 0:
+        return f'today {clock}'
+    if days == 1:
+        return f'yesterday {clock}'
+    if moment.year == now.year:
+        return f'{moment.day} {moment.strftime("%b")} {clock}'
+    return f'{moment.day} {moment.strftime("%b %Y")}'
+
+
+def _counts(info: status.ProviderStatus) -> list[str]:
+    parts = [f'{info.chats} chats']
     total_distinct = info.chats + info.archived_chats + info.deleted_chats
     if info.chat_folders > total_distinct:
-        summary += f' ({info.chat_folders - total_distinct} older copies)'
+        parts.append(f'{info.chat_folders - total_distinct} older copies')
     if info.archived_chats:
-        summary += f' · {info.archived_chats} archived'
+        parts.append(f'{info.archived_chats} archived')
     if info.deleted_chats:
-        summary += f' · {info.deleted_chats} deleted'
+        parts.append(f'{info.deleted_chats} deleted')
+    return parts
+
+
+def status_text(info: status.ProviderStatus, now: datetime | None = None) -> str:
+    """A provider's row, short enough for one line; `status_details` has the rest."""
+    if not info.present:
+        checked = f' · checked {when(info.last_checked, now)}' if info.last_checked else ''
+        return f'No chats saved yet{checked}'
+    parts = _counts(info)
     if info.last_sync:
-        summary += f' · last download {info.last_sync}'
-    if info.last_checked:
-        summary += f' · last checked {info.last_checked}'
-    if info.last_run:
-        summary += (f' · last run {info.last_run["ok"]} ok, '
-                    f'{info.last_run["failed"]} failed')
+        parts.append(f'updated {when(info.last_sync, now)}')
+    if info.last_checked and (not info.last_sync or info.last_checked > info.last_sync):
+        parts.append(f'checked {when(info.last_checked, now)}')
+    failed = (info.last_run or {}).get('failed')
+    if failed:
+        parts.append(f'{failed} failed last time')
     if info.last_error:
-        summary += f' · last attempt failed: {info.last_error}'
-    return summary
+        parts.append('last attempt failed')
+    return ' · '.join(parts)
+
+
+def status_details(info: status.ProviderStatus) -> str:
+    """Everything known about a provider's saved chats, for the row's tooltip."""
+    if not info.present:
+        return (f'No chats saved yet\nLast checked: {info.last_checked}' if info.last_checked
+                else 'No chats saved yet')
+    lines = [' · '.join(_counts(info)) + ' in the database']
+    if info.last_sync:
+        lines.append(f'Last download: {info.last_sync}')
+    if info.last_checked:
+        lines.append(f'Last checked: {info.last_checked}')
+    if info.last_run:
+        lines.append(f'Last run: {info.last_run["ok"]} saved, {info.last_run["failed"]} failed')
+    if info.last_error:
+        lines.append(f'Last attempt failed: {info.last_error}')
+    return '\n'.join(lines)
+
+
+def names_text(names: list[str]) -> str:
+    """'A', 'A and B', 'A, B and C'."""
+    return names[0] if len(names) == 1 else f'{", ".join(names[:-1])} and {names[-1]}'
+
+
+def _banner_row(text, buttons: list) -> ft.Row:
+    """A banner's text, filling the width and wrapping its lines, then its
+    buttons. (An expanding text cannot sit in a wrapping row: Flutter cannot
+    lay that out and draws an error box instead.)"""
+    return ft.Row([text, ft.Row(buttons, tight=True)],
+                  vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+
+def _provider_grid(checks) -> ft.Row:
+    """Provider checkboxes in rows of three or so, instead of one per line.
+    Each checkbox gets the width itself: wrapped in a sized container, a tap
+    on its centre reached the container instead (the device test showed it)."""
+    checks = list(checks)
+    for check in checks:
+        check.width = 190
+    return ft.Row(checks, wrap=True, spacing=0, run_spacing=0)
 
 
 def _review_items(events: list[ProgressEvent]) -> tuple[list[tuple[ProgressEvent, str]], list[str]]:
@@ -124,7 +205,13 @@ def _browser_status_text(root: Path) -> str:
     bundled = browser.find_playwright_chromium()
     if bundled:
         return f'Playwright Chromium detected: {bundled}'
-    return 'No Chrome or Chromium found — install Chrome or enter its path below.'
+    sandboxed = browser.flatpak_browser()
+    if sandboxed:
+        return (f'{sandboxed} is installed as a Flatpak, which this app cannot use — '
+                'use Download Chromium in the main window, install Chrome from '
+                'google.com/chrome, or enter a browser\'s path below.')
+    return ('No Chrome or Chromium found — use Download Chromium in the main window, '
+            'install Chrome, or enter its path below.')
 
 
 class ReclaimWindow:
@@ -152,6 +239,8 @@ class ReclaimWindow:
         self._capture_url = ''
         self._running = False
         self._stopping = False
+        self._downloading = False
+        self._offered: list[str] = []
         self._log_lines: list[str] = []
         self._provider_index = 0
         self._provider_count = 1
@@ -221,7 +310,7 @@ class ReclaimWindow:
                                     key='update-all')
         self.stop_button = ft.OutlinedButton('Stop', on_click=self._stop_run,
                                              key='stop-run', disabled=True)
-        self.dry_run = ft.Button('Check for updates', on_click=self._dry_run,
+        self.dry_run = ft.Button('Check for new chats', on_click=self._dry_run,
                                  key='dry-run')
         self.rebuild = ft.OutlinedButton('Download everything again',
                                          on_click=self._confirm_rebuild,
@@ -256,6 +345,8 @@ class ReclaimWindow:
             ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
             bgcolor=ft.Colors.PRIMARY_CONTAINER, padding=12, border_radius=8,
             visible=False, key='setup-banner')
+        self.browser_banner = self._browser_banner()
+        self.offer_banner = self._offer_banner()
         self.notice_text = ft.Text('', selectable=True, key='notice-text',
                                    color=ft.Colors.ON_ERROR_CONTAINER)
         self.notice_actions = ft.Row([], wrap=True, key='notice-actions')
@@ -282,22 +373,33 @@ class ReclaimWindow:
         page.add(ft.Container(
             padding=20,
             content=ft.Column([
+                # Title and tagline on the left, the dialogs' buttons beside
+                # them (`tight` rows: a full-width one would push them below).
                 ft.Row([
-                    ft.Row([
-                        ft.Text('Reclaim My Chats', size=28, weight=ft.FontWeight.BOLD),
-                        self.version_text,
-                    ], vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=10),
+                    ft.Column([
+                        ft.Row([
+                            ft.Text('Reclaim My Chats', size=28, weight=ft.FontWeight.BOLD),
+                            self.version_text,
+                        ], vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=10,
+                            tight=True),
+                        ft.Text('Save and synchronize your AI conversations in a local '
+                                'database'),
+                    ], spacing=2, tight=True),
                     ft.Row([self.setup_button, self.diagnostics_button,
-                            self.settings_button], wrap=True),
-                ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN, wrap=True),
-                ft.Text('Save and synchronize your AI conversations in a local database'),
+                            self.settings_button], wrap=True, expand=True,
+                           alignment=ft.MainAxisAlignment.END),
+                ], vertical_alignment=ft.CrossAxisAlignment.CENTER, key='header'),
                 self.release_notice,
                 self.setup_banner,
+                self.browser_banner,
+                self.offer_banner,
                 self.notice,
                 self.login_banner,
                 ft.Divider(),
                 ft.Text('Providers', size=20, weight=ft.FontWeight.BOLD),
-                *rows,
+                # One block, without the page's spacing between rows: nine rows
+                # and the run buttons below them fit the device test's surface.
+                ft.Column(rows, spacing=0, key='provider-rows'),
                 ft.Row([self.update_selected, self.update_all, self.stop_button], wrap=True),
                 ft.Row([self.dry_run, self.rebuild], wrap=True),
                 ft.Divider(),
@@ -346,6 +448,8 @@ class ReclaimWindow:
         else:
             self._show_database_problem(state)
         self.setup_banner.visible = config.needs_first_run_setup(self.root) and not self.blocked
+        self._refresh_browser_banner()
+        self._refresh_offer_banner()
         self._refresh_provider_rows(infos, preserve_prefixes)
         self.page.update()
 
@@ -361,6 +465,7 @@ class ReclaimWindow:
                 continue
             if info.provider in self.enabled:
                 self.provider_status[info.provider].value = status_text(info)
+                self.provider_status[info.provider].tooltip = status_details(info)
                 self._set_chip(info.provider, 'Error' if info.last_error else 'Ready')
             else:
                 self.provider_status[info.provider].value = _disabled_text(info.provider)
@@ -515,6 +620,7 @@ class ReclaimWindow:
         # Settings cannot be edited while the settings file itself is broken.
         self.settings_button.disabled = self._running or self.settings_error is not None
         self.setup_button.disabled = self._running
+        self.download_chromium_button.disabled = self._running
         self.tidy_button.disabled = busy
         self.review_states_button.disabled = busy
         self.page.update()
@@ -540,7 +646,8 @@ class ReclaimWindow:
             return
         self._stopping = True
         self.stop_button.disabled = True
-        self.current.value = 'Stopping after current chat...'
+        self.current.value = ('Stopping the download...' if self._downloading
+                              else 'Stopping after current chat...')
         self.controller.stop()
         self.page.update()
 
@@ -611,6 +718,10 @@ class ReclaimWindow:
             self.progress.value = event.current / event.total
         elif kind == 'run_completed':
             self.progress.value = 1
+        elif kind == 'notice' and self._downloading:
+            share = _percent(event.message)
+            if share is not None:
+                self.progress.value = share
 
     def _show_status_line(self, event: ProgressEvent, name: str) -> None:
         """The line under the buttons: what the run is doing now."""
@@ -623,6 +734,8 @@ class ReclaimWindow:
             self.current.value = f'{name}: {event.message}'
         elif kind in CHAT_PROGRESS and event.title:
             self.current.value = f'{name}: {event.title}'
+        elif kind == 'notice' and self._downloading:
+            self.current.value = f'Chromium: {event.message}'
 
     def _completed_row_status(self, event: ProgressEvent) -> str | None:
         row = self.provider_status.get(event.provider)
@@ -716,6 +829,19 @@ class ReclaimWindow:
                        only_ids: list[str] | None = None,
                        no_login_wait: bool = False) -> RunSummary:
         """Run in a worker thread, showing its events as they arrive."""
+        def execute(sink: EventSink) -> RunSummary:
+            wait_ctx = browser.no_login_wait() if no_login_wait else contextlib.nullcontext()
+            with wait_ctx:
+                if mode == 'capture':
+                    return self.controller.capture(providers[0], url, sink)
+                if only_ids is not None:
+                    return self.controller.run(providers, mode, sink, only_ids=only_ids)
+                return self.controller.run(providers, mode, sink)
+
+        return await self._stream(execute)
+
+    async def _stream(self, work: Callable[[EventSink], T]) -> T:
+        """`work` in a worker thread, its events shown as they arrive."""
         queue: asyncio.Queue[ProgressEvent | None] = asyncio.Queue()
         loop = asyncio.get_running_loop()
 
@@ -724,15 +850,9 @@ class ReclaimWindow:
                 with contextlib.suppress(RuntimeError):
                     loop.call_soon_threadsafe(queue.put_nowait, item)
 
-        def execute() -> RunSummary:
-            wait_ctx = browser.no_login_wait() if no_login_wait else contextlib.nullcontext()
+        def execute() -> T:
             try:
-                with wait_ctx:
-                    if mode == 'capture':
-                        return self.controller.capture(providers[0], url, enqueue)
-                    if only_ids is not None:
-                        return self.controller.run(providers, mode, enqueue, only_ids=only_ids)
-                    return self.controller.run(providers, mode, enqueue)
+                return work(enqueue)
             finally:
                 # Use the same thread-safe channel as events so completion
                 # cannot overtake progress/error messages still in transit.
@@ -743,6 +863,119 @@ class ReclaimWindow:
             self._run_events.append(event)
             self._event(event)
         return await task
+
+    # Providers that became available after the settings were made
+
+    def _offer_banner(self):
+        self.offer_text = ft.Text('', color=ft.Colors.ON_SECONDARY_CONTAINER,
+                                  key='offer-banner-text', expand=True)
+        return ft.Container(
+            content=_banner_row(self.offer_text, [
+                ft.FilledButton('Add', on_click=self._enable_offered, key='enable-offered'),
+                ft.Button('Not now', on_click=self._dismiss_offered, key='dismiss-offered')]),
+            bgcolor=ft.Colors.SECONDARY_CONTAINER, padding=12, border_radius=8,
+            visible=False, key='offer-banner')
+
+    def _refresh_offer_banner(self) -> None:
+        """Offer, once each, providers the settings do not list that are here now
+        (one added by an update, or a program installed since)."""
+        try:
+            self._offered = config.not_offered(self.root, ALL_PROVIDERS, present)
+        except config.SettingsError:
+            self._offered = []
+        if self._offered:
+            names = names_text([DISPLAY_NAMES[p] for p in self._offered])
+            here = ', found on this computer' if not any(map(uses_browser, self._offered)) else ''
+            self.offer_text.value = (f'Not in your providers yet: {names}{here}. '
+                                     'Add them to your updates?')
+        self.offer_banner.visible = bool(self._offered)
+
+    def _decided(self, enabled: list[str]) -> None:
+        """Settings and Setup show every provider: those left unticked were
+        decided, so the banner does not offer them back."""
+        left_out = [p for p in ALL_PROVIDERS if p not in enabled]
+        if left_out:
+            config.record_offer(self.root, left_out, enable=False)
+
+    async def _enable_offered(self, _=None) -> None:
+        await self._record_offer(enable=True)
+
+    async def _dismiss_offered(self, _=None) -> None:
+        await self._record_offer(enable=False)
+
+    async def _record_offer(self, *, enable: bool) -> None:
+        names = list(self._offered)
+        if not names or self._running:
+            return
+        try:
+            config.record_offer(self.root, names, enable=enable)
+        except (OSError, ValueError) as exc:
+            self._error(f'Could not save the settings: {exc}')
+            return
+        self._reload_providers()
+        await self.refresh_archive()
+        if enable:
+            self.summary.value = (f'Added {names_text([DISPLAY_NAMES[p] for p in names])} '
+                                  'to your providers.')
+            self.page.update()
+
+    # A computer without a usable browser
+
+    def _browser_banner(self):
+        self.browser_banner_text = ft.Text('', color=ft.Colors.ON_TERTIARY_CONTAINER,
+                                           key='browser-banner-text', expand=True)
+        self.download_chromium_button = ft.FilledButton(
+            f'Download Chromium ({chromium.SIZE})', on_click=self._download_chromium,
+            key='download-chromium')
+        return ft.Container(
+            content=_banner_row(self.browser_banner_text, [
+                self.download_chromium_button,
+                ft.Button('Choose a browser', on_click=self._settings, key='choose-browser')]),
+            bgcolor=ft.Colors.TERTIARY_CONTAINER, padding=12, border_radius=8,
+            visible=False, key='browser-banner')
+
+    def _refresh_browser_banner(self) -> None:
+        """Offer to download Chromium while an enabled provider needs a browser
+        and none is found."""
+        needed = any(uses_browser(name) for name in self.enabled)
+        missing = needed and browser.available(self.root) is None
+        if missing:
+            sandboxed = browser.flatpak_browser()
+            found = (f'{sandboxed} is installed as a Flatpak, which this app cannot use.'
+                     if sandboxed else 'No Chrome or Chromium was found.')
+            self.browser_banner_text.value = (
+                f'{found} The web providers need a browser: Reclaim My Chats can download '
+                'Chromium for this computer, or you can choose a browser in Settings.')
+        self.browser_banner.visible = missing
+
+    async def _download_chromium(self, _=None) -> None:
+        if self._running or self.controller.busy:
+            self._error('Another operation is already running.')
+            return
+        self._downloading = True
+        self._set_running(True)
+        self._run_events = []
+        self._log_lines.clear()
+        self.log.value = ''
+        self.summary.value = ''
+        self.progress.value = 0
+        self.current.value = 'Downloading Chromium...'
+        self.page.update()
+        try:
+            path = await self._stream(self.controller.install_browser)
+        except Exception as exc:
+            self.summary.value = f'Chromium was not downloaded: {exc}'
+            self._append_log(self.summary.value)
+            self._error(str(exc))
+        else:
+            self.summary.value = (f'Chromium is ready: {path}' if path
+                                  else 'The Chromium download was stopped.')
+            self.current.value = 'Ready'
+        finally:
+            self._downloading = False
+            self._set_running(False)
+            self._refresh_browser_banner()
+            self.page.update()
 
     def _maybe_show_review_dialog(self, providers: list[str]) -> None:
         planned, warnings = _review_items([e for e in self._run_events if e.provider in providers])
@@ -1173,7 +1406,7 @@ class ReclaimWindow:
             value=str(raw.get('login_timeout') or config.DEFAULT_LOGIN_TIMEOUT),
             key='settings-login-timeout')
         startup_check = ft.Checkbox(
-            label='Check for updates when the app starts',
+            label='Check for new chats when the app starts',
             value=config.check_on_startup(self.root),
             key='settings-check-on-startup')
         autostart_check = ft.Checkbox(
@@ -1209,7 +1442,7 @@ class ReclaimWindow:
                 width=570,
                 content=ft.Column([
                     ft.Text('Enabled providers'),
-                    *(ft.Row([check]) for check in enabled_checks.values()),
+                    _provider_grid(enabled_checks.values()),
                     ft.Row([archive_field,
                             ft.Button('Browse', on_click=choose_archive,
                                       key='browse-archive')]),
@@ -1276,6 +1509,7 @@ class ReclaimWindow:
                             login_timeout=timeout, check_on_startup=check_on_startup,
                             start_at_login=start_at_login,
                             retire_older_copies=retire_older_copies)
+                self._decided(enabled)
                 if start_at_login is not None:
                     with contextlib.suppress(OSError):
                         autostart.set_autostart(start_at_login)
@@ -1350,7 +1584,7 @@ class ReclaimWindow:
                     ft.Row([profile_field, ft.Button('Browse', on_click=pick_profile)]),
                     chrome_field,
                     ft.Text('Providers to synchronize'),
-                    *(ft.Row([check]) for check in checks.values()),
+                    _provider_grid(checks.values()),
                 ], scroll=ft.ScrollMode.AUTO, height=430),
             ),
             actions=[
@@ -1379,6 +1613,7 @@ class ReclaimWindow:
                 await asyncio.to_thread(database.init, target)
             config.save(self.root, providers=enabled, archive=choice,
                         profile=profile, chrome_path=chrome_path)
+            self._decided(enabled)
         except (database.DatabaseError, OSError, ValueError) as exc:
             self._error(str(exc))
             return

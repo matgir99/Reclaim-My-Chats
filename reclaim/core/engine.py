@@ -25,7 +25,8 @@ from typing import TYPE_CHECKING, Any
 
 from . import config
 from .events import EventSink, emit, resolve, routed
-from .manifest import KEEP, SyncState, finish_run, report_dry_run, save_chat, stats_text
+from .manifest import (KEEP, SyncState, finish_run, report_dry_run, save_chat, stats_text,
+                       this_computer)
 from .model import Chat
 
 if TYPE_CHECKING:  # lifecycle imports this module, so only the type is imported here
@@ -182,11 +183,33 @@ def run_session(provider: Provider, page, args, sink: EventSink | None = None) -
         return _session(provider, page, args, sink)
 
 
-def _confirm_callback(provider: Provider, session) -> Callable[[str], str] | None:
+def _confirm_callback(provider: Provider, session,
+                      records: dict[str, dict]) -> Callable[[str], str] | None:
+    """The provider's answer for a saved chat missing from its listing. A chat
+    read from another computer's files is kept: this computer cannot know."""
     confirm_api = getattr(provider, 'confirm_status', None)
     if not callable(confirm_api):
         return None
-    return lambda cid: str(confirm_api(session, cid))
+    here = this_computer()
+
+    def confirm(cid: str) -> str:
+        saved_on = (records.get(cid) or {}).get('computer')
+        if saved_on and saved_on != here:
+            return 'unconfirmed'
+        return str(confirm_api(session, cid))
+    return confirm
+
+
+def _nothing(provider: Provider, args, sink: EventSink) -> int:
+    """No chat to save or list. A provider reading this computer's files may
+    simply have none here (Claude Code removes old sessions itself): that is
+    not an error. Otherwise nothing matched what was asked (exit 1); an empty
+    listing from a web service may mean its answers changed."""
+    if not provider.uses_browser and not (args.title or args.url or args.skip or args.limit):
+        emit(sink, 'notice', provider.name, message=f'No {provider.noun} on this computer.')
+        return 0
+    emit(sink, 'nothing_matched', provider.name, message='No chats matched.')
+    return 1
 
 
 def _move_summary(moves) -> tuple[str, str]:
@@ -294,15 +317,26 @@ def _run_lifecycle(provider: Provider, session, refs: list[ChatRef], out_dir: Pa
     lplan = lifecycle.plan_lifecycle(
         out_dir, provider.name, refs, sync,
         archived_refs=archived,
-        confirm=_confirm_callback(provider, session),
+        confirm=_confirm_callback(provider, session, sync.records()),
         stop=should_stop,
         provider_obj=provider, session=session,
     )
     if should_stop():
         return refs, False
     _emit_and_apply_lifecycle(lplan, out_dir, sync, args, provider, sink, dry_run=dry_run)
-    filtered = [r for r in refs if not (r.state == 'archived' and sync.known(r.id) is not None)]
+    filtered = [r for r in refs if not _archived_and_saved(r, sync)]
     return filtered, bool(lplan.moves or lplan.brake_triggered)
+
+
+def _archived_and_saved(ref: ChatRef, sync: SyncState) -> bool:
+    """An archived chat whose saved copy is current: the lifecycle move covers
+    it. One that changed before it was archived (or was saved only in part)
+    is still downloaded."""
+    prev = sync.known(ref.id) if ref.state == 'archived' else None
+    if prev is None:
+        return False
+    return sync.is_unchanged(ref.id, ref.updated_at, title=ref.title or None,
+                             project=ref.listed_project(), state=prev.get('state') or 'active')
 
 
 def _dry_run_session(provider: Provider, session, refs: list[ChatRef], out_dir: Path,
@@ -317,8 +351,7 @@ def _dry_run_session(provider: Provider, session, refs: list[ChatRef], out_dir: 
              message=f'Stopped before reporting plan (0 of {len(refs)} {provider.noun})')
         return 0
     if not refs and not had_lifecycle:
-        emit(sink, 'nothing_matched', provider.name, message='No chats matched.')
-        return 1
+        return _nothing(provider, args, sink)
     sync = SyncState(out_dir, provider.name, migrate=False)
     chats = [{'id': r.id, 'title': r.title, 'project': r.listed_project(), 'state': r.state}
              for r in refs]
@@ -341,8 +374,7 @@ def _session(provider: Provider, page, args, sink: EventSink) -> int:
     refs = select(refs, args)
     if args.list:
         if not refs:
-            emit(sink, 'nothing_matched', name, message='No chats matched.')
-            return 1
+            return _nothing(provider, args, sink)
         for n, ref in enumerate(refs, 1):
             emit(sink, 'chat_listed', name, ref.title or ref.id, n, len(refs))
         emit(sink, 'notice', name, message=f'-- {len(refs)} chat(s)')
@@ -361,8 +393,7 @@ def _session(provider: Provider, page, args, sink: EventSink) -> int:
              message=f'Stopped before downloading (0 of {len(refs)} {provider.noun})')
         return 0
     if not refs and not had_lifecycle:
-        emit(sink, 'nothing_matched', name, message='No chats matched.')
-        return 1
+        return _nothing(provider, args, sink)
     out_dir.mkdir(parents=True, exist_ok=True)
     emit(sink, 'downloading', name, total=len(refs), message=f'{len(refs)} {provider.noun}')
     only = getattr(args, 'only_ids', None)
@@ -424,7 +455,8 @@ def _download_one(provider: Provider, session, ref: ChatRef, index: int, total: 
         version = ref.updated_at if got.version is None else got.version
         stats = save_chat(got.chat, out_dir, sync, ref.id, version,
                           got.raw if save_raw else None, sink=sink, provider=name,
-                          state=ref.state)
+                          state=ref.state,
+                          computer=KEEP if provider.uses_browser else this_computer())
         detail = got.detail or f'assets: {stats["images"] + stats["docs"]}'
         emit(sink, 'chat_completed', name, got.chat.title or label, index, total,
              stats_text(stats), f'{detail} · {time.time() - t0:.1f}s')

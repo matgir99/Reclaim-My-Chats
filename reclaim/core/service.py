@@ -33,8 +33,8 @@ ALL_PROVIDERS = list(PROVIDER_DIRS)
 
 def provider_module(name: str):
     """Explicit imports keep every provider visible to PyInstaller."""
-    from ..providers import (antigravity, chatgpt, claude, deepseek, googleaistudio,
-                             googlegemini, kimi)
+    from ..providers import (antigravity, chatgpt, claude, claudecode, codex, deepseek,
+                             googleaistudio, googlegemini, kimi)
     return {
         'googleaistudio': googleaistudio,
         'deepseek': deepseek,
@@ -43,6 +43,8 @@ def provider_module(name: str):
         'claude': claude,
         'googlegemini': googlegemini,
         'antigravity': antigravity,
+        'claudecode': claudecode,
+        'codex': codex,
     }[name]
 
 
@@ -114,6 +116,9 @@ class RunSummary:
         return 0 if self.codes and all(code == 0 for _, code in self.codes) else 2
 
 
+_BUSY = 'another operation is running'
+
+
 class BusyOperationError(RuntimeError):
     """A desktop operation is already using the browser profile."""
 
@@ -178,7 +183,7 @@ class ArchiveController:
         if not chosen or any(p not in PROVIDER_DIRS for p in chosen):
             raise ValueError('choose at least one known provider')
         if not self._lock.acquire(blocking=False):
-            raise BusyOperationError('another operation is running')
+            raise BusyOperationError(_BUSY)
         try:
             flags = {'update': [], 'rebuild': ['--rebuild'],
                      'dry-run': ['--dry-run'], 'check': ['--dry-run']}[mode]
@@ -206,7 +211,7 @@ class ArchiveController:
         if not url:
             raise ValueError('enter a chat URL')
         if not self._lock.acquire(blocking=False):
-            raise BusyOperationError('another operation is running')
+            raise BusyOperationError(_BUSY)
         try:
             from . import capture as capture_mod
             target = (Path(destination) if destination is not None
@@ -217,11 +222,24 @@ class ArchiveController:
         finally:
             self._lock.release()
 
+    def install_browser(self, sink: EventSink | None = None) -> str | None:
+        """Download Chromium for a computer without a usable browser (see
+        chromium.py). Returns its path, or None when stopped."""
+        if not self._lock.acquire(blocking=False):
+            raise BusyOperationError(_BUSY)
+        try:
+            from . import chromium
+            self._stop.clear()
+            with config.use_root(self.root), _reporting(self.root, 'download Chromium', sink):
+                return chromium.install(self._stop)
+        finally:
+            self._lock.release()
+
     def run_cli(self, providers: list[str], argv: list[str], *,
                 headers: bool = True) -> RunSummary:
         """Command-line runs, one or several providers with the same options."""
         if not self._lock.acquire(blocking=False):
-            raise BusyOperationError('another operation is running')
+            raise BusyOperationError(_BUSY)
         try:
             parsed = {name: provider_module(name).parse_args(list(argv))
                       for name in providers}

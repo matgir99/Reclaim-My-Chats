@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+from functools import partial
 import unittest
 from io import StringIO
 from pathlib import Path
@@ -13,19 +14,25 @@ from reclaim.core.events import ProgressEvent
 from reclaim.core.service import RunSummary
 from reclaim import gui
 
-_ANTIGRAVITY = tempfile.TemporaryDirectory()
-_ANTIGRAVITY_ENV = patch.dict('os.environ', {'RECLAIM_ANTIGRAVITY_DIR': _ANTIGRAVITY.name})
+# The folders the providers that read this computer's files look for.
+_LOCAL = tempfile.TemporaryDirectory()
+_LOCAL_ENV = patch.dict('os.environ', {
+    'RECLAIM_ANTIGRAVITY_DIR': str(Path(_LOCAL.name) / 'antigravity'),
+    'RECLAIM_CLAUDE_CODE_DIR': str(Path(_LOCAL.name) / 'claude'),
+    'RECLAIM_CODEX_DIR': str(Path(_LOCAL.name) / 'codex')})
 
 
 def setUpModule():
-    # Every computer the same: Antigravity is present, so all seven providers are on.
-    (Path(_ANTIGRAVITY.name) / 'conversations').mkdir(exist_ok=True)
-    _ANTIGRAVITY_ENV.start()
+    # Every computer the same: Antigravity, Claude Code and Codex are present,
+    # so every provider is on.
+    for folder in ('antigravity/conversations', 'claude/projects', 'codex/sessions'):
+        (Path(_LOCAL.name) / folder).mkdir(parents=True, exist_ok=True)
+    _LOCAL_ENV.start()
 
 
 def tearDownModule():
-    _ANTIGRAVITY_ENV.stop()
-    _ANTIGRAVITY.cleanup()
+    _LOCAL_ENV.stop()
+    _LOCAL.cleanup()
 
 
 class _Window:
@@ -53,6 +60,22 @@ class _Page:
         previous = self.dialog
         self.dialog = None
         return previous
+
+
+def by_key(root, key: str) -> Any:
+    """The control under `root` (a dialog, row or container) with this key."""
+    stack = [root]
+    while stack:
+        control = stack.pop()
+        if getattr(control, 'key', None) == key:
+            return control
+        for attr in ('content', 'controls', 'actions'):
+            child = getattr(control, attr, None)
+            if isinstance(child, list):
+                stack.extend(child)
+            elif child is not None and not isinstance(child, str):
+                stack.append(child)
+    raise LookupError(key)
 
 
 class _Controller:
@@ -97,6 +120,14 @@ class _Controller:
         sink(ProgressEvent('run_completed', current=1, total=1, message='exit 0'))
         return RunSummary(((provider, 0),))
 
+    def install_browser(self, sink=None):
+        self.calls.append(([], 'install-browser'))
+        assert sink is not None
+        sink(ProgressEvent('notice', message='Downloaded 40% of 199.3 MiB'))
+        if self.fail:
+            raise gui.browser.BrowserUnavailableError('Chromium could not be downloaded: offline')
+        return '/cache/ms-playwright/chromium-1/chrome-linux64/chrome'
+
     def stop(self) -> None:
         self.stopped = True
 
@@ -121,8 +152,49 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         self.notify_patch.stop()
         self.temp.cleanup()
 
+    async def test_without_a_browser_the_window_offers_to_download_chromium(self):
+        with (patch.object(gui.browser, 'available', return_value=None),
+              patch.object(gui.browser, 'flatpak_browser', return_value='Google Chrome')):
+            await self.window.refresh_archive()
+        self.assertTrue(self.window.browser_banner.visible)
+        self.assertIn('Google Chrome is installed as a Flatpak',
+                      self.window.browser_banner_text.value)
+        self.assertIn(gui.chromium.SIZE, str(self.window.download_chromium_button.content))
+
+        found = '/cache/ms-playwright/chromium-1/chrome-linux64/chrome'
+        with patch.object(gui.browser, 'available', return_value=found):  # after it
+            await self.window._download_chromium()
+        self.assertEqual(self.controller.calls[-1], ([], 'install-browser'))
+        self.assertEqual(self.window.summary.value, f'Chromium is ready: {found}')
+        self.assertEqual(self.window.progress.value, 0.4)
+        self.assertIn('Downloaded 40% of 199.3 MiB', self.window.log.value)
+        self.assertFalse(self.window.browser_banner.visible)
+        self.assertFalse(self.window._running)
+
+    async def test_a_failed_chromium_download_is_reported_and_offered_again(self):
+        self.window.controller = _Controller(fail=True)
+        with patch.object(gui.browser, 'available', return_value=None):
+            await self.window._download_chromium()
+        self.assertIn('Chromium was not downloaded: Chromium could not be downloaded: offline',
+                      self.window.summary.value)
+        assert self.page.dialog is not None
+        self.assertEqual(self.page.dialog.title, 'Error')
+        self.assertTrue(self.window.browser_banner.visible)
+        self.assertFalse(self.window._running)
+
+    async def test_no_download_is_offered_when_no_enabled_provider_needs_a_browser(self):
+        self.window.enabled = ['antigravity']
+        with patch.object(gui.browser, 'available', return_value=None):
+            self.window._refresh_browser_banner()
+        self.assertFalse(self.window.browser_banner.visible)
+        self.window.enabled = ['chatgpt']
+        with patch.object(gui.browser, 'available', return_value='/usr/bin/chrome'):
+            self.window._refresh_browser_banner()
+        self.assertFalse(self.window.browser_banner.visible)
+
     async def test_opens_with_all_providers_and_archive_path(self):
-        self.assertEqual(len(self.window.checks), 7)
+        self.assertEqual(len(self.window.checks), len(gui.ALL_PROVIDERS))
+        self.assertEqual(len(gui.ALL_PROVIDERS), 9)
         self.assertEqual(self.window.archive_path.value, str(self.root / 'chats'))
         self.assertEqual(self.window.archive_total.value, '0 chats in the database')
 
@@ -184,14 +256,15 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         dialog = self.page.dialog
         assert dialog is not None
         assert dialog.actions is not None
-        dialog.content.content.controls[1].controls[0].value = False  # Google AI Studio
-        dialog.content.content.controls[11].value = 'mainland'         # Kimi region
-        dialog.content.content.controls[12].value = '/usr/bin/chrome'  # Chrome location
-        dialog.content.content.controls[13].value = '180'              # Login wait
-        dialog.content.content.controls[14].value = True               # Check on startup
-        dialog.content.content.controls[15].value = True               # Start at login
-        self.assertFalse(dialog.content.content.controls[16].value)    # Replace older copies: off
-        dialog.content.content.controls[16].value = True               # Replace older copies
+        field = partial(by_key, dialog)
+        field('settings-googleaistudio').value = False
+        field('settings-kimi-region').value = 'mainland'
+        field('settings-chrome-path').value = '/usr/bin/chrome'
+        field('settings-login-timeout').value = '180'
+        field('settings-check-on-startup').value = True
+        field('settings-start-at-login').value = True
+        self.assertFalse(field('settings-retire-older-copies').value)
+        field('settings-retire-older-copies').value = True
         with patch.object(gui.autostart, 'set_autostart') as set_auto:
             await dialog.actions[1].on_click(None)
         set_auto.assert_called_once_with(True)
@@ -237,7 +310,8 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         self.page.pop_dialog()
         await self.window.run_startup_check_if_enabled()
         self.assertEqual(ctrl.calls[-1], (['googleaistudio', 'deepseek', 'kimi', 'chatgpt',
-                                           'claude', 'googlegemini', 'antigravity'],
+                                           'claude', 'googlegemini', 'antigravity',
+                                           'claudecode', 'codex'],
                                           'dry-run'))
 
     async def test_review_dialog_shows_moves_pairs_restore_and_confirms_brake(self):
@@ -362,7 +436,7 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lifecycle.list_state_chats(db), [])
 
     async def test_plain_labels_version_release_notice_and_separate_check_status(self):
-        self.assertEqual(self.window.dry_run.content, 'Check for updates')
+        self.assertEqual(self.window.dry_run.content, 'Check for new chats')
         self.assertEqual(self.window.rebuild.content, 'Download everything again')
         self.assertTrue(bool(self.window.version_text.value))
         self.assertFalse(self.window.release_notice.visible)
@@ -379,9 +453,76 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
             present=True, chats=2, chat_folders=2,
             last_sync='2026-11-01 10:00:00',
             last_checked='2026-11-17 12:00:00')
-        text = gui.status_text(info)
-        self.assertIn('last download 2026-11-01 10:00:00', text)
-        self.assertIn('last checked 2026-11-17 12:00:00', text)
+        now = gui.datetime(2026, 11, 17, 18, 0)
+        self.assertEqual(gui.status_text(info, now), '2 chats · updated 1 Nov 10:00 · '
+                                                     'checked today 12:00')
+        details = gui.status_details(info)
+        self.assertIn('Last download: 2026-11-01 10:00:00', details)
+        self.assertIn('Last checked: 2026-11-17 12:00:00', details)
+
+    async def test_status_lines_are_short_with_the_rest_in_the_tooltip(self):
+        now = gui.datetime(2026, 11, 29, 18, 0)
+        self.assertEqual(gui.when('2026-11-29 09:05:00', now), 'today 09:05')
+        self.assertEqual(gui.when('2026-11-28 23:59:00', now), 'yesterday 23:59')
+        self.assertEqual(gui.when('2026-03-03 10:00:00', now), '3 Mar 10:00')
+        self.assertEqual(gui.when('2025-03-03 10:00:00', now), '3 Mar 2025')
+        self.assertEqual(gui.when('soon', now), 'soon')
+        info = gui.status.ProviderStatus(
+            provider='codex', dir='x', present=True, chats=48, chat_folders=58,
+            archived_chats=9, last_sync='2026-11-29 15:15:25',
+            last_checked='2026-11-29 15:15:25', last_run={'ok': 55, 'failed': 2},
+            last_error='disk full')
+        self.assertEqual(gui.status_text(info, now),
+                         '48 chats · 1 older copies · 9 archived · updated today 15:15 · '
+                         '2 failed last time · last attempt failed')
+        details = gui.status_details(info)
+        self.assertIn('Last run: 55 saved, 2 failed', details)
+        self.assertIn('Last attempt failed: disk full', details)
+        empty = gui.status.ProviderStatus(provider='kimi', dir='x', present=False)
+        self.assertEqual(gui.status_text(empty, now), 'No chats saved yet')
+
+    async def test_providers_found_later_are_offered_once(self):
+        web = [p for p in gui.ALL_PROVIDERS if gui.uses_browser(p)]
+        gui.config.save(self.root, providers=web, archive=None)
+        await self.window.refresh_archive()
+        self.assertTrue(self.window.offer_banner.visible)
+        self.assertIn('Not in your providers yet: Google Antigravity, Claude Code and Codex, '
+                      'found on this computer.', self.window.offer_text.value)
+        await by_key(self.window.offer_banner, 'enable-offered').on_click(None)
+        saved = gui.config.load(self.root)
+        self.assertEqual(saved['providers'], [*web, 'antigravity', 'claudecode', 'codex'])
+        self.assertEqual(saved['offered_providers'], ['antigravity', 'claudecode', 'codex'])
+        self.assertFalse(self.window.offer_banner.visible)
+        self.assertIn('codex', self.window.enabled)
+        self.assertIn('Added Google Antigravity, Claude Code and Codex', self.window.summary.value)
+
+    async def test_a_declined_provider_is_not_offered_again(self):
+        gui.config.save(self.root, providers=['chatgpt', 'claude'], archive='elsewhere')
+        await self.window.refresh_archive()
+        offered = list(self.window._offered)
+        self.assertIn('codex', offered)
+        await by_key(self.window.offer_banner, 'dismiss-offered').on_click(None)
+        saved = gui.config.load(self.root)
+        self.assertEqual(saved['providers'], ['chatgpt', 'claude'])
+        self.assertEqual(saved['archive'], 'elsewhere')  # other settings kept
+        self.assertEqual(saved['offered_providers'], sorted(offered))
+        await self.window.refresh_archive()
+        self.assertFalse(self.window.offer_banner.visible)
+
+    async def test_a_provider_unticked_in_settings_is_not_offered_back(self):
+        self.window._settings()
+        dialog = self.page.dialog
+        assert dialog is not None and dialog.actions is not None
+        by_key(dialog, 'settings-kimi').value = False
+        await dialog.actions[1].on_click(None)  # Save
+        saved = gui.config.load(self.root)
+        self.assertNotIn('kimi', saved['providers'])
+        self.assertIn('kimi', saved['offered_providers'])
+        self.assertFalse(self.window.offer_banner.visible)
+
+    async def test_without_a_providers_list_nothing_is_offered(self):
+        await self.window.refresh_archive()
+        self.assertFalse(self.window.offer_banner.visible)
 
     async def test_failure_is_visible(self):
         self.controller.fail = True
@@ -484,7 +625,7 @@ class TestGuiSafeguards(unittest.IsolatedAsyncioTestCase):
         await self.actions(window)['notice-reset-settings'].on_click(None)
         self.assertFalse(window.notice.visible)
         self.assertFalse(window.update_all.disabled)
-        self.assertEqual(len(window.enabled), 7)
+        self.assertEqual(len(window.enabled), len(gui.ALL_PROVIDERS))
         self.assertIn('old file was kept', window.summary.value)
         self.assertEqual(len(list(self.root.glob('.reclaim.json.invalid-*'))), 1)
 
@@ -537,8 +678,7 @@ class TestGuiSafeguards(unittest.IsolatedAsyncioTestCase):
         window._settings()
         dialog = self.page.dialog
         assert dialog is not None and dialog.actions is not None
-        archive_row = dialog.content.content.controls[8]
-        archive_row.controls[0].value = str(new_folder)
+        by_key(dialog, 'settings-archive').value = str(new_folder)
         await dialog.actions[1].on_click(None)  # Save
         confirm = self.page.dialog
         assert confirm is not None and confirm.actions is not None
@@ -749,6 +889,16 @@ class TestGuiLoginRequest(unittest.IsolatedAsyncioTestCase):
             assert fallback_dialog is not None
             self.assertIn('Playwright Chromium detected:',
                           fallback_dialog.content.content.controls[0].value)
+            page.pop_dialog()
+
+            with (patch.object(gui.browser, 'find_chrome', return_value=None),
+                  patch.object(gui.browser, 'find_playwright_chromium', return_value=None),
+                  patch.object(gui.browser, 'flatpak_browser', return_value='Google Chrome')):
+                window._setup_wizard()
+            flatpak_dialog = page.dialog
+            assert flatpak_dialog is not None
+            self.assertIn('Google Chrome is installed as a Flatpak',
+                          flatpak_dialog.content.content.controls[0].value)
             page.pop_dialog()
 
             with patch.object(gui.browser, 'find_chrome', return_value=r'C:\Program Files\Microsoft\Edge\Application\msedge.exe'):

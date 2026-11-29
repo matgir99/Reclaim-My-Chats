@@ -1,31 +1,36 @@
 # Desktop GUI
 
-The Flet window manages database updates for all seven providers in a
-provider table with per-row status chips, saved chat counts, **last download**
-and **last checked** times, and **Log in** / **Review** buttons. Google
-Antigravity's conversations are files on this computer, so its row has
-**Check** instead of **Log in**: it counts the conversations Antigravity keeps
-(the chip then says *Checked*), and its updates never open the browser. Without
-a providers list in the settings, its row is on only when Antigravity's folder
-exists; otherwise it reads *Not found on this computer*. On startup
+The Flet window manages database updates for all nine providers in a
+provider table with per-row status chips, a short line per provider (*17 chats ·
+updated today 15:15*; hovering shows the last download, last check and last
+run), and **Log in** / **Review** buttons. Google
+Antigravity's conversations, Claude Code's sessions and Codex's threads are
+files on this computer, so their rows have **Check** instead of **Log in**: it
+counts what the program keeps (the chip then says *Checked*), and their
+updates never open the browser. Without a providers list in the settings,
+such a row is on only when the program's folder exists; otherwise it reads
+*Not found on this computer*. On startup
 without settings or an initialized database, a **First-run setup** banner
 guides folder selection, Chrome detection, provider selection, and logging in.
+When the settings list providers and another one is available (found on this
+computer, or added by an update), a banner names it with **Add** and **Not
+now**; either answer is remembered, so each provider is offered once, and a
+provider left unticked in **Settings** or **Setup** counts as an answer.
 When any provider waits for manual sign-in, a banner shows which provider needs
 a login with a **Bring browser forward** button. Startup reads local files
 only and checks for newer GitHub releases non-blockingly. It shows live remote
-changes only after **Check for updates**, **Review**, or an update contacts a
+changes only after **Check for new chats**, **Review**, or an update contacts a
 provider.
 
 Use **Update selected** for checked providers or **Update all** for every
 provider enabled in settings, and **Stop** to end an active run cleanly (during
 a login wait, lifecycle reconciliation, or after the current chat finishes
-saving). **Check for updates** lists current provider chats and previews
+saving). **Check for new chats** lists current provider chats and previews
 changes without writing to the database. Startup checks configured in Settings
 never block on a browser login: any provider needing authentication stays marked
 **Needs login** next to its **Log in** button. **Download
 everything again** asks for confirmation, then fetches all selected chats
-again. Provider rows show both **last download** and **last checked** times,
-and the header shows the installed version and a banner when a newer GitHub
+again. The header shows the installed version and a banner when a newer GitHub
 release is available. The progress bar and Details panel show the operation;
 provider errors appear in the summary and details. Playwright work runs in a
 worker thread, keeping the window responsive while login or downloads take time.
@@ -57,7 +62,7 @@ after an update** turned on in Settings, an update of every chat does the same
 by itself, and **Tidy duplicates** then lists only the copies it kept because
 they hold something the current copy lacks. **Archived & deleted** opens a review dialog for
 chats in `_Archived` and `_Deleted` to open their folders, restore them to
-active folders, or permanently delete them after confirmation. When **Check for updates** finds downloads or lifecycle moves (`_Archived`,
+active folders, or permanently delete them after confirmation. When **Check for new chats** finds downloads or lifecycle moves (`_Archived`,
 `_Deleted`, or restores), the **Review updates** dialog shows any mass-change
 brake warning and lets you merge all, merge a checked subset, or skip.
 
@@ -74,8 +79,8 @@ and adds its result to the list, keeping the results already there.
 *Copy diagnostics* copies the results as text for a bug report. They contain
 folder paths, which can include your user name, but never chat content.
 `reclaim doctor [--live]` prints the same report. **Capture a chat** lets
-you choose a provider (Antigravity is not offered: it has no responses to
-record), enter a chat URL, and click *Capture* to record that
+you choose a provider (Antigravity, Claude Code and Codex are not offered:
+they have no responses to record), enter a chat URL, and click *Capture* to record that
 chat's sanitized API responses (saved even if fetching fails), then shows
 the saved path with *Open folder*. Open and check the file before sharing it.
 `reclaim capture PROVIDER URL [-o FILE]` runs the same capture from the CLI.
@@ -108,9 +113,30 @@ reclaim-gui
 `reclaim gui` reports how to install the extra if Flet is absent. On Linux,
 the directory chooser uses `zenity`; the path can always be typed directly.
 Chrome or Chromium must be available on the machine or in Playwright's
-browser cache. The desktop package does not include Chromium.
+browser cache. The desktop package does not include Chromium: when an enabled
+provider needs a browser and none is found, a banner under the title offers
+**Download Chromium** (about 200 MB, the build this version's Playwright
+drives) or **Choose a browser** (Settings). The download shows its progress
+under **Progress**, can be stopped with **Stop**, and is written to the log.
+A Chrome or Chromium installed as a Flatpak is named in the banner, since its
+sandbox cannot open the login data folder.
 
 ## Test and package
+
+To see a window change without opening the window on your desktop,
+`scripts/window_screenshots.py` serves the real window as a local web page
+(no browser tab opens) and photographs it with headless Chromium at 1200×900
+and 800×720; use a throwaway home:
+
+```bash
+uv run --no-sync --with flet-web==1.1.3 python scripts/window_screenshots.py \
+    --home /tmp/reclaim-shots/home --out /tmp/reclaim-shots
+```
+
+Unit tests check the window's controls, not its layout; a control Flutter
+cannot lay out is drawn as a grey box, which only a picture shows (it hid
+the *Download Chromium* banner until #70). Look at the pictures before
+merging a window change.
 
 ```bash
 python -m pip install -e '.[gui-test]' build ruff pyright

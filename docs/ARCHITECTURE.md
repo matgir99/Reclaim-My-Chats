@@ -8,7 +8,8 @@ reclaim CLI ───────┐
                    ├── ArchiveController ─┬─ shared Playwright session
 Flet desktop GUI ──┘                      │   ├── ChatGPT, Claude, Gemini
                                           │   └── Google AI Studio, DeepSeek, Kimi
-                                          ├─ Google Antigravity (files on this computer)
+                                          ├─ Google Antigravity, Claude Code, Codex
+                                          │   (files on this computer)
                                           └─ writer, sync state, run manifests
 
 Offline import and export commands ─────── importers/exporters ── database
@@ -22,7 +23,9 @@ folder (`core/database.py`: the `.reclaim-database.json` marker, adopting
 older databases), takes lock files on the login data folder and the
 database (`core/locks.py`), and opens the run log (`core/logs.py`). A
 provider whose class sets `uses_browser = False` reads files on this
-computer: Google Antigravity (`providers/antigravity.py`). It is handed no
+computer: Google Antigravity (`providers/antigravity.py`), Claude Code
+(`providers/claudecode.py`) and Codex (`providers/codex.py`; the last two
+build their turns with `providers/agent_transcript.py`). Such a provider is handed no
 page, a run of only such providers takes no lock on the login data folder,
 and the browser opens when the first provider that needs it starts
 (`service._Browser`). A browser that cannot start fails the providers that
@@ -49,7 +52,11 @@ exception: it answers HTTP 200 for a chat that does not exist, with business
 code 1 and the message "invalid chat session id" in the reply, and only that
 exact answer counts (`deepseek._is_missing_chat`). Antigravity has no
 requests: a conversation is deleted when its file is gone from Antigravity's
-folder.
+folder. Those files are only on the computer where the conversation ran, so
+the engine records that computer with each chat of a provider that reads
+local files (`manifest.this_computer`, the `computer` field of the sync
+record) and never asks the provider about a chat saved from another computer
+(`engine._confirm_callback`): one database can be shared by several computers.
 
 Antigravity keeps each conversation as a SQLite file whose `steps` table holds
 one protobuf message per step. `providers/antigravity_steps.py` reads that
@@ -57,7 +64,7 @@ wire format directly (no protobuf library), using only the field numbers it
 needs, taken from the schema embedded in Antigravity's `agy` program; a step
 that does not parse stops that chat with a message instead of saving it
 incomplete. The databases are opened so that SQLite creates nothing in
-Antigravity's folder (`antigravity._source_file`: `immutable` when no
+Antigravity's folder (`sqlite_files.source_file`: `immutable` when no
 write-ahead log is open, a temporary copy when only half of one is there). See [UPSTREAM_REVIEW.md](UPSTREAM_REVIEW.md#google-antigravity)
 for the layout.
 
@@ -119,11 +126,19 @@ The profile contains browser sessions and is never part of a release asset.
 
 The desktop package is made with `flet pack` and PyInstaller. The native
 provider imports in `core/service.py` are explicit so PyInstaller can include
-them. Chrome or Chromium comes from the user's system, or from an existing
-Playwright browser installation; it is not bundled in the desktop download.
+them. Chrome or Chromium comes from the user's system, or from Playwright's
+browser folder; it is not bundled in the desktop download.
 `browser.find_chrome` looks for the system browser and
 `browser.find_playwright_chromium` for Playwright's cached one; `reclaim
-doctor` and the setup wizard report whichever a run would use.
+doctor` and the setup wizard report whichever a run would use, and
+`browser.launch` starts it. A packaged app's Playwright looks for Chromium
+only inside the app (it sets `PLAYWRIGHT_BROWSERS_PATH=0` when frozen), so
+`launch` passes the cached one's path itself. Without either,
+`core/chromium.py` runs Playwright's own installer through the bundled driver
+(**Download Chromium** in the window, `reclaim install-browser` on the command
+line): it fetches the build matching the bundled Playwright for this system
+and processor into the user's Playwright folder, and never removes other
+browsers there.
 Flet's `flet test` uses a different Flutter host, so a separate packaged-app
 smoke test is part of release verification.
 

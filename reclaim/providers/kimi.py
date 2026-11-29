@@ -34,7 +34,6 @@ from ..core.events import EventSink
 from ..core.model import Chat, Turn
 
 BASE_URL = os.environ.get('RECLAIM_KIMI_URL', '').strip().rstrip('/') or 'https://www.kimi.ai'
-API = f'{BASE_URL}/apiv2'
 PROVIDER = 'kimi'
 PAGE_SIZE = 50
 MSG_PAGE_SIZE = 1000

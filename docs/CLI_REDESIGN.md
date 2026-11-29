@@ -9,6 +9,7 @@ reclaim all [options]                    update enabled native providers
 reclaim status [-o DIR]                  offline database overview
 reclaim init [DIR]                       create a database (default: the configured folder)
 reclaim doctor [--live]                  check settings, database, locks, browser, logins
+reclaim install-browser                  download Chromium when no Chrome is installed
 reclaim capture <provider> URL [-o FILE] record one chat's sanitized responses
 reclaim tidy [--apply] [-o DIR]          preview or retire duplicate chat folders
 reclaim unlock                           remove a lock left by a run that has ended
@@ -16,10 +17,12 @@ reclaim gui                              launch the desktop application
 reclaim --version                        version derived from Git tags
 ```
 
-The seven provider names are `googleaistudio`, `deepseek`, `kimi`,
-`chatgpt`, `claude`, `googlegemini`, and `antigravity`. The last reads
-Antigravity's conversations from this computer and never opens a browser;
-its `--url` takes a conversation id (or the path of its `.db` file). Common
+The nine provider names are `googleaistudio`, `deepseek`, `kimi`,
+`chatgpt`, `claude`, `googlegemini`, `antigravity`, `claudecode`, and
+`codex`. The last three read Antigravity's conversations, Claude Code's
+sessions and Codex's threads from this computer and never open a browser;
+their `--url` takes a conversation, session or thread id (or the path of its
+file). Common
 options are `--rebuild`, `--dry-run`, `--list`, `--log`, `--skip N`,
 `--limit N`, `--no-raw`,
 `--only-id ID` (repeatable to merge selected chats), and

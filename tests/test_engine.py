@@ -171,6 +171,9 @@ class TestEngine(unittest.TestCase):
         self.assertFalse((self.out / 'Beta').exists())
         self.assertIsNotNone(SyncState(self.out, 'fake').known('a'))
         self.assertIsNone(SyncState(self.out, 'fake').known('b'))
+        # A provider read through the browser shows the same chats on every
+        # computer, so its records name none.
+        self.assertNotIn('computer', SyncState(self.out, 'fake').known('a') or {})
         sleep.assert_not_called()
         stopped = [e for e in events if e.kind == 'stopped']
         self.assertEqual(len(stopped), 1)

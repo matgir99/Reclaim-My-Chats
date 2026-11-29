@@ -182,12 +182,20 @@ def _playwright_chromium_revision() -> str | None:
 
 
 def _playwright_cache_dir() -> Path | None:
+    """Where Playwright's browsers are: PLAYWRIGHT_BROWSERS_PATH, else the
+    user's own folder. `0` means inside the Playwright package, except in a
+    packaged app, whose folder may be read-only (and holds no browser)."""
     env = os.environ.get('PLAYWRIGHT_BROWSERS_PATH', '').strip()
-    if env == '0':
+    if env == '0' and not getattr(sys, 'frozen', False):
         pkg_dir = _playwright_package_dir()
         return (pkg_dir / 'driver' / 'package' / '.local-browsers') if pkg_dir else None
-    if env:
+    if env and env != '0':
         return Path(env).expanduser().resolve()
+    return user_browsers_dir()
+
+
+def user_browsers_dir() -> Path:
+    """Playwright's default browser folder for this user and system."""
     if sys.platform == 'darwin':
         return Path.home() / 'Library' / 'Caches' / 'ms-playwright'
     if _is_windows() or sys.platform in ('win32', 'nt', 'cygwin'):
@@ -211,6 +219,41 @@ def find_playwright_chromium() -> str | None:
     return None
 
 
+_FLATPAK_BROWSERS = {'com.google.Chrome': 'Google Chrome', 'org.chromium.Chromium': 'Chromium'}
+
+
+def flatpak_browser() -> str | None:
+    """The name of a Chrome or Chromium installed as a Flatpak, if there is one.
+
+    The app cannot use it: the sandbox cannot open the login data folder."""
+    if not sys.platform.startswith('linux'):
+        return None
+    user = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share')
+    for base in (user / 'flatpak', Path('/var/lib/flatpak')):
+        for app, name in _FLATPAK_BROWSERS.items():
+            if (base / 'exports' / 'bin' / app).exists():
+                return name
+    return None
+
+
+def available(root: Path | None = None) -> str | None:
+    """The browser a run would start, or None when there is none."""
+    return find_chrome(root) or find_playwright_chromium()
+
+
+def no_browser_message() -> str:
+    """Why no browser can start, and how to fix it."""
+    fix = ('Use Download Chromium in the window (or run: reclaim install-browser), or '
+           'install Chrome or Chromium, then retry. A browser elsewhere can be entered '
+           'in Settings (or set RECLAIM_CHROME_PATH).')
+    sandboxed = flatpak_browser()
+    if sandboxed:
+        return (f'{sandboxed} is installed as a Flatpak, which Reclaim My Chats cannot use: '
+                f'its sandbox cannot open the login data folder. {fix} For Chrome, use the '
+                'download from google.com/chrome.')
+    return f'No Chrome or Chromium browser was found. {fix}'
+
+
 def launch(p, headless: bool = False, profile_dir: Path | None = None, *,
            root: Path | None = None):
     """Launch the shared persistent profile. Returns (ctx, page)."""
@@ -219,15 +262,15 @@ def launch(p, headless: bool = False, profile_dir: Path | None = None, *,
     exe = find_chrome(root)
     if exe:
         emit(None, 'notice', message=f'Using system browser: {exe}')
-    else:
-        bundled = Path(p.chromium.executable_path)
-        if not bundled.exists():
-            raise BrowserUnavailableError(
-                'No Chrome or Chromium browser was found. Install Chrome or Chromium '
-                'for this computer, then retry. You can also set RECLAIM_CHROME_PATH '
-                'to an existing browser executable.')
+    elif Path(p.chromium.executable_path).exists():
         emit(None, 'notice',
              message='No system Chrome/Chromium found — using Playwright bundled browser.')
+    elif exe := find_playwright_chromium():
+        # Inside a packaged app Playwright looks only in the app's own folder
+        # (it sets PLAYWRIGHT_BROWSERS_PATH=0 there), which holds no browser.
+        emit(None, 'notice', message=f'No system Chrome/Chromium found — using {exe}')
+    else:
+        raise BrowserUnavailableError(no_browser_message())
     kwargs = {'user_data_dir': str(profile), 'headless': headless,
               'args': LAUNCH_ARGS,
               'viewport': {'width': 1400, 'height': 900}}

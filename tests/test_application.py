@@ -58,10 +58,49 @@ class TestApplicationConfig(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             fake = SimpleNamespace(chromium=SimpleNamespace(
                 executable_path=str(Path(temp) / 'missing-chromium')))
-            with patch('reclaim.core.browser.find_chrome', return_value=None):
+            with (patch('reclaim.core.browser.find_chrome', return_value=None),
+                  patch('reclaim.core.browser.find_playwright_chromium', return_value=None),
+                  patch('reclaim.core.browser.flatpak_browser', return_value=None)):
                 with self.assertRaisesRegex(browser.BrowserUnavailableError,
-                                            'Install Chrome or Chromium'):
+                                            'Use Download Chromium in the window'):
                     browser.launch(fake, profile_dir=Path(temp) / 'profile')
+
+    def test_a_packaged_app_falls_back_to_the_cached_playwright_chromium(self):
+        """Inside a packaged app Playwright expects Chromium in the app folder,
+        which has none; the Chromium in the user's Playwright cache still works."""
+        with tempfile.TemporaryDirectory() as temp:
+            cached = Path(temp) / 'ms-playwright' / 'chromium-1' / 'chrome-linux64' / 'chrome'
+            launched = {}
+
+            def launch_persistent_context(**kwargs):
+                launched.update(kwargs)
+                return SimpleNamespace(pages=['page'])
+
+            fake = SimpleNamespace(chromium=SimpleNamespace(
+                executable_path=str(Path(temp) / 'app' / '.local-browsers' / 'chrome'),
+                launch_persistent_context=launch_persistent_context))
+            with (patch('reclaim.core.browser.find_chrome', return_value=None),
+                  patch('reclaim.core.browser.find_playwright_chromium',
+                        return_value=str(cached))):
+                _ctx, page = browser.launch(fake, profile_dir=Path(temp) / 'profile')
+            browser.clear_active_page()
+        self.assertEqual(page, 'page')
+        self.assertEqual(launched['executable_path'], str(cached))
+
+    def test_a_flatpak_browser_is_named_in_the_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            exported = Path(temp) / 'flatpak' / 'exports' / 'bin' / 'com.google.Chrome'
+            exported.parent.mkdir(parents=True)
+            exported.write_text('#!/bin/sh\n')
+            with (patch.object(browser.sys, 'platform', 'linux'),
+                  patch.dict('os.environ', {'XDG_DATA_HOME': temp})):
+                self.assertEqual(browser.flatpak_browser(), 'Google Chrome')
+                message = browser.no_browser_message()
+            self.assertIn('Google Chrome is installed as a Flatpak', message)
+            self.assertIn('reclaim install-browser', message)
+            with (patch.object(browser.sys, 'platform', 'darwin'),
+                  patch.dict('os.environ', {'XDG_DATA_HOME': temp})):
+                self.assertIsNone(browser.flatpak_browser())
 
 
 class TestProgressEvents(unittest.TestCase):

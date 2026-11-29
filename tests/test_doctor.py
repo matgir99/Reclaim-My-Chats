@@ -92,7 +92,25 @@ class TestDoctor(unittest.TestCase):
         self.assertEqual(areas['Browser'].status, doctor.WARNING)
         text = doctor.report(checks)
         self.assertIn('PROBLEM  Settings', text)
-        self.assertIn('→ Install Google Chrome', text)
+        self.assertIn('→ Use Download Chromium in the window', text)
+
+    def test_the_database_count_includes_archived_chats_as_the_window_does(self):
+        infos = [doctor.status.ProviderStatus(provider='codex', dir='x', present=True, chats=48,
+                                              archived_chats=9),
+                 doctor.status.ProviderStatus(provider='kimi', dir='y', present=True, chats=30,
+                                              deleted_chats=2)]
+        doctor.database.init(doctor.config.default_archive(self.root))
+        with patch.object(doctor.status, 'scan', return_value=infos):
+            checks = self.by_area(doctor.run_checks(self.root))
+        self.assertIn('89 chats (9 archived, 2 deleted)', checks['Database'].detail)
+
+    def test_a_flatpak_browser_is_reported_as_unusable(self):
+        with (patch.object(doctor.browser, 'find_chrome', return_value=None),
+              patch.object(doctor.browser, 'find_playwright_chromium', return_value=None),
+              patch.object(doctor.browser, 'flatpak_browser', return_value='Google Chrome')):
+            checks = self.by_area(doctor.run_checks(self.root))
+        self.assertEqual(checks['Browser'].status, doctor.WARNING)
+        self.assertIn('Only a Flatpak Google Chrome was found', checks['Browser'].detail)
 
     def test_playwright_chromium_fallback_is_reported_as_ok(self):
         with (patch.object(doctor.browser, 'find_chrome', return_value=None),
