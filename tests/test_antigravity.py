@@ -229,7 +229,8 @@ class TestSteps(unittest.TestCase):
         self.assertEqual(turns[3].text, 'Keeping the folder.')
 
     def test_file_uris_become_paths_of_this_system(self):
-        self.assertEqual(S.native_path('file:///home/u/my%20image.png'), '/home/u/my image.png')
+        here = '\\home\\u\\my image.png' if os.name == 'nt' else '/home/u/my image.png'
+        self.assertEqual(S.native_path('file:///home/u/my%20image.png'), here)
         self.assertEqual(S.native_path('/home/u/image.png'), '/home/u/image.png')
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', DeprecationWarning)

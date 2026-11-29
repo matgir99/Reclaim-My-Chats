@@ -45,7 +45,7 @@ class TestApplicationConfig(unittest.TestCase):
     def test_home_override_preserves_existing_checkout(self):
         with tempfile.TemporaryDirectory() as temp:
             with patch.dict('os.environ', {'RECLAIM_HOME': temp}):
-                self.assertEqual(config.default_root(), Path(temp))
+                self.assertEqual(config.default_root(), Path(temp).resolve())
 
     def test_frozen_app_uses_writable_data_home(self):
         with tempfile.TemporaryDirectory() as temp:
