@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ..core import autostart, config, database, discover, locks, tidy
+from ..core import autostart, config, database, discover, locks, logs, tidy
 from ..core.service import ALL_PROVIDERS
 from .parts import ft, provider_grid
 from .text import DISPLAY_NAMES, browser_status_text
@@ -289,7 +289,13 @@ class SettingsDialogs:
         raw = self._load()
         if raw is None:
             return
-        found = await asyncio.to_thread(discover.find, window.root)
+        try:
+            found = await asyncio.to_thread(discover.find, window.root)
+        except Exception as exc:  # an extra: Setup opens without it
+            with contextlib.suppress(OSError):
+                logs.get_logger(window.root).warning(
+                    'Looking for a database on this computer failed: %s', exc)
+            found = []
         ticked = raw.get('providers') or window.enabled or ALL_PROVIDERS
         fields = self._fields('setup', raw, ticked)
 
