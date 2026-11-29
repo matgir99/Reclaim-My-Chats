@@ -62,12 +62,17 @@ def _missed_version(name: str, ref: ChatRef, version, sync: SyncState, missing: 
                     title: str, sink: EventSink):
     """The version to record for a chat saved without some of its files: one
     the next update sees as changed, until MISSED_ATTEMPTS updates have tried."""
+    shown = ', '.join(missing[:5]) + (f' and {len(missing) - 5} more' if len(missing) > 5 else '')
+    them = 'it' if len(missing) == 1 else 'them'
+    if version is None:  # no timestamp to mark: an update cannot tell it apart
+        emit(sink, 'warning', name, title, message=(
+            f'could not save {shown}; the chat was saved without {them} '
+            '(Download everything again tries again)'))
+        return None
     previous = (sync.known(ref.id) or {}).get('updated_at')
     found = (_ATTEMPT.search(previous) if isinstance(previous, str)
              and previous.startswith(f'{version} · ') else None)
     attempt = (int(found.group(1)) if found else 0) + 1
-    shown = ', '.join(missing[:5]) + (f' and {len(missing) - 5} more' if len(missing) > 5 else '')
-    them = 'it' if len(missing) == 1 else 'them'
     if attempt > MISSED_ATTEMPTS:
         emit(sink, 'warning', name, title, message=(
             f'could not save {shown} in {MISSED_ATTEMPTS} updates; the chat is saved without '

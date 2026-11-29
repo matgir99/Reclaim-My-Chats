@@ -1,8 +1,9 @@
 name: Flet GUI tests
 
-# On a pull request the device test runs only when the window, the Flet pin
-# or the device tests changed; otherwise its job is skipped, which a required
-# check counts as passed. The release calls this workflow and always runs it.
+# On a pull request the device test runs only when the window (or the core
+# modules it drives), the Flet pin or the device tests changed, or when that
+# could not be told; otherwise its job is skipped, which a required check
+# counts as passed. The release calls this workflow and always runs it.
 on:
   pull_request:
   workflow_dispatch:
@@ -38,7 +39,7 @@ jobs:
     needs: changes
     if: >-
       !cancelled()
-      && (needs.changes.result == 'skipped' || needs.changes.outputs.window == 'true')
+      && (needs.changes.result != 'success' || needs.changes.outputs.window == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
