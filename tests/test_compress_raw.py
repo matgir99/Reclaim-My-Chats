@@ -16,7 +16,7 @@ from unittest.mock import patch
 from reclaim import __main__ as cli
 from reclaim.core import config, database, engine, lifecycle, tidy, writer
 from reclaim.core.manifest import SyncState
-from reclaim.core.model import Chat, Turn
+from reclaim.core.model import Attachment, Chat, Turn
 
 RESPONSE = {'id': 'c1', 'messages': [{'text': 'An answer worth keeping. ' * 200}]}
 
@@ -161,6 +161,108 @@ class TestCompressRaw(unittest.TestCase):
         new = writer.write_chat(chat('r1', 'Second name'), self.out, updated_at='2')
         self.assertTrue(writer.retire_previous(self.out, 'r1', old['md'], new['md']))
         self.assertFalse(old['dir'].exists())  # raw.json.gz is the chat's own file
+
+
+UPLOAD = gzip.compress(b'{"the user": "uploaded this file"}')
+
+
+def with_upload(cid: str, title: str, data: bytes | None = UPLOAD) -> Chat:
+    """A chat whose user uploaded a file named raw.json.gz."""
+    return Chat(id=cid, title=title, source_url=f'https://chat.test/{cid}', provider='chatgpt',
+                turns=[Turn('user', 'look at this', attachments=[Attachment(
+                    'raw.json.gz', data=data, source_url='https://chat.test/file')]),
+                       Turn('model', 'an answer')])
+
+
+class TestAnAttachmentNamedLikeTheResponse(unittest.TestCase):
+    """Versions before compression saved an upload named raw.json.gz under that
+    name; it is the chat's file, never taken for its response."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.db = Path(temp.name) / 'chats'
+        database.init(self.db)
+        self.out = self.db / 'ChatGPT'
+        # Saved the way an earlier version did: raw.json.gz was not reserved.
+        with patch.object(writer, '_GENERATED', (writer.CHAT_JSON, writer.RAW_JSON)):
+            self.old = writer.write_chat(with_upload('a1', 'Upload'), self.out, updated_at='1')
+        writer.write_raw(self.old['dir'], RESPONSE)
+        self.folder = self.old['dir']
+        self.upload = self.folder / 'raw.json.gz'
+
+    def test_it_was_saved_under_its_own_name(self):
+        self.assertEqual(self.upload.read_bytes(), UPLOAD)
+        self.assertEqual(writer.read_raw(self.folder), RESPONSE)
+
+    def test_saving_the_chat_again_keeps_it_and_the_response_plain(self):
+        for compress in (False, True):
+            with self.subTest(compress=compress):
+                stats = writer.write_chat(with_upload('a1', 'Upload'), self.out, updated_at='2')
+                writer.write_raw(stats['dir'], RESPONSE, compress=compress)
+                self.assertEqual(self.upload.read_bytes(), UPLOAD)
+                self.assertNotIn('raw.json_1.gz', os.listdir(self.folder))
+                self.assertEqual(writer.read_raw(self.folder), RESPONSE)
+
+    def test_a_failed_download_keeps_the_earlier_copy(self):
+        stats = writer.write_chat(with_upload('a1', 'Upload', data=None), self.out,
+                                  updated_at='2')
+        writer.write_raw(stats['dir'], RESPONSE)
+        self.assertEqual(self.upload.read_bytes(), UPLOAD)
+
+    def test_tidy_does_not_compress_over_it(self):
+        self.assertIsNone(writer.compress_raw(self.folder))
+        self.assertEqual(tidy.plain_raw_files(self.db), [])
+        self.assertEqual(self.upload.read_bytes(), UPLOAD)
+        self.assertTrue((self.folder / 'raw.json').exists())
+
+    def test_a_renamed_chat_keeps_its_old_folder(self):
+        new = writer.write_chat(with_upload('a1', 'Renamed'), self.out, updated_at='2')
+        self.assertFalse(writer.retire_previous(self.out, 'a1', self.old['md'], new['md']))
+        self.assertEqual(self.upload.read_bytes(), UPLOAD)
+
+    def test_a_chat_whose_upload_failed_moves_to_a_taken_name(self):
+        stats = writer.write_chat(with_upload('m1', 'Moved', data=None), self.out,
+                                  updated_at='1')
+        writer.write_raw(stats['dir'], RESPONSE, compress=True)
+        self.assertTrue((stats['dir'] / 'raw.json').exists())  # kept plain: the name is taken
+        sync = SyncState(self.out, 'chatgpt')
+        sync.mark('m1', '1', str(stats['md']), title='Moved')
+        taken = self.out / '_Archived' / stats['dir'].name
+        writer.write_chat(chat('other', 'Moved'), self.out, updated_at='1', state='archived')
+        self.assertTrue(taken.is_dir())
+        moved = lifecycle.move_chat_folder(self.out, sync, 'm1', 'archived', reason='test')
+        assert moved is not None
+        self.assertNotEqual(moved, taken)
+        self.assertEqual(writer.read_raw(moved), RESPONSE)
+
+    def test_a_new_chat_names_such_an_upload_differently(self):
+        stats = writer.write_chat(with_upload('n1', 'New'), self.out, updated_at='1')
+        writer.write_raw(stats['dir'], RESPONSE, compress=True)
+        self.assertEqual((stats['dir'] / 'raw.json_1.gz').read_bytes(), UPLOAD)
+        self.assertEqual(writer.read_raw(stats['dir']), RESPONSE)
+
+
+class TestADamagedCompressedResponse(unittest.TestCase):
+    def test_it_reads_as_unreadable_and_tidy_goes_on(self):
+        with tempfile.TemporaryDirectory() as temp:
+            db = Path(temp) / 'chats'
+            database.init(db)
+            out = db / 'ChatGPT'
+            old = writer.write_chat(chat('d1', 'Old'), out, updated_at='1')
+            new = writer.write_chat(chat('d1', 'New'), out, updated_at='2')
+            for stats in (old, new):
+                writer.write_raw(stats['dir'], RESPONSE, compress=True)
+            packed = old['dir'] / 'raw.json.gz'
+            packed.write_bytes(packed.read_bytes()[:40])  # truncated
+            with self.assertRaisesRegex(ValueError, 'damaged'):
+                writer.read_raw(old['dir'])
+            (new['dir'] / 'raw.json.gz').write_bytes(b'\x1f\x8b' + b'\0' * 30)  # corrupt
+            with self.assertRaises((OSError, ValueError)):
+                writer.read_raw(new['dir'])
+            os.utime(old['dir'] / 'chat.json', (1, 1))
+            SyncState(out, 'chatgpt').mark('d1', '2', str(new['md']), title='New')
+            self.assertEqual(len(tidy.find_duplicates(db)), 1)
 
 
 if __name__ == '__main__':

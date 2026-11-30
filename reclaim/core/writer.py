@@ -42,6 +42,7 @@ import json
 import os
 import re
 import time
+import zlib
 from collections.abc import Collection
 from pathlib import Path
 
@@ -172,6 +173,31 @@ def locate_recorded(out_dir: Path, md: str, chat_id: str | None = None) -> Path:
         if candidate.exists():
             return candidate
     return candidates[-1] if path.is_absolute() else candidates[0]
+
+
+def raw_gz_is_attachment(payload: dict | None) -> bool:
+    """Whether a chat lists an attachment named raw.json.gz (compared without
+    case; saved or not, as a failed download keeps the earlier copy). Earlier
+    versions did not keep that name for the compressed response, so a file
+    uploaded as raw.json.gz was saved under it; that chat keeps the name, and
+    its response stays plain raw.json."""
+    if not payload:
+        return False
+    names = media_names(payload)
+    for turn in payload.get('turns') or []:
+        if isinstance(turn, dict):
+            names.update(att['filename'] for att in turn.get('attachments') or []
+                         if isinstance(att, dict) and isinstance(att.get('filename'), str))
+    return RAW_GZ in {name.casefold() for name in names}
+
+
+def generated_names(payload: dict | None) -> set[str]:
+    """The files the program writes for a chat, as opposed to its Markdown
+    and media: chat.json, raw.json and, unless it is the chat's attachment,
+    raw.json.gz."""
+    if raw_gz_is_attachment(payload):
+        return {CHAT_JSON, RAW_JSON}
+    return set(_GENERATED)
 
 
 def own_file_names(payload: dict | None) -> set[str]:
@@ -323,6 +349,10 @@ def retire_previous(out_dir: Path, chat_id: str, previous_md: Path, current_md: 
     previous = read_chat_json(old_dir)
     if previous is None or previous.get('id') != chat_id:
         return False
+    if raw_gz_is_attachment(previous):
+        # The new folder names that attachment raw.json_1.gz; moving the old
+        # file in would leave a raw.json.gz there that its chat.json does not list.
+        return False
     entries = list(old_dir.iterdir())
     if not _only_this_chat(entries, Path(previous_md).name, media_names(previous)):
         return False
@@ -339,7 +369,9 @@ def write_raw(chat_dir: Path, obj, max_str: int = 200_000, *, compress: bool = F
     (media/base64) string payloads replaced by a placeholder — images are
     already saved as files, so duplicating them here is waste. With
     `compress`, raw.json.gz instead (gzip; about a sixth of the size). The
-    chat's response saved the other way before is removed: one is kept.
+    chat's response saved the other way before is removed: one is kept. A
+    chat whose attachment is named raw.json.gz (raw_gz_is_attachment) keeps
+    its response plain, and that file is never touched.
     """
     def strip(o):
         if isinstance(o, str):
@@ -352,6 +384,10 @@ def write_raw(chat_dir: Path, obj, max_str: int = 200_000, *, compress: bool = F
 
     data = json.dumps(strip(obj), ensure_ascii=False, default=str).encode('utf-8')
     folder = Path(chat_dir)
+    if ((compress or (folder / RAW_GZ).exists())
+            and raw_gz_is_attachment(read_chat_json(folder))):
+        atomic_write_bytes(folder / RAW_JSON, data)
+        return folder / RAW_JSON
     path, other = ((folder / RAW_GZ, folder / RAW_JSON) if compress
                    else (folder / RAW_JSON, folder / RAW_GZ))
     atomic_write_bytes(path, gzip.compress(data, 6, mtime=0) if compress else data)
@@ -364,28 +400,40 @@ def read_raw(chat_dir: Path):
     """The chat's saved response, from raw.json.gz or raw.json; None without one.
     With both (an older version, which knows only raw.json, saved the chat
     again in a shared database), the newer one. Raises OSError or ValueError
-    for a file that cannot be read."""
+    for a file that cannot be read, a damaged compressed one included."""
     folder = Path(chat_dir)
     present = [folder / name for name in RAW_NAMES if (folder / name).is_file()]
+    if folder / RAW_GZ in present and raw_gz_is_attachment(read_chat_json(folder)):
+        present.remove(folder / RAW_GZ)
     if not present:
         return None
     path = max(present, key=lambda p: p.stat().st_mtime_ns)
     data = path.read_bytes()
-    return json.loads(gzip.decompress(data) if path.name == RAW_GZ else data)
+    if path.name == RAW_GZ:
+        try:
+            data = gzip.decompress(data)
+        except (EOFError, zlib.error) as exc:  # truncated or corrupt; BadGzipFile is an OSError
+            raise ValueError(f'{path} is damaged: {exc}') from exc
+    return json.loads(data)
 
 
 def compress_raw(chat_dir: Path) -> int | None:
     """Replace the chat's raw.json by raw.json.gz holding exactly the same bytes,
     checked before raw.json is removed. Returns the bytes saved; None when
-    there is no raw.json (any more)."""
+    there is no raw.json (any more), or when raw.json.gz is the name of one
+    of the chat's attachments (raw_gz_is_attachment)."""
     folder = Path(chat_dir)
     plain, packed_path = folder / RAW_JSON, folder / RAW_GZ
-    if not plain.is_file():
+    if not plain.is_file() or raw_gz_is_attachment(read_chat_json(folder)):
         return None
     data = plain.read_bytes()
     packed = gzip.compress(data, 6, mtime=0)
     atomic_write_bytes(packed_path, packed)
-    if gzip.decompress(packed_path.read_bytes()) != data:
+    try:
+        same = gzip.decompress(packed_path.read_bytes()) == data
+    except (EOFError, zlib.error):
+        same = False
+    if not same:
         raise OSError(f'{packed_path} does not hold the same response; {plain} was kept')
     plain.unlink()
     return len(data) - len(packed)
@@ -418,9 +466,10 @@ def _dump_chat_json(chat: Chat, chat_dir: Path, saved: list[dict], md_name: str,
 class _Media:
     """Writes one chat's images and attachments and their Markdown lines."""
 
-    def __init__(self, chat_dir: Path, md_name: str):
+    def __init__(self, chat_dir: Path, md_name: str, previous: dict | None = None):
         self.dir = chat_dir
-        self.dedup = _NameDedup(reserved=(md_name, *_GENERATED))
+        # An attachment an earlier version saved as raw.json.gz keeps that name.
+        self.dedup = _NameDedup(reserved=(md_name, *generated_names(previous)))
         self.images = self.docs = self.links = 0
         self._inline = 0  # names image_1, image_2 … count inline images only
 
@@ -498,9 +547,10 @@ def write_chat(chat: Chat, out_dir: Path, *, updated_at=None, state: str = 'acti
     chat_dir = _chat_folder(parent, slug, chat.id, source_url=chat.source_url)
     chat_dir.mkdir(parents=True, exist_ok=True)
     md = chat_dir / f'{chat_dir.name}.md'
-    _remove_stale_markdown(chat_dir, md, chat, read_chat_json(chat_dir))
+    previous = read_chat_json(chat_dir)
+    _remove_stale_markdown(chat_dir, md, chat, previous)
 
-    media = _Media(chat_dir, md.name)
+    media = _Media(chat_dir, md.name, previous)
     saved: list[dict] = []   # per-turn saved media, for chat.json
     out = _header(chat)
     cur_role = None
