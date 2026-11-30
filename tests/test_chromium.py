@@ -23,6 +23,7 @@ from reclaim.core.service import ArchiveController
 INSTALLER = '''
 import sys, time
 from pathlib import Path
+sys.stdout.reconfigure(encoding='utf-8')  # as the real installer (Node) writes
 print('Downloading Chrome for Testing 1.0 (playwright chromium v1) from https://example.invalid/chrome.zip')
 print('|                                                                                |   0% of 199.3 MiB')
 print('|■■■■■■■■■■                                                      |  40% of 199.3 MiB', flush=True)

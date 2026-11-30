@@ -341,7 +341,7 @@ class CaptureWorkflowTests(unittest.TestCase):
 
     def test_cli_capture_command(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()  # as printed: macOS /var, Windows short names
             dest = root / 'out.json'
             module = SimpleNamespace(SPEC=_RecordingProvider(fail=True))
             out = io.StringIO()

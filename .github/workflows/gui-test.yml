@@ -1,8 +1,11 @@
 name: Flet GUI tests
 
+# On a pull request the device test runs only when the window (or the core
+# modules it drives), the Flet pin or the device tests changed, or when that
+# could not be told; otherwise its job is skipped, which a required check
+# counts as passed. The release calls this workflow and always runs it.
 on:
   pull_request:
-    branches: [develop, main]
   workflow_dispatch:
   workflow_call:
 
@@ -14,15 +17,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Window changed
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      window: ${{ steps.diff.outputs.window }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci_changes.py window "$BASE" "$HEAD" >> "$GITHUB_OUTPUT"
+
   integration:
     name: Device integration (Linux)
+    needs: changes
+    if: >-
+      !cancelled()
+      && (needs.changes.result != 'success' || needs.changes.outputs.window == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - uses: ./.github/actions/install-locked

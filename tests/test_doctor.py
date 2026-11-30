@@ -59,7 +59,7 @@ class _Module:
 class TestDoctor(unittest.TestCase):
     def setUp(self):
         self._temp = tempfile.TemporaryDirectory()
-        self.root = Path(self._temp.name)
+        self.root = Path(self._temp.name).resolve()  # macOS /var, Windows short names
 
     def tearDown(self):
         self._temp.cleanup()

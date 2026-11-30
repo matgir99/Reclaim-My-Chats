@@ -1,5 +1,8 @@
 name: Release
 
+# A merge into main releases only when something that goes into the
+# packages changed since the last release (scripts/ci_changes.py); a merge of
+# documentation alone does not. Run the workflow by hand to release anyway.
 on:
   push:
     branches: [main]
@@ -13,18 +16,40 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  prepare:
-    name: Verify and build Python package
+  decide:
+    name: Decide whether to release
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
+    timeout-minutes: 5
+    outputs:
+      release: ${{ steps.changed.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: changed
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            echo 'release=true' >> "$GITHUB_OUTPUT"
+          else
+            python3 scripts/ci_changes.py package HEAD >> "$GITHUB_OUTPUT"
+          fi
+
+  prepare:
+    name: Verify and build Python package
+    needs: decide
+    runs-on: ubuntu-latest
+    if: needs.decide.outputs.release == 'true'
     timeout-minutes: 15
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Choose release version
@@ -50,7 +75,7 @@ jobs:
         run: python scripts/verify_python_artifacts.py --version "${{ steps.version.outputs.version }}" dist
       - name: Install the wheel and use the command line from it
         run: python scripts/smoke_wheel.py --version "${{ steps.version.outputs.version }}" dist
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-packages
           path: dist/*
@@ -83,10 +108,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
           architecture: ${{ matrix.python-arch }}
@@ -110,7 +135,7 @@ jobs:
           else
             python scripts/smoke_desktop.py dist/release/*
           fi
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-${{ matrix.name }}
           path: dist/release/*
@@ -118,12 +143,18 @@ jobs:
           retention-days: 3
 
   integration:
-    if: github.ref == 'refs/heads/main'
+    needs: decide
+    if: needs.decide.outputs.release == 'true'
     uses: ./.github/workflows/gui-test.yml
+
+  platforms:
+    needs: decide
+    if: needs.decide.outputs.release == 'true'
+    uses: ./.github/workflows/platforms.yml
 
   publish:
     name: Tag and publish verified artifacts
-    needs: [prepare, desktop, integration]
+    needs: [prepare, desktop, integration, platforms]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -134,15 +165,15 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: '*'
           path: release-assets
           merge-multiple: true
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: python-packages
           path: release-python
@@ -152,7 +183,7 @@ jobs:
           python scripts/verify_desktop_artifacts.py --version "$VERSION" release-assets
           python scripts/write_checksums.py release-assets
       - name: Attest build provenance for release files
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: 'release-assets/*'
       - name: Check commit and create or reuse its tag
@@ -175,7 +206,7 @@ jobs:
       - name: Publish Python packages to PyPI
         if: vars.PYPI_PUBLISH == 'true'
         continue-on-error: true
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: release-python
           skip-existing: true

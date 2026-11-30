@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -37,8 +38,9 @@ MIRRORS = ('http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n'
            'https://security.ubuntu.com/ubuntu/\tpriority:3\n')
 
 
-@unittest.skipUnless(shutil.which('bash') and shutil.which('timeout'),
-                     'needs bash and coreutils timeout (as on the Ubuntu runners)')
+@unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('bash')
+                     and shutil.which('timeout'),
+                     'needs Linux, bash and coreutils timeout (as on the Ubuntu runners)')
 class TestAptInstall(unittest.TestCase):
     def setUp(self):
         self._temp = tempfile.TemporaryDirectory()

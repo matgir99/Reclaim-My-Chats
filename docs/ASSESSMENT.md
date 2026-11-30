@@ -54,11 +54,11 @@ computer and GitHub Actions; repeat them before acting on a number.
    computers that start within the sync delay. Per-chat folders, the
    mass-change brake and #67's computer rule limit the damage; worth a
    sentence in the docs.
-6. **Untested platforms.** CI runs the unit tests only on Linux with
-   Python 3.14. Python 3.12 and 3.13 are supported but never tested (#68's
-   zstd backport was checked by hand), nor are Windows and macOS beyond the
-   packaged app starting. Windows paths in the local providers and Windows
-   start-at-login are untested.
+6. **Untested platforms.** CI runs the unit tests only on Linux, with
+   Python 3.12 (in the quality job) and 3.14. Python 3.13 is supported but
+   never tested, nor are Windows and macOS beyond the packaged app starting.
+   Windows paths in the local providers and Windows start-at-login are
+   untested.
 
 ### Safety
 

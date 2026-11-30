@@ -372,19 +372,19 @@ Reliability and efficacy:
       Gemini, ChatGPT (2).
 - [ ] First-run setup finds an existing database and login data folder and
       offers to use them (4).
-- [ ] Run the unit tests on Python 3.12 and 3.13, and on Windows and macOS,
-      at least weekly or in the release (6).
+- [x] Run the unit tests on Python 3.13, and on Windows and macOS, weekly
+      and in the release (6; 3.12 and 3.14 already ran on every PR).
 
 Waste and cost (CI is about 2,000 job-minutes a month; GitLab Free has 400) (10):
 
-- [ ] Flet GUI tests only when the window, Flet pins or device tests change,
+- [x] Flet GUI tests only when the window, Flet pins or device tests change,
       and in the release.
-- [ ] Desktop packaging on PRs: Linux only; all four systems in the release.
-- [ ] CodeQL weekly and on `main` only.
-- [ ] No second CI run on the push to `develop` after a PR's run.
-- [ ] A release only when the package changed (not for documentation), or
+- [x] Desktop packaging on PRs: Linux only; all four systems in the release.
+- [x] CodeQL weekly and on `main` only.
+- [x] No second CI run on the push to `develop` after a PR's run.
+- [x] A release only when the package changed (not for documentation), or
       on demand.
-- [ ] CI for PRs into any branch, so stacked PRs are checked (18).
+- [x] CI for PRs into any branch, so stacked PRs are checked (18).
 
 Organisation:
 
@@ -396,7 +396,7 @@ Organisation:
 - [ ] Rename `CLI_REDESIGN.md` to `CLI.md`; move the format notes out of
       `UPSTREAM_REVIEW.md`; keep finished roadmap phases short (17).
 - [ ] Run the `code-review` skill before opening a PR (18).
-- [ ] Pin GitHub Actions to commit SHAs, kept current by Dependabot (8).
+- [x] Pin GitHub Actions to commit SHAs, kept current by Dependabot (8).
 
 Performance and storage:
 
