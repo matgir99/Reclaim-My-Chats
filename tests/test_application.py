@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from reclaim.core import browser, config, fsutil, locks, logs
+from reclaim.core import browser, config, engine, fsutil, locks, logs
 from reclaim.core import status
 from reclaim.core.events import ProgressEvent
 from reclaim.core.manifest import SyncState, report_dry_run
@@ -45,7 +45,7 @@ class TestApplicationConfig(unittest.TestCase):
     def test_home_override_preserves_existing_checkout(self):
         with tempfile.TemporaryDirectory() as temp:
             with patch.dict('os.environ', {'RECLAIM_HOME': temp}):
-                self.assertEqual(config.default_root(), Path(temp))
+                self.assertEqual(config.default_root(), Path(temp).resolve())
 
     def test_frozen_app_uses_writable_data_home(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -58,10 +58,49 @@ class TestApplicationConfig(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             fake = SimpleNamespace(chromium=SimpleNamespace(
                 executable_path=str(Path(temp) / 'missing-chromium')))
-            with patch('reclaim.core.browser.find_chrome', return_value=None):
+            with (patch('reclaim.core.browser.find_chrome', return_value=None),
+                  patch('reclaim.core.browser.find_playwright_chromium', return_value=None),
+                  patch('reclaim.core.browser.flatpak_browser', return_value=None)):
                 with self.assertRaisesRegex(browser.BrowserUnavailableError,
-                                            'Install Chrome or Chromium'):
+                                            'Use Download Chromium in the window'):
                     browser.launch(fake, profile_dir=Path(temp) / 'profile')
+
+    def test_a_packaged_app_falls_back_to_the_cached_playwright_chromium(self):
+        """Inside a packaged app Playwright expects Chromium in the app folder,
+        which has none; the Chromium in the user's Playwright cache still works."""
+        with tempfile.TemporaryDirectory() as temp:
+            cached = Path(temp) / 'ms-playwright' / 'chromium-1' / 'chrome-linux64' / 'chrome'
+            launched = {}
+
+            def launch_persistent_context(**kwargs):
+                launched.update(kwargs)
+                return SimpleNamespace(pages=['page'])
+
+            fake = SimpleNamespace(chromium=SimpleNamespace(
+                executable_path=str(Path(temp) / 'app' / '.local-browsers' / 'chrome'),
+                launch_persistent_context=launch_persistent_context))
+            with (patch('reclaim.core.browser.find_chrome', return_value=None),
+                  patch('reclaim.core.browser.find_playwright_chromium',
+                        return_value=str(cached))):
+                _ctx, page = browser.launch(fake, profile_dir=Path(temp) / 'profile')
+            browser.clear_active_page()
+        self.assertEqual(page, 'page')
+        self.assertEqual(launched['executable_path'], str(cached))
+
+    def test_a_flatpak_browser_is_named_in_the_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            exported = Path(temp) / 'flatpak' / 'exports' / 'bin' / 'com.google.Chrome'
+            exported.parent.mkdir(parents=True)
+            exported.write_text('#!/bin/sh\n')
+            with (patch.object(browser.sys, 'platform', 'linux'),
+                  patch.dict('os.environ', {'XDG_DATA_HOME': temp})):
+                self.assertEqual(browser.flatpak_browser(), 'Google Chrome')
+                message = browser.no_browser_message()
+            self.assertIn('Google Chrome is installed as a Flatpak', message)
+            self.assertIn('reclaim install-browser', message)
+            with (patch.object(browser.sys, 'platform', 'darwin'),
+                  patch.dict('os.environ', {'XDG_DATA_HOME': temp})):
+                self.assertIsNone(browser.flatpak_browser())
 
 
 class TestProgressEvents(unittest.TestCase):
@@ -111,14 +150,14 @@ class _FakePlaywright:
         return False
 
 
-class _FakeProvider:
+class _FakeProvider(engine.Provider):
     def __init__(self, exit_code=0):
         self.argv = None
         self.exit_code = exit_code
 
-    def parse_args(self, argv):
+    def parse_args(self, argv=None):
         self.argv = argv
-        return argv
+        return super().parse_args(argv)
 
     def run_session(self, page, args, sink=None):
         if sink:
@@ -131,7 +170,7 @@ class TestArchiveController(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             fake = _FakeProvider()
             events: list[ProgressEvent] = []
-            with (patch('reclaim.core.service.provider_module', return_value=fake),
+            with (patch('reclaim.core.service.provider', return_value=fake),
                   patch('reclaim.core.service.write_attempt', side_effect=PermissionError('read only')),
                   patch('reclaim.core.service.browser.launch', return_value=(_FakeContext(), object())),
                   patch('playwright.sync_api.sync_playwright', return_value=_FakePlaywright())):
@@ -144,7 +183,7 @@ class TestArchiveController(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             fake = _FakeProvider()
-            with (patch('reclaim.core.service.provider_module', return_value=fake),
+            with (patch('reclaim.core.service.provider', return_value=fake),
                   patch.object(fake, 'run_session', side_effect=RuntimeError('listing failed')),
                   patch('reclaim.core.service.browser.launch', return_value=(_FakeContext(), object())),
                   patch('playwright.sync_api.sync_playwright', return_value=_FakePlaywright())):
@@ -170,7 +209,7 @@ class TestArchiveController(unittest.TestCase):
             previous = manifest.read_bytes()
             ctx = _FakeContext()
             events: list[ProgressEvent] = []
-            with (patch('reclaim.core.service.provider_module',
+            with (patch('reclaim.core.service.provider',
                         side_effect=lambda name: failed if name == 'chatgpt' else good),
                   patch.object(failed, 'run_session', side_effect=RuntimeError('listing failed')),
                   patch('reclaim.core.service.browser.launch', return_value=(ctx, object())),
@@ -195,7 +234,7 @@ class TestArchiveController(unittest.TestCase):
             fake = _FakeProvider()
             ctx = _FakeContext()
             events: list[ProgressEvent] = []
-            with (patch('reclaim.core.service.provider_module', return_value=fake),
+            with (patch('reclaim.core.service.provider', return_value=fake),
                   patch('reclaim.core.service.browser.launch', return_value=(ctx, object())),
                   patch('playwright.sync_api.sync_playwright', return_value=_FakePlaywright())):
                 summary = controller.run(['chatgpt'], 'dry-run', events.append)

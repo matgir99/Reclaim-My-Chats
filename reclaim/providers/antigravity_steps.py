@@ -19,13 +19,13 @@ import posixpath
 import re
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
 
-from ..core.model import Attachment, Turn
+from ..core.model import Attachment
+from . import agent_transcript
 
 
 class FormatError(RuntimeError):
@@ -341,39 +341,7 @@ def _result_images(step: Message) -> list[bytes]:
             if m.text(MEDIA_MIME).startswith('image/') and m.blob(MEDIA_INLINE)]
 
 
-@dataclass
-class _Segment:
-    """One turn while it is being read: its paragraphs and a run of tool lines."""
-    role: str
-    blocks: list[str] = field(default_factory=list)
-    tools: list[str] = field(default_factory=list)
-    images: list[bytes] = field(default_factory=list)
-    links: list[Attachment] = field(default_factory=list)  # files that could not be read
-    thoughts: bool = False
-    error: str | None = None
-
-    def flush_tools(self) -> None:
-        if self.tools:
-            self.blocks.append('\n'.join(f'- *{line}*' for line in self.tools))
-            self.tools = []
-
-    def say(self, text: str) -> None:
-        if text.strip():
-            self.flush_tools()
-            self.blocks.append(text.strip())
-
-    def turn(self) -> Turn | None:
-        self.flush_tools()
-        text = '\n\n'.join(self.blocks)
-        shown = bool(text or self.images or self.links)
-        if not shown and not self.thoughts:
-            return None
-        return Turn(role=self.role, text=text, images=self.images, attachments=self.links,
-                    error=self.error, thought=self.thoughts and not shown,
-                    had_thoughts=self.thoughts)
-
-
-class Transcript:
+class Transcript(agent_transcript.Transcript):
     """Turns from steps in order: a user step starts a user turn; everything
     the agent does until the next one is one assistant turn, with a line per
     tool step. Thinking is left out (noted), as are the system's own steps
@@ -383,18 +351,13 @@ class Transcript:
     message names only as a file is read from it, or saved as a link."""
 
     def __init__(self, parent_id: str = '', parent_title: str = ''):
+        super().__init__()
         self.parent_id = parent_id
         self.parent_label = (f'*From the agent of “{parent_title}”:*' if parent_title
                              else '*From the parent agent:*')
-        self.segments: list[_Segment] = []
         self.checkpoint_title = ''
         self.unread: list[str] = []   # image files there that could not be read, and why
         self.missing: list[str] = []  # image files not there (or empty)
-
-    def _current(self, role: str) -> _Segment:
-        if not self.segments or self.segments[-1].role != role:
-            self.segments.append(_Segment(role))
-        return self.segments[-1]
 
     def add(self, step: Message) -> None:
         kind, status = step.num(STEP_TYPE), step.num(STEP_STATUS)
@@ -405,31 +368,31 @@ class Transcript:
         elif kind == PLANNER_RESPONSE:
             self._planner(step.message(STEP_PLANNER))
         elif kind == ERROR_MESSAGE:
-            self._error(error_text(step.message(STEP_ERROR_MESSAGE).message(ERROR_DETAILS)))
+            self.error(error_text(step.message(STEP_ERROR_MESSAGE).message(ERROR_DETAILS)),
+                       'Antigravity')
         elif kind == CHECKPOINT:
             title = step.message(STEP_CHECKPOINT).text(CHECKPOINT_TITLE).strip()
             self.checkpoint_title = title or self.checkpoint_title
         elif kind == SYSTEM_MESSAGE:
             sender, text = agent_message(step.message(STEP_SYSTEM_MESSAGE))
             if self.parent_id and sender == self.parent_id and text:
-                self._new('user').say(f'{self.parent_label}\n\n{text}')
+                self.user(f'{self.parent_label}\n\n{text}')
         else:
             self._tool(step)
 
-    def _new(self, role: str) -> _Segment:
-        self.segments.append(_Segment(role))
-        return self.segments[-1]
-
     def _user(self, user: Message) -> None:
-        segment = self._new('user')
-        segment.say(user_text(user))
+        found: list[bytes] = []
+        links: list[Attachment] = []
         for image in images(user):
-            if image.data:
-                segment.images.append(image.data)
+            got = image.data or self._image_file(image.uri)
+            if isinstance(got, Attachment):
+                links.append(got)
             else:
-                self._image_file(segment, image.uri)
+                found.append(got)
+        self.user(user_text(user), found, links)
 
-    def _image_file(self, segment: _Segment, uri: str) -> None:
+    def _image_file(self, uri: str) -> bytes | Attachment:
+        """The bytes of an image file a message names, or a link to it."""
         path, name = Path(native_path(uri)), _file_name(uri)
         try:
             data = path.read_bytes() if path.is_file() else b''
@@ -437,37 +400,23 @@ class Transcript:
             self.unread.append(f'image {name} ({exc.strerror or exc})')
         else:
             if data:
-                segment.images.append(data)
-                return
+                return data
             self.missing.append(name)
-        segment.links.append(Attachment(filename=name, kind='image', source_url=file_link(uri)))
+        return Attachment(filename=name, kind='image', source_url=file_link(uri))
 
     def _planner(self, planner: Message) -> None:
-        segment = self._current('model')
-        segment.say(planner.text(PLAN_MODIFIED) or planner.text(PLAN_RESPONSE))
+        self.say(planner.text(PLAN_MODIFIED) or planner.text(PLAN_RESPONSE))
         if planner.text(PLAN_THINKING).strip() or planner.text(PLAN_RAW_THINKING).strip():
-            segment.thoughts = True
-
-    def _error(self, message: str) -> None:
-        if message:
-            segment = self._current('model')
-            segment.say(f'> Antigravity: {message}')
-            segment.error = message
+            self.thought()
 
     def _tool(self, step: Message) -> None:
-        line = tool_line(step)
-        segment = self._current('model')
-        if line:
-            segment.tools.append(line)
-        segment.images.extend(_result_images(step))
+        self.action(tool_line(step) or '')
+        self.agent_images(_result_images(step))
         for role, text in tool_blocks(step, self.parent_id):
             if role == 'user':
-                self._new('user').say(text)
+                self.user(text)
             else:
-                self._current('model').say(text)
-
-    def turns(self) -> list[Turn]:
-        return [t for t in (s.turn() for s in self.segments) if t is not None]
+                self.say(text)
 
 
 def raw_step(index: int, step: Message) -> dict:

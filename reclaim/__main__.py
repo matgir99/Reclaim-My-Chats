@@ -11,6 +11,7 @@ Usage:
   reclaim status [-o DIR]                  offline database overview
   reclaim init [DIR]                       create a database (default: the configured folder)
   reclaim doctor [--live]                  check settings, database, locks, browser, logins
+  reclaim install-browser                  download Chromium when no Chrome is installed
   reclaim capture <provider> URL [-o FILE] record one chat's sanitized responses
   reclaim tidy [--apply] [-o DIR]          preview or retire duplicate chat folders
   reclaim unlock                           remove a lock left by a run that has ended
@@ -25,7 +26,7 @@ Usage:
   reclaim export haevn-md . chats.zip
 
 Providers: googleaistudio, deepseek, kimi, chatgpt, claude, googlegemini,
-antigravity (all = every provider). Common options: --skip N, --limit N, --dry-run,
+antigravity, claudecode, codex (all = every provider). Common options: --skip N, --limit N, --dry-run,
 --no-raw, -o/--output-dir.
 Output has exactly two levels: default = essential info + summary only;
 --log = full per-chat log + progress/ETA (failures always print).
@@ -39,6 +40,8 @@ Examples:
   reclaim claude --dry-run                # preview Claude, nothing downloaded
   reclaim googlegemini --list             # list Gemini chat titles
   reclaim antigravity                     # Antigravity conversations on this computer
+  reclaim claudecode                      # Claude Code sessions on this computer
+  reclaim codex                           # Codex threads on this computer
   reclaim status                          # offline database overview
 """
 
@@ -57,6 +60,8 @@ PROVIDERS = {
     'claude': 'reclaim.providers.claude',
     'googlegemini': 'reclaim.providers.googlegemini',
     'antigravity': 'reclaim.providers.antigravity',
+    'claudecode': 'reclaim.providers.claudecode',
+    'codex': 'reclaim.providers.codex',
 }
 ALL_PROVIDERS = list(PROVIDERS)
 PARSERS = {
@@ -90,7 +95,7 @@ def _run_all(rest: list[str]) -> int:
         print(USAGE)
         return 0
     from .core import config, service
-    service.provider_module(ALL_PROVIDERS[0]).parse_args(list(rest))
+    service.provider(ALL_PROVIDERS[0]).parse_args(list(rest))
     root = config.default_root()
     chosen, skipped, unknown = config.selected_providers(root, ALL_PROVIDERS,
                                                          present=service.present)
@@ -260,8 +265,28 @@ def _capture(rest: list[str]) -> int:
     return 0
 
 
+def _install_browser(rest: list[str]) -> int:
+    import argparse
+    from .core import browser, chromium, config, service
+    from .core.render import TerminalRenderer
+    ap = argparse.ArgumentParser(
+        prog='reclaim install-browser',
+        description=f'Download the Chromium this version uses ({chromium.SIZE}), for a '
+                    'computer without a usable Chrome or Chromium. It is saved in the '
+                    'Playwright browser folder; other browsers there are kept.')
+    ap.parse_args(rest)
+    try:
+        path = service.ArchiveController(config.default_root()).install_browser(
+            TerminalRenderer(sys.stdout))
+    except browser.BrowserUnavailableError as exc:
+        print(f'error: {exc}', file=sys.stderr)
+        return 2
+    return 0 if path else 130
+
+
 COMMANDS = {
     '--version': _version,
+    'install-browser': _install_browser,
     'all': _run_all,
     'init': _init,
     'unlock': _unlock,

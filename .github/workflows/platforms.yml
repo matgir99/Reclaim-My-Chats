@@ -1,0 +1,51 @@
+name: Platform tests
+
+# The unit tests on the systems and Python versions that pull requests skip
+# (ci.yml runs Linux with Python 3.12 and 3.14): weekly on develop, in every
+# release, on demand, and on pull requests that change this file.
+on:
+  schedule:
+    - cron: '41 5 * * 1'
+  workflow_dispatch:
+  workflow_call:
+  pull_request:
+    paths:
+      - .github/workflows/platforms.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platforms-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Unit tests (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: '3.13'
+            name: Linux, Python 3.13
+          - os: windows-latest
+            python: '3.12'
+            name: Windows, Python 3.12
+          - os: macos-latest
+            python: '3.12'
+            name: macOS, Python 3.12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          # A schedule runs on the default branch (main); test develop, where
+          # changes land before a release.
+          ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: ./.github/actions/install-locked
+      - run: python -m unittest discover -s tests -q

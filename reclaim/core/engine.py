@@ -12,6 +12,7 @@ fix made here reaches every provider.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import threading
 import time
@@ -19,19 +20,69 @@ import traceback
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import config
 from .events import EventSink, emit, resolve, routed
-from .manifest import KEEP, SyncState, finish_run, report_dry_run, save_chat, stats_text
+from .manifest import (KEEP, SyncState, finish_run, report_dry_run, save_chat, stats_text,
+                       this_computer)
 from .model import Chat
 
 if TYPE_CHECKING:  # lifecycle imports this module, so only the type is imported here
     from .lifecycle import PlannedMove
 
 _stop = threading.local()
+
+# Files a provider could not save in the chat being fetched (see `missed`).
+_MISSED: ContextVar[list[str] | None] = ContextVar('missed_files', default=None)
+MISSED_ATTEMPTS = 3  # updates that try again to save a chat's missing files
+_ATTEMPT = re.compile(r' · \d+ files? not saved \((\d+) of \d+\)$')
+
+
+def missed(provider: str, what: str) -> None:
+    """One of the chat's files could not be downloaded or read this time;
+    `what` names it, with the reason when known ('image chart.png (HTTP 503)').
+
+    The provider saves the chat without it (as a link, or a note) and goes on.
+    During an update the engine then warns once for the chat and records a
+    version that the next update sees as changed, so it tries again, for at
+    most MISSED_ATTEMPTS updates. Elsewhere (a capture, an offline parse)
+    it is a warning."""
+    found = _MISSED.get()
+    if found is None:
+        emit(None, 'warning', provider, message=f'could not save {what}')
+    else:
+        found.append(what)
+
+
+def _missed_version(name: str, ref: ChatRef, version, sync: SyncState, missing: list[str],
+                    title: str, sink: EventSink):
+    """The version to record for a chat saved without some of its files: one
+    the next update sees as changed, until MISSED_ATTEMPTS updates have tried."""
+    shown = ', '.join(missing[:5]) + (f' and {len(missing) - 5} more' if len(missing) > 5 else '')
+    them = 'it' if len(missing) == 1 else 'them'
+    if version is None:  # no timestamp to mark: an update cannot tell it apart
+        emit(sink, 'warning', name, title, message=(
+            f'could not save {shown}; the chat was saved without {them} '
+            '(Download everything again tries again)'))
+        return None
+    previous = (sync.known(ref.id) or {}).get('updated_at')
+    found = (_ATTEMPT.search(previous) if isinstance(previous, str)
+             and previous.startswith(f'{version} · ') else None)
+    attempt = (int(found.group(1)) if found else 0) + 1
+    if attempt > MISSED_ATTEMPTS:
+        emit(sink, 'warning', name, title, message=(
+            f'could not save {shown} in {MISSED_ATTEMPTS} updates; the chat is saved without '
+            f'{them} (Download everything again tries again)'))
+        return version
+    emit(sink, 'warning', name, title, message=(
+        f'could not save {shown} this time; the chat was saved without {them}, and the next '
+        f'update tries again ({attempt} of {MISSED_ATTEMPTS})'))
+    files = '1 file' if len(missing) == 1 else f'{len(missing)} files'
+    return f'{version} · {files} not saved ({attempt} of {MISSED_ATTEMPTS})'
 
 
 @contextmanager
@@ -124,6 +175,23 @@ class Provider:
         name no providers, only present ones run; a web service always is."""
         return True
 
+    # The command and the run, the same for every provider: a provider module
+    # needs only its `SPEC` (`python -m reclaim.providers.<name>` calls `SPEC.main()`).
+
+    def build_parser(self) -> argparse.ArgumentParser:
+        return build_parser(self)
+
+    def parse_args(self, argv=None) -> argparse.Namespace:
+        return parse_args(self, argv)
+
+    def run_session(self, page, args, sink: EventSink | None = None) -> int:
+        """This provider on an already opened page (None for one that reads
+        files on this computer); see the module's `run_session`."""
+        return run_session(self, page, args, sink)
+
+    def main(self, argv=None) -> int:
+        return main(self, argv)
+
 
 def build_parser(provider: Provider) -> argparse.ArgumentParser:
     """The options every provider command accepts (`reclaim <provider> --help`)."""
@@ -182,11 +250,33 @@ def run_session(provider: Provider, page, args, sink: EventSink | None = None) -
         return _session(provider, page, args, sink)
 
 
-def _confirm_callback(provider: Provider, session) -> Callable[[str], str] | None:
+def _confirm_callback(provider: Provider, session,
+                      records: dict[str, dict]) -> Callable[[str], str] | None:
+    """The provider's answer for a saved chat missing from its listing. A chat
+    read from another computer's files is kept: this computer cannot know."""
     confirm_api = getattr(provider, 'confirm_status', None)
     if not callable(confirm_api):
         return None
-    return lambda cid: str(confirm_api(session, cid))
+    here = this_computer()
+
+    def confirm(cid: str) -> str:
+        saved_on = (records.get(cid) or {}).get('computer')
+        if saved_on and saved_on != here:
+            return 'unconfirmed'
+        return str(confirm_api(session, cid))
+    return confirm
+
+
+def _nothing(provider: Provider, args, sink: EventSink) -> int:
+    """No chat to save or list. A provider reading this computer's files may
+    simply have none here (Claude Code removes old sessions itself): that is
+    not an error. Otherwise nothing matched what was asked (exit 1); an empty
+    listing from a web service may mean its answers changed."""
+    if not provider.uses_browser and not (args.title or args.url or args.skip or args.limit):
+        emit(sink, 'notice', provider.name, message=f'No {provider.noun} on this computer.')
+        return 0
+    emit(sink, 'nothing_matched', provider.name, message='No chats matched.')
+    return 1
 
 
 def _move_summary(moves) -> tuple[str, str]:
@@ -294,15 +384,26 @@ def _run_lifecycle(provider: Provider, session, refs: list[ChatRef], out_dir: Pa
     lplan = lifecycle.plan_lifecycle(
         out_dir, provider.name, refs, sync,
         archived_refs=archived,
-        confirm=_confirm_callback(provider, session),
+        confirm=_confirm_callback(provider, session, sync.records()),
         stop=should_stop,
         provider_obj=provider, session=session,
     )
     if should_stop():
         return refs, False
     _emit_and_apply_lifecycle(lplan, out_dir, sync, args, provider, sink, dry_run=dry_run)
-    filtered = [r for r in refs if not (r.state == 'archived' and sync.known(r.id) is not None)]
+    filtered = [r for r in refs if not _archived_and_saved(r, sync)]
     return filtered, bool(lplan.moves or lplan.brake_triggered)
+
+
+def _archived_and_saved(ref: ChatRef, sync: SyncState) -> bool:
+    """An archived chat whose saved copy is current: the lifecycle move covers
+    it. One that changed before it was archived (or was saved only in part)
+    is still downloaded."""
+    prev = sync.known(ref.id) if ref.state == 'archived' else None
+    if prev is None:
+        return False
+    return sync.is_unchanged(ref.id, ref.updated_at, title=ref.title or None,
+                             project=ref.listed_project(), state=prev.get('state') or 'active')
 
 
 def _dry_run_session(provider: Provider, session, refs: list[ChatRef], out_dir: Path,
@@ -317,8 +418,7 @@ def _dry_run_session(provider: Provider, session, refs: list[ChatRef], out_dir: 
              message=f'Stopped before reporting plan (0 of {len(refs)} {provider.noun})')
         return 0
     if not refs and not had_lifecycle:
-        emit(sink, 'nothing_matched', provider.name, message='No chats matched.')
-        return 1
+        return _nothing(provider, args, sink)
     sync = SyncState(out_dir, provider.name, migrate=False)
     chats = [{'id': r.id, 'title': r.title, 'project': r.listed_project(), 'state': r.state}
              for r in refs]
@@ -341,8 +441,7 @@ def _session(provider: Provider, page, args, sink: EventSink) -> int:
     refs = select(refs, args)
     if args.list:
         if not refs:
-            emit(sink, 'nothing_matched', name, message='No chats matched.')
-            return 1
+            return _nothing(provider, args, sink)
         for n, ref in enumerate(refs, 1):
             emit(sink, 'chat_listed', name, ref.title or ref.id, n, len(refs))
         emit(sink, 'notice', name, message=f'-- {len(refs)} chat(s)')
@@ -361,8 +460,7 @@ def _session(provider: Provider, page, args, sink: EventSink) -> int:
              message=f'Stopped before downloading (0 of {len(refs)} {provider.noun})')
         return 0
     if not refs and not had_lifecycle:
-        emit(sink, 'nothing_matched', name, message='No chats matched.')
-        return 1
+        return _nothing(provider, args, sink)
     out_dir.mkdir(parents=True, exist_ok=True)
     emit(sink, 'downloading', name, total=len(refs), message=f'{len(refs)} {provider.noun}')
     only = getattr(args, 'only_ids', None)
@@ -414,17 +512,26 @@ def capture(provider: Provider, page, url: str, destination: Path,
 
 def _download_one(provider: Provider, session, ref: ChatRef, index: int, total: int,
                   out_dir: Path, sync: SyncState, *, save_raw: bool,
-                  sink: EventSink) -> dict:
+                  sink: EventSink, compress_raw: bool = False) -> dict:
     """Fetch and save one chat; a failing chat keeps its sync record untouched."""
     name = provider.name
     label = ref.title or ref.id
     t0 = time.time()
     try:
-        got = provider.fetch(session, ref)
+        collected = _MISSED.set([])
+        try:
+            got = provider.fetch(session, ref)
+            missing = list(_MISSED.get() or [])
+        finally:
+            _MISSED.reset(collected)
         version = ref.updated_at if got.version is None else got.version
+        if missing:
+            version = _missed_version(name, ref, version, sync, missing,
+                                      got.chat.title or label, sink)
         stats = save_chat(got.chat, out_dir, sync, ref.id, version,
                           got.raw if save_raw else None, sink=sink, provider=name,
-                          state=ref.state)
+                          state=ref.state, compress_raw=compress_raw,
+                          computer=KEEP if provider.uses_browser else this_computer())
         detail = got.detail or f'assets: {stats["images"] + stats["docs"]}'
         emit(sink, 'chat_completed', name, got.chat.title or label, index, total,
              stats_text(stats), f'{detail} · {time.time() - t0:.1f}s')
@@ -453,6 +560,7 @@ def download(provider: Provider, session, refs: list[ChatRef], out_dir: Path, *,
     name = provider.name
     out_dir = Path(out_dir)
     sync = SyncState(out_dir, name)
+    compress = save_raw and config.compress_raw()  # read once: the run's settings
     results: list[dict] = []
     if only_ids is not None:
         refs = [r for r in refs if r.id in only_ids]
@@ -470,7 +578,8 @@ def download(provider: Provider, session, refs: list[ChatRef], out_dir: Path, *,
             emit(sink, 'chat_skipped', name, label, i, total, 'skip (unchanged)')
             continue
         results.append(_download_one(provider, session, ref, i, total, out_dir,
-                                     sync, save_raw=save_raw, sink=sink))
+                                     sync, save_raw=save_raw, sink=sink,
+                                     compress_raw=compress))
         if not should_stop(stop):
             time.sleep(provider.pace)
     sync.save()

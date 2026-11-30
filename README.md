@@ -1,8 +1,8 @@
 # Reclaim My Chats
 
 Reclaim My Chats saves conversations from ChatGPT, Claude, Google Gemini,
-Google AI Studio, DeepSeek, Kimi, and Google Antigravity (the desktop app and
-its VS Code extension) as local Markdown, JSON, and downloaded media. It has a desktop synchronization manager and a full command line
+Google AI Studio, DeepSeek, Kimi, and the coding agents Google Antigravity,
+Claude Code and Codex as local Markdown, JSON, and downloaded media. It has a desktop synchronization manager and a full command line
 interface (CLI). Your chats are saved in a local database: a folder on your
 computer, or one you choose.
 
@@ -23,15 +23,24 @@ install either to run the download.
 | Windows (portable zip) | `Reclaim-My-Chats-*-windows-x86_64.zip` | Extract it and open `ReclaimMyChats/ReclaimMyChats.exe` |
 | macOS (Apple Silicon & Intel) | `Reclaim-My-Chats-*-macos-{arm64,x86_64}.dmg` (or `.zip`) | Open the `.dmg` and drag `ReclaimMyChats.app` to Applications |
 
-Install Chrome or Chromium if the application reports that no browser is
-available. The first update of each provider may show a browser window for
-you to log in. Reclaim My Chats keeps that session in a local Playwright
+The web providers need Chrome or Chromium. Without one, the window offers
+**Download Chromium**: it downloads the Chromium build this version is made
+for, for your system and processor (about 200 MB, kept in the Playwright
+browser folder, `~/.cache/ms-playwright` on Linux), and uses it from then on.
+You can instead install Chrome, or enter another browser's location in
+**Settings**. On Linux, a Chrome or Chromium installed as a Flatpak cannot be
+used, because its sandbox cannot open the login data folder. Google
+Antigravity needs no browser. The first update of each provider may show a
+browser window for you to log in. Reclaim My Chats keeps that session in a local Playwright
 profile and uses it for subsequent updates. The desktop download does not
 contain a browser or account credentials. Unsigned Windows and macOS builds
 may show their usual security prompts.
 
 The main window provides a **First-run setup** wizard (database and login
-folders, Chrome detection, enabled providers, and initial login) and a
+folders, Chrome detection, enabled providers, and initial login; it offers a
+database already on this computer, such as a source checkout's or one in a
+synced folder, with its login data folder, so a second install need not log
+in again; `reclaim doctor` lists them too) and a
 provider table with status chips and per-row **Log in** / **Review** buttons.
 It lets you select providers, update selected or all enabled providers, stop an
 active run after the current chat, check for updates without writing to the
@@ -39,7 +48,7 @@ database, confirm changes in **Review updates**, manage **Archived & deleted**
 chats, retire duplicates with **Tidy duplicates**, inspect **Diagnostics**, bring a
 browser window awaiting login forward, inspect progress and errors, and open or
 change the database folder. **Download everything again** fetches every selected
-conversation again and overwrites its copy in the database. **Check for updates**
+conversation again and overwrites its copy in the database. **Check for new chats**
 contacts the providers to list conversations, but does not write to the database.
 
 See [GUI usage and testing](docs/GUI.md) for settings, profile migration,
@@ -85,6 +94,8 @@ reclaim googleaistudio "latex"       # one title match
 reclaim deepseek --list               # list titles without saving
 reclaim kimi --url CHAT_URL           # one exact chat
 reclaim antigravity                   # Antigravity conversations on this computer
+reclaim claudecode                    # Claude Code sessions on this computer
+reclaim codex                         # Codex threads on this computer
 reclaim all                           # update enabled providers in one browser session
 reclaim status                        # inspect the local database offline
 ```
@@ -101,14 +112,59 @@ reclaim init [FOLDER]                 # create a database (default: the configur
 reclaim unlock                        # remove a lock left by a run that has ended
 reclaim doctor                        # check settings, database, locks, browser, login data
 reclaim doctor --live                 # also log in to each provider and list its chats
+reclaim install-browser               # download Chromium when no Chrome is installed
 reclaim capture PROVIDER URL [-o FILE]  # record sanitized responses for one chat
 reclaim tidy [--apply] [-o DIR]       # preview or retire duplicate chat folders
+reclaim tidy --compress-raw [--apply] # preview or compress every raw.json (raw.json.gz)
 ```
 
 Run `reclaim <provider> --help` for `--skip`, `--limit`, `--log`, `--no-raw`,
 `--only-id`, and `-o/--output-dir`. Single provider commands run even if that
 provider is disabled in settings; `reclaim all` uses the configured provider
 list.
+
+### Which chats are saved
+
+The six web services are read from your account: an update saves every chat
+in it, whichever computer, phone or app you used. The coding agents Google
+Antigravity, Claude Code and Codex keep their conversations only on the
+computer where they ran, so Reclaim My Chats saves the ones on the computer it
+runs on. To save those of several computers, run it on each of them with the
+same database (for example a synced folder). Each conversation records the
+computer it was read from, so a run on one computer never files another
+computer's conversations as deleted.
+
+Not saved yet: Codex tasks run in the cloud (chatgpt.com/codex) and Claude
+Code sessions on the web (claude.ai/code), which those services keep in your
+account rather than on a computer. The Claude and ChatGPT providers save your
+claude.ai and chatgpt.com chats.
+
+### Claude Code and Codex
+
+Claude Code (in the terminal, the IDE extensions and the desktop app) keeps
+each session in `~/.claude/projects`; Codex (its IDE extension, command line
+and desktop app) keeps each thread in `~/.codex`. Reclaim My Chats reads them
+from there, like Antigravity's: no browser and no login, and nothing in those
+folders is changed. Their rows in the window have **Check** instead of
+**Log in**, and when the settings name no providers, each is included only if
+its folder exists. Claude Code's own `CLAUDE_CONFIG_DIR` and Codex's
+`CODEX_HOME` are followed; `RECLAIM_CLAUDE_CODE_DIR` and `RECLAIM_CODEX_DIR`
+name other folders.
+
+Each session is saved with your messages (including pasted images), the
+agent's replies, and one line for each action it took (*Ran `git status`*,
+*Edited `main.py` (+3 −1)*, *(failed)* when it failed); its thinking is left
+out. The folder a session ran in becomes its project folder, and a session's
+subagents are saved too, each opening with the task it was given. Claude Code
+removes sessions older than 30 days by default, so saving them keeps them; a
+session that disappears is not treated as deleted. A Codex thread archived in
+Codex moves to `_Archived/`. To list Claude Code's sessions quickly, the app
+keeps each session file's title, folder and last change in a cache on this
+computer (`~/.cache/ReclaimMyChats` on Linux, `~/Library/Caches/ReclaimMyChats`
+on macOS, `%LOCALAPPDATA%\ReclaimMyChats\Cache` on Windows; set
+`RECLAIM_CACHE_DIR` for another folder), readable only by you and never
+holding chat text; it reads a file again only when the file has changed, and
+the folder can be deleted at any time.
 
 ### Google Antigravity
 
@@ -132,7 +188,8 @@ says which client the conversation came from. A conversation started by
 another one (a subagent) is saved too, titled as Antigravity shows it, with
 the instructions it received and the report it sent back. When a conversation
 disappears from Antigravity's folder (deleted in Antigravity, or by
-`agy conversations clean`), its saved copy moves to `_Deleted/`. Conversations
+`agy conversations clean`), its saved copy moves to `_Deleted/`; only a run on
+the computer it was read from does that. Conversations
 that early versions of the desktop app saved as encrypted `.pb` files cannot
 be read; a run reports how many there are.
 
@@ -151,7 +208,7 @@ halting large batches behind a confirmation brake). Use **Archived & deleted** i
 the window to inspect, restore, or explicitly remove them.
 
 Each provider writes to `<database>/<Provider>/<chat>/`. A chat folder contains
-readable Markdown, `chat.json`, optional `raw.json`, and downloaded media.
+readable Markdown, `chat.json`, optional `raw.json` (or `raw.json.gz`), and downloaded media.
 ChatGPT Projects become subfolders. A run manifest and sync record in each
 provider folder support incremental updates and the offline status view.
 See [the output contract](docs/OUTPUT.md) for details.
@@ -168,7 +225,13 @@ The app protects the database:
 - One run at a time: a lock file in the database and in the login data
   folder names the computer and process using them. A lock left by a crash
   on the same computer is cleared automatically; remove one left by another
-  computer with **Remove lock** in the window or `reclaim unlock`.
+  computer with **Remove lock** in the window or `reclaim unlock`. A database
+  shared through a sync service (Syncthing, Dropbox, OneDrive and the like)
+  sees another computer's lock only once the service has copied it, so two
+  computers that start an update within that delay can both run; each chat's
+  own folder, the mass-change brake and the rule that only the computer a
+  local chat was read on files it as deleted keep the damage small, but let
+  one computer update at a time.
 - Progress is saved after every chat and every file is written atomically,
   so closing the window or a crash mid-run loses nothing already saved.
 - An invalid settings file stops the app with an explanation instead of
@@ -208,10 +271,15 @@ checkout or another data folder. In the GUI, **Settings** configures enabled pro
 optional login data folder (for reusing login sessions from a checkout without
 copying cookies), the Kimi region (`international` or `mainland`), an optional
 Chrome or Chromium executable path, the manual login wait (two minutes by default), whether to
-check for updates on startup without blocking on logins, whether to start
+check for new chats on startup without blocking on logins, whether to start
 the app at system login, and whether an update replaces older copies of a chat
 automatically (off by default; an older copy is removed only when everything it
-says is in the current copy). Desktop notifications are sent when merges
+says is in the current copy), and whether each chat's `raw.json` is saved
+compressed as `raw.json.gz` (off by default; the same content in about a sixth
+of the space; turning it on offers to compress the ones saved before, as
+`reclaim tidy --compress-raw --apply` does). When the settings list providers and another one
+becomes available (found on the computer, or added by an update), the window
+offers to add it, once: the answer is kept in `offered_providers`. Desktop notifications are sent when merges
 complete unless `RECLAIM_NO_NOTIFY=1` is set. Environment variables
 (`RECLAIM_KIMI_URL`, `RECLAIM_CHROME_PATH`, `RECLAIM_LOGIN_TIMEOUT`)
 remain available as overrides, and `RECLAIM_ANTIGRAVITY_DIR` names
@@ -232,7 +300,8 @@ database folder for compatibility):
   "login_timeout": 120,
   "check_on_startup": false,
   "start_at_login": false,
-  "retire_older_copies": false
+  "retire_older_copies": false,
+  "compress_raw": false
 }
 ```
 
@@ -283,8 +352,8 @@ PyInstaller and does not need that Flutter toolchain. A packaged executable
 must also be launched outside the development environment as a separate
 smoke test.
 
-The seven provider modules (six web services read through the browser, and
-Antigravity read from files on this computer) share manifest and writer code in
+The nine provider modules (six web services read through the browser, and
+Antigravity, Claude Code and Codex read from files on this computer) share manifest and writer code in
 `reclaim/core`. The CLI and Flet GUI use the same `ArchiveController`; the GUI
 runs its blocking provider work in a worker thread. See [architecture](docs/ARCHITECTURE.md).
 

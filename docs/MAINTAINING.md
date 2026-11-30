@@ -123,8 +123,21 @@ In particular, **AI Scan for pull requests** is a separate metered feature,
 including on public repositories. Leave it disabled for a setup with no AI
 spending. CodeQL does not require AI Scan.
 
-GUI device checks run on PRs, manual requests, and releases. Development
-pushes run the fast offline GUI tests without repeating the device build.
+What runs when (meant to use about a third of the 2,000 job-minutes a month
+the workflows used in November 2026):
+
+| Workflow | Runs |
+|:--|:--|
+| CI | Every PR, whatever its base, so a PR stacked on another PR's branch is checked too; not again on the merge into `develop` |
+| Flet GUI tests | PRs that change the window, the Flet pin or the device tests (otherwise the job is skipped); manual runs; every release |
+| Desktop packaging | PRs that change packaging: Linux only. Manual runs and every release: all four builds |
+| Platform tests | Unit tests on Windows, macOS, and Linux with Python 3.13: weekly on `develop`, manual runs, every release |
+| CodeQL | Weekly, on `main`, and manual runs |
+| Release | Merges into `main` that change the packages, and manual runs |
+| Upstream watch | Weekly |
+
+Every action is pinned to a commit SHA with its version in a comment;
+Dependabot's monthly Actions update changes both.
 
 Dependabot checks Python and Actions dependencies monthly and groups updates.
 It does not watch `flet_integration/`: that project's Flet pin follows the

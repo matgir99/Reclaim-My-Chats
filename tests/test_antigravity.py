@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shutil
 import sqlite3
 import tempfile
 import time
@@ -19,6 +20,7 @@ from unittest.mock import patch
 
 from reclaim.core import engine, locks
 from reclaim.core.events import ProgressEvent, routed
+from reclaim.core.manifest import SyncState
 from reclaim.core.service import ArchiveController, uses_browser
 from reclaim.providers import antigravity
 from reclaim.providers import antigravity_steps as S
@@ -227,7 +229,8 @@ class TestSteps(unittest.TestCase):
         self.assertEqual(turns[3].text, 'Keeping the folder.')
 
     def test_file_uris_become_paths_of_this_system(self):
-        self.assertEqual(S.native_path('file:///home/u/my%20image.png'), '/home/u/my image.png')
+        here = '\\home\\u\\my image.png' if os.name == 'nt' else '/home/u/my image.png'
+        self.assertEqual(S.native_path('file:///home/u/my%20image.png'), here)
         self.assertEqual(S.native_path('/home/u/image.png'), '/home/u/image.png')
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', DeprecationWarning)
@@ -355,6 +358,61 @@ class TestProvider(unittest.TestCase):
         self.assertTrue((base / '_Deleted' / 'what is the weather').is_dir())
         self.assertFalse((base / 'what is the weather').exists())
 
+    def records(self) -> dict[str, dict]:
+        return SyncState(self.app / 'chats' / 'Google Antigravity', 'antigravity').records()
+
+    def test_conversations_from_another_computer_are_kept_in_a_shared_database(self):
+        """Two computers saving into one synced database: a conversation read
+        from the laptop's files is not missing on the desktop, only unknown there."""
+        self.fill()
+        with patch.object(engine, 'this_computer', return_value='laptop'):
+            self.assertEqual(self.update()[0], 0)
+        self.assertEqual({r.get('computer') for r in self.records().values()}, {'laptop'})
+        # The desktop has none of the laptop's conversations but one of its own.
+        conversations, laptop = self.store.root / 'conversations', self.app / 'laptop'
+        shutil.copytree(conversations, laptop)
+        for db in conversations.glob('*.db'):
+            db.unlink()
+        self.store.add(ID['broken'], [user('desktop question')], title='Desktop')
+        with patch.object(engine, 'this_computer', return_value='desktop'):
+            _, preview = self.update('dry-run')  # plans moves even past the brake
+            code, events = self.update()
+        self.assertFalse([e for e in preview if 'would move' in e.message])
+        self.assertEqual(code, 0)
+        base = self.app / 'chats' / 'Google Antigravity'
+        self.assertFalse((base / '_Deleted').exists())
+        self.assertFalse([e for e in events if e.kind == 'moved' and e.total])
+        self.assertTrue((base / 'what is the weather').is_dir())
+        self.assertEqual(self.records()[ID['broken']]['computer'], 'desktop')
+        # Back on the laptop, a conversation deleted there is filed as deleted,
+        # and the desktop's conversation is left alone.
+        shutil.rmtree(conversations)
+        shutil.copytree(laptop, conversations)
+        (conversations / f'{ID["untitled"]}.db').unlink()
+        with patch.object(engine, 'this_computer', return_value='laptop'):
+            self.assertEqual(self.update()[0], 0)
+        self.assertTrue((base / '_Deleted' / 'what is the weather').is_dir())
+        self.assertTrue((base / 'Desktop').is_dir())
+        self.assertEqual(self.records()[ID['untitled']],
+                         {**self.records()[ID['untitled']], 'state': 'deleted',
+                          'computer': 'laptop'})
+
+    def test_a_rebuilt_sync_record_still_names_the_computer(self):
+        """A lost or damaged sync file is rebuilt from the chats' chat.json files;
+        the computer must survive that, or the desktop would file the laptop's
+        conversations as deleted."""
+        self.fill()
+        with patch.object(engine, 'this_computer', return_value='laptop'):
+            self.assertEqual(self.update()[0], 0)
+        base = self.app / 'chats' / 'Google Antigravity'
+        (base / '.last_sync_antigravity.json').unlink()
+        self.assertEqual({r.get('computer') for r in self.records().values()}, {'laptop'})
+        for db in (self.store.root / 'conversations').glob('*.db'):
+            db.unlink()
+        with patch.object(engine, 'this_computer', return_value='desktop'):
+            _, preview = self.update('dry-run')
+        self.assertFalse([e for e in preview if 'would move' in e.message])
+
     def test_a_conversation_that_does_not_parse_fails_alone(self):
         self.fill()
         self.store.add(ID['broken'], [user('fine'), b'\x08\x0e\x2a\x05ab'], title='Broken')
@@ -441,14 +499,15 @@ class TestProvider(unittest.TestCase):
         self.assertEqual(raw['steps'][0]['images'], [
             {'mime': 'image/png', 'inline_bytes': 0, 'uri': shot.as_uri()}])
         self.assertEqual(update(), ([], []))
-        # There but unreadable: a link, tried again by every update.
+        # There but unreadable: a link, tried again by the next updates.
         shot.parent.mkdir()
         shot.write_bytes(PNG)
-        for _ in range(2):
+        for attempt in (1, 2):
             saved, warned = update(lock=True)
             self.assertEqual(saved, ['Screenshot'])
-            self.assertIn('could not read image screen shot.png (Permission denied)',
-                          ' '.join(warned))
+            self.assertIn('could not save image screen shot.png (Permission denied) this '
+                          'time', ' '.join(warned))
+            self.assertIn(f'({attempt} of 3)', ' '.join(warned))
             self.assertTrue(link_saved())
         # Readable: the image is saved and the chat stays as it is.
         self.assertEqual(update(), (['Screenshot'], []))
@@ -522,6 +581,13 @@ class TestRunsWithoutABrowser(unittest.TestCase):
         from reclaim.core.service import ALL_PROVIDERS, present
         with tempfile.TemporaryDirectory() as temp:
             root, store = Path(temp), Store(Path(temp) / 'gemini')
+            # The other providers that read this computer's files are here.
+            (root / 'claude' / 'projects').mkdir(parents=True)
+            (root / 'codex' / 'sessions').mkdir(parents=True)
+            others = patch.dict(os.environ, {'RECLAIM_CLAUDE_CODE_DIR': str(root / 'claude'),
+                                             'RECLAIM_CODEX_DIR': str(root / 'codex')})
+            others.start()
+            self.addCleanup(others.stop)
             with patch.dict(os.environ, {antigravity.ENV_DIR: str(root / 'nowhere')}):
                 chosen, skipped, _ = config.selected_providers(root, ALL_PROVIDERS,
                                                                present=present)
@@ -576,20 +642,13 @@ class TestRunsWithoutABrowser(unittest.TestCase):
         pages: list[object] = []
         launched: list[int] = []
 
-        class _Web:
-            SPEC = engine.Provider()
-
-            @staticmethod
-            def parse_args(argv):
-                return engine.parse_args(engine.Provider(), argv)
-
-            @staticmethod
-            def run_session(page, args, sink=None):
+        class _Web(engine.Provider):
+            def run_session(self, page, args, sink=None):
                 pages.append(page)
                 return 0
 
         class _Local(_Web):
-            SPEC = antigravity.SPEC
+            uses_browser = False
 
         class _Ctx:
             def close(self):
@@ -606,9 +665,9 @@ class TestRunsWithoutABrowser(unittest.TestCase):
             launched.append(1)
             return _Ctx(), 'page'
 
-        modules = {'antigravity': _Local, 'chatgpt': _Web, 'claude': _Web}
+        providers = {'antigravity': _Local(), 'chatgpt': _Web(), 'claude': _Web()}
         with tempfile.TemporaryDirectory() as temp:
-            with (patch('reclaim.core.service.provider_module', side_effect=modules.__getitem__),
+            with (patch('reclaim.core.service.provider', side_effect=providers.__getitem__),
                   patch('reclaim.core.service.browser.launch', side_effect=launch),
                   patch('playwright.sync_api.sync_playwright', return_value=_Playwright())):
                 controller = ArchiveController(Path(temp))

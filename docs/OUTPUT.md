@@ -15,6 +15,8 @@ names:
 | `claude` | `Claude` |
 | `googlegemini` | `Google Gemini` |
 | `antigravity` | `Google Antigravity` |
+| `claudecode` | `Claude Code` |
+| `codex` | `Codex` |
 
 ```text
 chats/
@@ -62,7 +64,16 @@ window, once that computer no longer runs the app.
 ## Chat folders
 
 A chat folder contains its Markdown, `chat.json`, an optional
-media-stripped `raw.json`, and the chat's images and attachments. ChatGPT
+media-stripped `raw.json`, and the chat's images and attachments. With the
+`compress_raw` setting the response is saved as `raw.json.gz` instead: the
+same JSON, gzip-compressed (about a sixth of the size; any gzip tool opens
+it). A folder holds one or the other; saving the chat again with the setting
+changed replaces one by the other, and `reclaim tidy --compress-raw --apply`
+(or turning the setting on in the window) compresses the ones saved before,
+checking each compressed copy before the original is removed. An attachment
+uploaded as `raw.json.gz` is saved as `raw.json_1.gz`; one that an earlier
+version saved as `raw.json.gz` keeps that name, and its chat's response stays
+an uncompressed `raw.json`. ChatGPT
 Projects add a project folder. A folder belongs to exactly one chat (the id
 in its `chat.json`): another chat with the same title gets `Title (2)`,
 `Title (3)` and so on. A folder without a readable `chat.json` is used only
@@ -89,7 +100,18 @@ names the files in the way.
 The Markdown contains turns in order, preserving LaTeX text and local links
 to saved media. Provider thought content is omitted where the provider
 identifies it; a structural marker can indicate that omission. `raw.json`
-retains a scrubbed provider response to help recover from parser errors.
+(or `raw.json.gz`) retains a scrubbed provider response to help recover from
+parser errors.
+
+Claude Code sessions and Codex threads are saved the same way as Antigravity
+conversations (below): the Source line names the session or thread
+(`Claude Code, session <id>`, `Codex, thread <id>`, and for a subagent the one
+that started it), and assistant turns list the agent's actions as italic
+bullet lines, *(failed)* when one failed. A subagent's chat opens with the
+task it was given, labelled with the session or thread it came from; Codex
+keeps those tasks encrypted, which the chat then says. Images pasted into a
+message are saved with it. `raw.json` holds the records the chat was made of,
+with long tool output and image data shortened.
 
 Google Antigravity chats are read from Antigravity's own files, so they differ
 in three ways. The Source line names the client and the conversation instead of
@@ -101,8 +123,9 @@ conversation's `brain/<id>/` folder in Antigravity, such as plans and reports)
 are saved in the chat's folder under a final **Artifacts** heading. An image
 that a message names only as a file is read from that file. A file that cannot
 be read (no permission, or locked), whether an artifact or such an image, is
-saved as a link to the file instead, with a warning, and the next update tries
-the chat again. An image file that is not there is saved as a link too, with a
+saved as a link to the file instead, with a warning, and the next updates try
+the chat again ([files that could not be saved](#files-that-could-not-be-saved)).
+An image file that is not there is saved as a link too, with a
 warning, and is saved once the file is there. `raw.json` holds every step
 decoded: its type, status and time, the text of messages and replies, where
 each image of a message is, the agent's thinking, tool names and arguments,
@@ -124,17 +147,40 @@ again only when one of them changed.
 | `state` | `active`, `archived`, or `deleted` |
 | `markdown` | The file name of the chat's Markdown |
 | `had_thoughts`, `errors` | Whether reasoning was omitted; provider-side errors |
+| `computer` | For a chat read from local files: the computer it was read from |
 | `turns` | Normalized turns with their saved images and attachments |
 
 Files written before November 2026 lack `format`, `provider_updated_at`,
 `saved_at`, `state` and `markdown` until the database is marked or the chat
 is saved again.
 
+## Files that could not be saved
+
+When a provider cannot download one of a chat's images or files (ChatGPT,
+Claude, DeepSeek, Kimi, Google AI Studio) or read it (Google Antigravity),
+the chat is saved without it, as a link to it (ChatGPT writes *[attachment
+could not be downloaded]* instead), and a warning names the file and why, for
+example *could not save image chart.png (HTTP 503) this time*. The chat's
+version in the sync record and its `provider_updated_at` then end in, for
+example, ` · 1 file not saved (1 of 3)`, which the next update sees as a
+change, so it fetches the chat again. When three updates in a row still could
+not save the file, the chat is recorded as saved with what it has and the
+warning says so; **Download everything again** (`--rebuild`) tries again, as
+does any change to the chat at the provider.
+
 ## Records
 
 Each provider's `.last_sync_<provider>.json` maps chat IDs to provider
 timestamps, Markdown paths (relative to the provider folder), titles, project
-names, and states (`active`, `archived`, or `deleted`).
+names, and states (`active`, `archived`, or `deleted`). For a provider that
+reads files on this computer (Google Antigravity, Claude Code, Codex), a record also names the
+computer the chat was read from (`computer`, its network name). A run on
+another computer keeps such a chat where it is when it is missing there, so
+several computers can save into one database; only a run on the same
+computer files it as deleted. The computer is also in the chat's `chat.json`,
+so a rebuilt record keeps it. Records saved before that (v3.3.9) name no
+computer and are checked like this computer's. A computer that is renamed
+no longer files its earlier chats as deleted.
 Default update mode skips entries classified as unchanged. A chat whose title
 or project changed at the provider is downloaded again even when its
 timestamp did not change, so a chat moved into or out of a project moves to
@@ -150,7 +196,10 @@ A chat goes to `_Deleted/` only when it is missing from a complete listing
 and the provider says the chat does not exist: HTTP 404, or, from DeepSeek,
 which answers such a request with HTTP 200, the error "invalid chat session
 id". For Google Antigravity it is when the conversation's file is no longer in
-Antigravity's `conversations/` folder. That includes a chat already in `_Archived/`, when the provider lists its
+Antigravity's `conversations/` folder. Claude Code and Codex chats never go
+to `_Deleted/`: Claude Code removes old sessions itself, so a missing file
+says nothing about the user; a Codex thread archived in Codex goes to
+`_Archived/`. That includes a chat already in `_Archived/`, when the provider lists its
 archived chats (ChatGPT does) and the chat is missing from both lists: it moves
 from `_Archived/` to `_Deleted/`.
 

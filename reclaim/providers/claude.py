@@ -26,7 +26,6 @@ from types import SimpleNamespace
 from urllib.parse import urlencode, urlsplit
 
 from ..core import browser, engine, retry
-from ..core.events import EventSink
 from ..core.model import Attachment, Chat, Turn
 
 BASE_URL = 'https://claude.ai'
@@ -227,17 +226,28 @@ def fetch_conversation(page, org: str, conv_id: str, title: str = '') -> tuple[C
     chat = parse_chat(data, conv_id, f'{BASE_URL}/chat/{conv_id}', title)
     if not chat.visible_turns():
         raise RuntimeError('Claude returned no readable messages; response shape may have changed')
-    # Materialize image uploads (signed preview URLs, page-side).
+    # Materialize image uploads (signed preview URLs, page-side). One that
+    # cannot be downloaded stays a link, and the next update tries again.
     for turn in chat.turns:
         for att in turn.attachments:
             if att.kind == 'image' and att.data is None and att.source_url:
-                try:
-                    resp = page.request.get(att.source_url, timeout=120000)
-                    if resp.status == 200 and resp.body():
-                        att.data = resp.body()
-                except Exception:
-                    pass
+                problem = _download_image(page, att)
+                if problem:
+                    engine.missed(PROVIDER, f'image {att.filename} ({problem})')
     return chat, data
+
+
+def _download_image(page, att: Attachment) -> str:
+    """Fill `att.data` from its link; '' when done, else what went wrong."""
+    try:
+        resp = page.request.get(att.source_url, timeout=120000)
+        body = resp.body() if resp.status == 200 else b''
+    except Exception as exc:
+        return str(exc) or type(exc).__name__
+    if not body:
+        return f'HTTP {resp.status}' if resp.status != 200 else 'empty'
+    att.data = body
+    return ''
 
 
 class Claude(engine.Provider):
@@ -282,22 +292,5 @@ class Claude(engine.Provider):
 SPEC = Claude()
 
 
-def build_parser():
-    return engine.build_parser(SPEC)
-
-
-def parse_args(argv=None):
-    return engine.parse_args(SPEC, argv)
-
-
-def run_session(page, args, sink: EventSink | None = None) -> int:
-    """This provider on an already opened page (window and command line)."""
-    return engine.run_session(SPEC, page, args, sink)
-
-
-def main(argv=None):
-    return engine.main(SPEC, argv)
-
-
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(SPEC.main())

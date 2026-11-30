@@ -25,19 +25,16 @@ import hashlib
 import json
 import os
 import re
-import shutil
-import sqlite3
-import tempfile
-from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
 from ..core import engine
-from ..core.events import EventSink, emit
+from ..core.events import emit
 from ..core.model import Attachment, Chat, Turn
 from . import antigravity_steps as steps_mod
+from . import sqlite_files
 from .antigravity_steps import FormatError, Message, Transcript
 
 PROVIDER = 'antigravity'
@@ -56,43 +53,9 @@ def data_dir() -> Path:
     return Path(override).expanduser() if override else Path.home() / '.gemini' / 'antigravity'
 
 
-def _source_file(path: Path, stack: ExitStack) -> tuple[Path, str]:
-    """Which file to open, and how, without creating anything in Antigravity's folder.
-
-    Antigravity's databases use a write-ahead log. Opened read-only, SQLite
-    creates the log's `-wal` and `-shm` files when they are missing. Without
-    both, nothing has the database open and no log is pending, so it is read
-    as unchanging (`immutable`); with both (Antigravity has it open), it is
-    read like any reader does: SQLite reads the log as well and takes a read
-    lock by marking the `-shm` file, which holds only that shared index and
-    whose time therefore changes; with only one, a temporary copy is read."""
-    wal, shm = (path.with_name(f'{path.name}-{end}') for end in ('wal', 'shm'))
-    if wal.exists() and shm.exists():
-        return path, 'mode=ro'
-    if not wal.exists() and not shm.exists():
-        return path, 'mode=ro&immutable=1'
-    copy = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='reclaim-antigravity-')))
-    for part in (path, wal):
-        if part.exists():
-            shutil.copy2(part, copy / part.name)
-    return copy / path.name, 'mode=ro'
-
-
-@contextmanager
-def _reading(path: Path) -> Iterator[sqlite3.Connection]:
-    """A read-only connection that writes nothing; SQLite errors name the file."""
-    with ExitStack() as stack:
-        try:
-            target, options = _source_file(path, stack)
-            con = sqlite3.connect(f'{target.resolve().as_uri()}?{options}', uri=True, timeout=10)
-        except (OSError, sqlite3.Error) as exc:
-            raise RuntimeError(f'could not open Antigravity file {path.name}: {exc}') from exc
-        stack.callback(con.close)
-        con.row_factory = sqlite3.Row
-        try:
-            yield con
-        except sqlite3.Error as exc:
-            raise RuntimeError(f'could not read Antigravity file {path.name}: {exc}') from exc
+def _reading(path: Path):
+    """A read-only connection to one of Antigravity's files (see sqlite_files)."""
+    return sqlite_files.reading(path, 'Antigravity')
 
 
 @dataclass
@@ -390,13 +353,9 @@ class Antigravity(engine.Provider):
             emit(None, 'warning', PROVIDER, got.chat.title, message=(
                 f'image file not found: {", ".join(got.missing)}; saved as a link instead, '
                 'and an update saves the image once the file is there'))
-        version = None
-        if got.unread:  # a version of its own makes the next update try again
-            emit(None, 'warning', PROVIDER, got.chat.title, message=(
-                f'could not read {", ".join(got.unread)}; saved as a link instead, and the '
-                'next update tries again'))
-            version = f'{ref.updated_at} · {len(got.unread)} file(s) not read'
-        return engine.Fetched(got.chat, raw=got.raw, version=version,
+        for what in got.unread:  # saved as a link; the engine has the next update try again
+            engine.missed(PROVIDER, what)
+        return engine.Fetched(got.chat, raw=got.raw,
                               detail=f'steps: {len(got.raw["steps"])} · '
                                      f'artifacts: {got.artifacts}')
 
@@ -411,22 +370,5 @@ class Antigravity(engine.Provider):
 SPEC = Antigravity()
 
 
-def build_parser():
-    return engine.build_parser(SPEC)
-
-
-def parse_args(argv=None):
-    return engine.parse_args(SPEC, argv)
-
-
-def run_session(page, args, sink: EventSink | None = None) -> int:
-    """This provider (no browser: `page` is not used)."""
-    return engine.run_session(SPEC, page, args, sink)
-
-
-def main(argv=None):
-    return engine.main(SPEC, argv)
-
-
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(SPEC.main())

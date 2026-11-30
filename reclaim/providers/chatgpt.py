@@ -25,7 +25,6 @@ from types import SimpleNamespace
 from urllib.parse import urlencode
 
 from ..core import browser, engine, retry
-from ..core.events import EventSink
 from ..core.model import Attachment, Chat, Turn
 from .chatgpt_canvas import replay_canvases
 from .chatgpt_import import _IMG_EXT, _content_parts, _linearize, _visible_message
@@ -276,26 +275,35 @@ def _download_asset(page, token: str, file_id: str) -> tuple[bytes | None, dict]
     1. GET /backend-api/files/download/<id> -> JSON {status, download_url,
        file_name, mime_type, file_size_bytes}
     2. GET the signed download_url -> bytes
-    Returns (bytes, meta)."""
+    Returns (bytes, meta); (None, meta with the reason as 'error') when it fails."""
     meta_url = f'{BASE_URL}/backend-api/files/download/{file_id}?post_id=&inline=false'
     try:
         meta = _get(page, token, meta_url)
-    except Exception:
-        return None, {}
+    except Exception as exc:
+        return None, {'error': str(exc) or type(exc).__name__}
     if meta.get('status') != 'success' or not meta.get('download_url'):
         return None, meta
     try:
         blob = page.request.get(meta['download_url'], timeout=120000)
         if blob.status == 200 and blob.body():
             return blob.body(), meta
-    except Exception:
-        pass
-    return None, meta
+        problem = f'HTTP {blob.status}'
+    except Exception as exc:
+        problem = str(exc) or type(exc).__name__
+    return None, {**meta, 'error': problem}
+
+
+def _why(meta: dict) -> str:
+    """Why ChatGPT did not hand over a file, as ' (reason)', when it said."""
+    reason = meta.get('error_code') or meta.get('error') or (
+        meta.get('status') if meta.get('status') not in (None, 'success') else '')
+    return f' ({reason})' if isinstance(reason, str) and reason else ''
 
 
 def _add_files(page, token: str, turn: Turn, node: dict, asset_ids: list[str]) -> None:
     """Download the turn's files: images into turn.images, others as
-    attachments. A file that cannot be downloaded leaves a note in the text."""
+    attachments. A file that cannot be downloaded leaves a note in the text,
+    and the engine has the next update try again (`engine.missed`)."""
     meta = (node.get('message') or {}).get('metadata') or {}
     uploads = {a['id']: a for a in meta.get('attachments') or []
                if isinstance(a, dict) and a.get('id')}
@@ -303,6 +311,8 @@ def _add_files(page, token: str, turn: Turn, node: dict, asset_ids: list[str]) -
         blob, info = _download_asset(page, token, fid)
         if blob is None:
             turn.text += '\n\n*[attachment could not be downloaded]*'
+            name = info.get('file_name') or uploads.get(fid, {}).get('name') or fid
+            engine.missed(PROVIDER, f'attachment {name}{_why(info)}')
             continue
         mime = (info.get('mime_type') or '').split(';', 1)[0]
         if mime.startswith('image/'):
@@ -409,22 +419,5 @@ class ChatGPT(engine.Provider):
 SPEC = ChatGPT()
 
 
-def build_parser():
-    return engine.build_parser(SPEC)
-
-
-def parse_args(argv=None):
-    return engine.parse_args(SPEC, argv)
-
-
-def run_session(page, args, sink: EventSink | None = None) -> int:
-    """This provider on an already opened page (window and command line)."""
-    return engine.run_session(SPEC, page, args, sink)
-
-
-def main(argv=None):
-    return engine.main(SPEC, argv)
-
-
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(SPEC.main())

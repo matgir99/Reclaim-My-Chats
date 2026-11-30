@@ -93,6 +93,11 @@ def default_root() -> Path:
     source = Path(__file__).resolve().parents[2]
     if not getattr(sys, 'frozen', False) and (source / '.git').exists():
         return source
+    return installed_home()
+
+
+def installed_home() -> Path:
+    """The data folder of an installed app: the OS's per-user data folder."""
     home = Path.home()
     if os.name == 'nt':
         base = Path(os.environ.get('LOCALAPPDATA') or home / 'AppData' / 'Local')
@@ -199,11 +204,14 @@ def _field_problem(data: dict) -> str | None:
     for key in ('archive', 'profile'):
         if key in data and not isinstance(data[key], str):
             return f'has an invalid "{key}" value (expected a folder path)'
+    offered = data.get('offered_providers', [])
+    if not isinstance(offered, list) or not all(isinstance(p, str) for p in offered):
+        return 'has an invalid "offered_providers" value (expected a list of provider names)'
     return None
 
 
 def _flag_problem(data: dict) -> str | None:
-    for key in ('check_on_startup', 'start_at_login', 'retire_older_copies'):
+    for key in ('check_on_startup', 'start_at_login', 'retire_older_copies', 'compress_raw'):
         if key in data and not isinstance(data[key], bool):
             return f'has an invalid "{key}" value (expected true or false)'
     return None
@@ -283,6 +291,12 @@ def retire_older_copies(root: Path | None = None) -> bool:
     return bool(load(base).get('retire_older_copies', False))
 
 
+def compress_raw(root: Path | None = None) -> bool:
+    """True when a chat's response is saved as raw.json.gz instead of raw.json."""
+    base = Path(root) if root is not None else default_root()
+    return bool(load(base).get('compress_raw', False))
+
+
 def uses_default_database(root: Path | None = None) -> bool:
     """True when the settings do not choose a database folder."""
     base = Path(root) if root is not None else default_root()
@@ -320,7 +334,8 @@ def _apply_optional(data: dict, *, profile: str | None, kimi_region: str | None,
                     chrome_path: str | None, login_timeout: int | None,
                     check_on_startup: bool | None = None,
                     start_at_login: bool | None = None,
-                    retire_older_copies: bool | None = None) -> None:
+                    retire_older_copies: bool | None = None,
+                    compress_raw: bool | None = None) -> None:
     if profile is not None:
         _set_or_drop(data, 'profile', profile if profile.strip() else None)
     if kimi_region is not None:
@@ -336,6 +351,8 @@ def _apply_optional(data: dict, *, profile: str | None, kimi_region: str | None,
         _set_or_drop(data, 'start_at_login', True if start_at_login else None)
     if retire_older_copies is not None:
         _set_or_drop(data, 'retire_older_copies', True if retire_older_copies else None)
+    if compress_raw is not None:
+        _set_or_drop(data, 'compress_raw', True if compress_raw else None)
 
 
 def save(root: Path, *, providers: list[str], archive: str | None,
@@ -343,7 +360,8 @@ def save(root: Path, *, providers: list[str], archive: str | None,
          chrome_path: str | None = None, login_timeout: int | None = None,
          check_on_startup: bool | None = None,
          start_at_login: bool | None = None,
-         retire_older_copies: bool | None = None) -> None:
+         retire_older_copies: bool | None = None,
+         compress_raw: bool | None = None) -> None:
     """Atomically update settings without discarding other config keys.
 
     `archive=None` removes the database choice, so the default location
@@ -365,10 +383,37 @@ def save(root: Path, *, providers: list[str], archive: str | None,
     _apply_optional(data, profile=profile, kimi_region=kimi_region,
                     chrome_path=chrome_path, login_timeout=login_timeout,
                     check_on_startup=check_on_startup, start_at_login=start_at_login,
-                    retire_older_copies=retire_older_copies)
+                    retire_older_copies=retire_older_copies, compress_raw=compress_raw)
     root.mkdir(parents=True, exist_ok=True)
     text = json.dumps(data, indent=2, ensure_ascii=False) + '\n'
     atomic_write_text(root / CONFIG_NAME, text, mode=0o600)
+
+
+def not_offered(root: Path, available: list[str], present: Callable[[str], bool]) -> list[str]:
+    """Providers to offer: when the settings list providers, those that are
+    here (`present`) but neither listed nor offered before (each is offered
+    once, so declining is remembered). [] without a providers list: then every
+    provider that is here runs anyway."""
+    data = load(Path(root))
+    listed = data.get('providers')
+    if not isinstance(listed, list) or not listed:
+        return []
+    offered = set(data.get('offered_providers') or [])
+    return [p for p in available if p not in listed and p not in offered and present(p)]
+
+
+def record_offer(root: Path, names: list[str], *, enable: bool) -> None:
+    """Remember that `names` were offered and, with `enable`, add them to the
+    providers list; other settings are kept."""
+    root = Path(root)
+    data = migrate(_existing_for_update(root / CONFIG_NAME))
+    if enable:
+        listed = list(data.get('providers') or [])
+        data['providers'] = listed + [n for n in names if n not in listed]
+    data['offered_providers'] = sorted(set(data.get('offered_providers') or []) | set(names))
+    root.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(root / CONFIG_NAME, json.dumps(data, indent=2, ensure_ascii=False) + '\n',
+                      mode=0o600)
 
 
 def _existing_for_update(path: Path) -> dict:

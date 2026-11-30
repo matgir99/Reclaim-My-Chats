@@ -15,7 +15,7 @@ import zipfile
 from pathlib import Path
 
 EXPECTED_PROVIDERS = {'chatgpt', 'claude', 'googlegemini', 'googleaistudio', 'deepseek', 'kimi',
-                      'antigravity'}
+                      'antigravity', 'claudecode', 'codex'}
 
 
 def _windows_zip_binary(root: Path, archive: Path) -> Path:

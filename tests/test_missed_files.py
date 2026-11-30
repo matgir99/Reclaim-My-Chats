@@ -1,0 +1,126 @@
+"""A file a web provider cannot download is reported, so the engine warns and
+the next update tries again (engine.missed). Offline: a fake page answers."""
+
+from __future__ import annotations
+
+import unittest
+from collections.abc import Callable
+from unittest.mock import patch
+
+from reclaim.core.events import ProgressEvent, routed
+from reclaim.core.model import Attachment, Chat, Turn
+from reclaim.providers import chatgpt, claude, deepseek, googleaistudio, kimi
+
+PNG = b'\x89PNG synthetic'
+
+
+class _Response:
+    def __init__(self, status: int = 200, body: bytes = b'', content_type: str = 'image/png'):
+        self.status = status
+        self._body = body
+        self.headers = {'content-type': content_type}
+
+    def body(self) -> bytes:
+        return self._body
+
+
+class _Page:
+    """`page.request.get(url)` answers from `answers` (an exception is raised)."""
+
+    def __init__(self, answers: dict):
+        self.answers = answers
+        self.request = self
+
+    def get(self, url: str, **_kwargs):
+        answer = self.answers[url]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def warnings_of[T](work: Callable[[], T]) -> tuple[T, list[str]]:
+    events: list[ProgressEvent] = []
+    with routed(events.append):
+        result = work()
+    return result, [e.message for e in events if e.kind == 'warning']
+
+
+class TestMissedFiles(unittest.TestCase):
+    def test_chatgpt_notes_the_file_and_says_why(self):
+        node = {'id': 'one', 'message': {
+            'author': {'role': 'user'}, 'content': {'content_type': 'text', 'parts': ['See file']},
+            'metadata': {'attachments': [{'id': 'file-a', 'name': 'notes.pdf'}]}}}
+        conversation = {'mapping': {'one': node}, 'current_node': 'one'}
+        gone = (None, {'status': 'error', 'error_code': 'file_not_found'})
+        with (patch.object(chatgpt, '_get', return_value=conversation),
+              patch.object(chatgpt, '_download_asset', return_value=gone)):
+            (chat, _), warned = warnings_of(
+                lambda: chatgpt.fetch_conversation(None, 'token', 'synthetic'))
+        self.assertIn('[attachment could not be downloaded]', chat.turns[0].text)
+        self.assertEqual(warned, ['could not save attachment notes.pdf (file_not_found)'])
+
+    def test_chatgpt_download_keeps_the_reason(self):
+        meta = {'status': 'success', 'download_url': 'https://files.test/a'}
+        page = _Page({'https://files.test/a': _Response(503)})
+        with patch.object(chatgpt, '_get', return_value=meta):
+            blob, info = chatgpt._download_asset(page, 'token', 'file-a')
+        self.assertIsNone(blob)
+        self.assertEqual(info['error'], 'HTTP 503')
+        with patch.object(chatgpt, '_get', side_effect=TimeoutError('timed out')):
+            self.assertEqual(chatgpt._download_asset(page, 'token', 'file-a')[1],
+                             {'error': 'timed out'})
+
+    def test_claude_keeps_the_image_link(self):
+        data = {'chat_messages': [{
+            'uuid': 'm1', 'sender': 'human', 'text': 'Look', 'content': [],
+            'files': [{'file_name': 'chart.png', 'preview_url': 'https://claude.test/p/1'},
+                      {'file_name': 'ok.png', 'preview_url': 'https://claude.test/p/2'}]}],
+            'current_leaf_message_uuid': 'm1'}
+        page = _Page({'https://claude.test/p/1': _Response(403),
+                      'https://claude.test/p/2': _Response(200, PNG)})
+        with patch.object(claude, '_get', return_value=data):
+            (chat, _), warned = warnings_of(
+                lambda: claude.fetch_conversation(page, 'org', 'c1'))
+        failed, ok = chat.turns[0].attachments
+        self.assertEqual((failed.data, failed.source_url), (None, 'https://claude.test/p/1'))
+        self.assertEqual(ok.data, PNG)
+        self.assertEqual(warned, ['could not save image chart.png (HTTP 403)'])
+
+    def test_kimi_keeps_a_link_instead_of_dropping_the_image(self):
+        turn = Turn('model', 'Here it is')
+        chat = Chat(id='k1', title='Kimi', source_url='', turns=[turn], provider='kimi')
+        page = _Page({'https://kimi.test/img/plot.png?sig=1': ConnectionError('reset'),
+                      'https://kimi.test/img/ok.png': _Response(200, PNG)})
+        urls = ['https://kimi.test/img/plot.png?sig=1', 'https://kimi.test/img/ok.png']
+        saved, warned = warnings_of(
+            lambda: kimi._materialize_images(page, chat, {id(turn): urls}))
+        self.assertEqual(saved, 1)
+        self.assertEqual(turn.images, [PNG])
+        self.assertEqual([(a.filename, a.kind, a.source_url) for a in turn.attachments],
+                         [('plot.png', 'image', 'https://kimi.test/img/plot.png?sig=1')])
+        self.assertEqual(warned, ['could not save image plot.png (reset)'])
+
+    def test_deepseek_names_an_expired_link(self):
+        expired = Attachment('paper.pdf', source_url='https://deepseek.test/f/1')
+        missing = Attachment('data.csv', source_url='https://deepseek.test/f/2')
+        chat = Chat(id='d1', title='DeepSeek', source_url='', provider='deepseek',
+                    turns=[Turn('user', 'Files', attachments=[expired, missing])])
+        page = _Page({'https://deepseek.test/f/1': _Response(200, b'<!DOCTYPE html><html>',
+                                                             'text/html'),
+                      'https://deepseek.test/f/2': _Response(404)})
+        saved, warned = warnings_of(lambda: deepseek.materialize_attachments(page, chat))
+        self.assertEqual(saved, 0)
+        self.assertIsNone(expired.data)
+        self.assertEqual(warned, ['could not save attachment paper.pdf (the link has expired)',
+                                  'could not save attachment data.csv (HTTP 404)'])
+
+    def test_ai_studio_reports_a_drive_file_it_could_not_download(self):
+        drive = googleaistudio.DriveClient(_Page({}))
+        with patch.object(drive, '_get', return_value=_Response(404)):
+            data, warned = warnings_of(lambda: drive.fetch('1AbCdEf'))
+        self.assertIsNone(data)
+        self.assertEqual(warned, ['could not save Drive file 1AbCdEf (HTTP 404)'])
+
+
+if __name__ == '__main__':
+    unittest.main()

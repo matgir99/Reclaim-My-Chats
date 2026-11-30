@@ -8,7 +8,8 @@ reclaim CLI ───────┐
                    ├── ArchiveController ─┬─ shared Playwright session
 Flet desktop GUI ──┘                      │   ├── ChatGPT, Claude, Gemini
                                           │   └── Google AI Studio, DeepSeek, Kimi
-                                          ├─ Google Antigravity (files on this computer)
+                                          ├─ Google Antigravity, Claude Code, Codex
+                                          │   (files on this computer)
                                           └─ writer, sync state, run manifests
 
 Offline import and export commands ─────── importers/exporters ── database
@@ -22,7 +23,13 @@ folder (`core/database.py`: the `.reclaim-database.json` marker, adopting
 older databases), takes lock files on the login data folder and the
 database (`core/locks.py`), and opens the run log (`core/logs.py`). A
 provider whose class sets `uses_browser = False` reads files on this
-computer: Google Antigravity (`providers/antigravity.py`). It is handed no
+computer: Google Antigravity (`providers/antigravity.py`), Claude Code
+(`providers/claudecode.py`) and Codex (`providers/codex.py`; all three
+build their turns with `providers/agent_transcript.py`). Claude Code's listing
+keeps what it works out from each session file in `core/filecache.py`, a
+cache in the user's cache folder keyed by the file's size and modification
+time, so an update reads only the files that changed (Codex lists from its own
+index, and Antigravity's listing is fast already). Such a provider is handed no
 page, a run of only such providers takes no lock on the login data folder,
 and the browser opens when the first provider that needs it starts
 (`service._Browser`). A browser that cannot start fails the providers that
@@ -35,13 +42,19 @@ GUI clicks.
 
 Every provider runs on `reclaim/core/engine.py`. A provider class supplies
 only what is specific to its service: `open` (log in and return a session),
-`listing`, `from_url` and `fetch`. The engine owns the command-line options,
-the title, `--skip` and `--limit` filters, `--list`, `--dry-run`, skipping
-unchanged chats, the download loop with its progress events, saving, the
-run manifest and the exit code. Requests made from the page go
+`listing`, `from_url` and `fetch`; its module holds one instance, `SPEC`,
+which `service.provider(name)` returns. The engine owns the command-line
+options (`Provider.parse_args`), the title, `--skip` and `--limit` filters,
+`--list`, `--dry-run`, skipping unchanged chats, the download loop with its
+progress events (`Provider.run_session`), saving, the run manifest and the
+exit code; `python -m reclaim.providers.<name>` runs `SPEC.main()`, the same
+path as `reclaim <name>`. Requests made from the page go
 through `reclaim/core/retry.py`, one policy for all providers: 401/403 stop
 at once, 429 waits as long as `Retry-After` asks, server errors and failed
-requests are retried briefly. A request that fails for good raises an error
+requests are retried briefly. A chat's image or file that still cannot be
+downloaded (or read) is reported with `engine.missed`: the chat is saved
+without it, and the engine warns and records a version that makes the next
+three updates try again (`engine._missed_version`). A request that fails for good raises an error
 that carries the HTTP status of the last response (`retry.RequestFailed`), and
 a provider decides a chat is deleted only from that status being 404
 (`retry.is_not_found`), never from the error text. DeepSeek is the one
@@ -49,16 +62,22 @@ exception: it answers HTTP 200 for a chat that does not exist, with business
 code 1 and the message "invalid chat session id" in the reply, and only that
 exact answer counts (`deepseek._is_missing_chat`). Antigravity has no
 requests: a conversation is deleted when its file is gone from Antigravity's
-folder.
+folder. Those files are only on the computer where the conversation ran, so
+the engine records that computer with each chat of a provider that reads
+local files (`manifest.this_computer`, the `computer` field of the sync
+record) and never asks the provider about a chat saved from another computer
+(`engine._confirm_callback`): one database can be shared by several computers.
 
 Antigravity keeps each conversation as a SQLite file whose `steps` table holds
 one protobuf message per step. `providers/antigravity_steps.py` reads that
 wire format directly (no protobuf library), using only the field numbers it
 needs, taken from the schema embedded in Antigravity's `agy` program; a step
 that does not parse stops that chat with a message instead of saving it
-incomplete. The databases are opened so that SQLite creates nothing in
-Antigravity's folder (`antigravity._source_file`: `immutable` when no
-write-ahead log is open, a temporary copy when only half of one is there). See [UPSTREAM_REVIEW.md](UPSTREAM_REVIEW.md#google-antigravity)
+incomplete. Its turns are built like those of Claude Code and Codex: a user
+message starts a user turn, and the agent's replies and one line per action
+until the next one make an assistant turn (`providers/agent_transcript.py`). The databases are opened so that SQLite creates nothing in
+Antigravity's folder (`sqlite_files.source_file`: `immutable` when no
+write-ahead log is open, a temporary copy when only half of one is there). See [FORMATS.md](FORMATS.md#google-antigravity)
 for the layout.
 
 Provider modules acquire conversations from each service, normalize them to
@@ -119,14 +138,88 @@ The profile contains browser sessions and is never part of a release asset.
 
 The desktop package is made with `flet pack` and PyInstaller. The native
 provider imports in `core/service.py` are explicit so PyInstaller can include
-them. Chrome or Chromium comes from the user's system, or from an existing
-Playwright browser installation; it is not bundled in the desktop download.
+them. Chrome or Chromium comes from the user's system, or from Playwright's
+browser folder; it is not bundled in the desktop download.
 `browser.find_chrome` looks for the system browser and
 `browser.find_playwright_chromium` for Playwright's cached one; `reclaim
-doctor` and the setup wizard report whichever a run would use.
+doctor` and the setup wizard report whichever a run would use, and
+`browser.launch` starts it. A packaged app's Playwright looks for Chromium
+only inside the app (it sets `PLAYWRIGHT_BROWSERS_PATH=0` when frozen), so
+`launch` passes the cached one's path itself. Without either,
+`core/chromium.py` runs Playwright's own installer through the bundled driver
+(**Download Chromium** in the window, `reclaim install-browser` on the command
+line): it fetches the build matching the bundled Playwright for this system
+and processor into the user's Playwright folder, and never removes other
+browsers there.
 Flet's `flet test` uses a different Flutter host, so a separate packaged-app
 smoke test is part of release verification.
 
 The CLI additionally supports offline Google AI Studio folder parsing,
 ChatGPT and Kept imports, and HAEVN Markdown export. These modes use the
 same writer and database format without launching a browser.
+
+## Following chats at the provider
+
+An update mirrors what happened in the chat app since the last run, and the
+database stays a backup: a chat archived or deleted at the provider moves to
+`_Archived/` or `_Deleted/` (with its last active path, so it can be moved
+back), where the user decides whether to keep it ([output](OUTPUT.md)).
+Updates follow a *check, review, merge* flow: *Check* builds a plan without
+writing, *Review* shows it, and *Merge* downloads and moves only what was
+approved. A provider that reads local files never files a chat saved from
+another computer (above).
+
+### What an update follows
+
+| At the provider | Detected by | Database action |
+|:--|:--|:--|
+| New chat | Listed, no sync record | Download |
+| Edited chat | Listed, newer timestamp | Download again |
+| Renamed, or moved to another project | Listed title or project differs from the record | Download again and move the folder |
+| Archived | In the provider's archived listing | Move to `_Archived/` |
+| Unarchived or restored | Listed again with an `_Archived`/`_Deleted` record | Move back, then update normally |
+| Deleted | Missing from a complete listing and confirmed missing | Move to `_Deleted/` |
+
+When a chat is saved in a new folder, its previous folder is retired
+(`retire_previous`). Sync records store `title`, `project`, and `state`, so
+renames and project moves are detected in both updates and `--dry-run`
+previews even when the provider timestamp stays unchanged.
+
+### Safety rules
+
+These rules exist because an API change can make every chat look deleted;
+in November 2026 a DeepSeek and a Kimi listing change each made complete
+listings look broken.
+
+1. **Never delete.** Updates only move folders within the provider folder.
+2. **Only complete listings count.** Absence is evaluated only after a
+   provider listing finished every page without errors, rate limits or
+   truncation. Otherwise no lifecycle move happens and the run says why.
+3. **Confirm each absence.** Before moving a chat to `_Deleted`, fetch it
+   directly: an HTTP 404 answer confirms deletion, an archived flag or
+   archived listing means `_Archived`, and any other result leaves it in
+   place as "unconfirmed". Only the status counts: a rate limit, server
+   error, refused login or dropped connection never confirms a deletion,
+   whatever its message says (an error message can contain "404" in a chat
+   id).
+4. **Mass-change brake.** If a run would move more than 10% of a provider's
+   saved chats, or more than 20 (whichever is smaller; only once it has at
+   least five), it moves nothing until the user confirms in the review
+   (`lifecycle.BRAKE_SHARE`, `BRAKE_MAX`).
+5. **Audit trail.** Each move is appended to a per-provider event log
+   (time, chat id, from, to, reason), and `chat.json` records the state
+   (`active`, `archived`, `deleted`).
+
+### What each web provider tells
+
+| Provider | Archive feature | Deletion signal | Grouping |
+|:--|:--|:--|:--|
+| ChatGPT | Yes: `is_archived` on conversations; archived listing to confirm | HTTP 404 on the conversation request (verified live) | Projects (supported) |
+| Claude | None known for chats | HTTP 404 on the conversation (verified live with a missing id) | Projects: mapped when present in conversation list metadata |
+| Gemini | None known | Absent from listing; read request (`hNvQHb`) to confirm | Gems/notebooks: mapped when present in listing metadata |
+| AI Studio | None | Absent from `ListPrompts` (`ResolveDriveResource` to confirm) | None |
+| DeepSeek | None | Absent from listing; the history request answers HTTP 200 with "invalid chat session id" (verified live with a missing id) | None (pinned only) |
+| Kimi | None known | Absent from listing; `GetChat` answers HTTP 404 `not_found` (verified live with a missing id) | Projects: listing uses `project_id: ""`; mapped when present on chat metadata |
+
+All six providers are implemented with synthetic tests; verify each live with
+`reclaim doctor --live` before releasing.

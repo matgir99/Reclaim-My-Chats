@@ -16,7 +16,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import browser, config, database, locks, logs, status
+from . import browser, config, database, discover, locks, logs, status
 from .events import EventSink, ProgressEvent
 from .render import TerminalRenderer, fanout
 
@@ -66,14 +66,20 @@ def _database_checks(root: Path) -> list[Check]:
     path = config.archive_root(root)
     state = database.inspect(path)
     if state.kind == 'missing' and config.uses_default_database(root):
-        return [Check('Database', INFO, f'{path} will be created by the first update.')]
+        return [Check('Database', INFO, f'{path} will be created by the first update.'),
+                *_found_checks(root)]
     if not state.usable:
         return [Check('Database', PROBLEM, state.message(),
                       'Connect the drive or synced folder, or choose another folder in '
                       'Settings (reclaim init creates a new database).')]
-    chats = sum(info.chats for info in status.scan(path))
+    infos = status.scan(path)
+    total = sum(i.chats + i.archived_chats + i.deleted_chats for i in infos)
+    stored = [f'{n:,} {state_name}' for n, state_name in
+              ((sum(i.archived_chats for i in infos), 'archived'),
+               (sum(i.deleted_chats for i in infos), 'deleted')) if n]
+    counted = f'{total:,} chats' + (f' ({", ".join(stored)})' if stored else '')  # as the window counts
     note = '' if state.kind == 'ready' else ' · made by an earlier version; the next update marks it'
-    checks = [Check('Database', OK, f'{path} · {chats:,} chats{note}')]
+    checks = [Check('Database', OK, f'{path} · {counted}{note}')]
     if not os.access(path, os.W_OK):
         checks.append(Check('Database', PROBLEM, f'{path} is read-only for this user.',
                             'Give your user write access to the folder.'))
@@ -81,6 +87,21 @@ def _database_checks(root: Path) -> list[Check]:
     if free < 1 << 30:
         checks.append(Check('Free space', WARNING, f'{free / (1 << 20):,.0f} MB free in {path}.',
                             'Free some space before a large update.'))
+    return checks
+
+
+def _found_checks(root: Path) -> list[Check]:
+    """Databases elsewhere on this computer, for a first start that may want one."""
+    checks = []
+    try:
+        found_here = discover.find(root)
+    except Exception as exc:  # an extra: the other checks go on
+        return [Check('Found database', INFO, f'Could not look for one: {exc}')]
+    for found in found_here:
+        login = f' · login data {found.profile}' if found.profile else ''
+        checks.append(Check('Found database', INFO, f'{found.database} · {found.chats:,} chats{login}',
+                            'To use it: Setup in the window, or set "archive" (and "profile") '
+                            f'in {Path(root) / config.CONFIG_NAME}.'))
     return checks
 
 
@@ -124,10 +145,12 @@ def _browser_check(root: Path) -> Check:
             'Optional: install Google Chrome or Chromium, or set RECLAIM_CHROME_PATH, '
             'if a provider blocks Playwright Chromium.',
         )
-    return Check(
-        'Browser', WARNING, 'No Chrome or Chromium was found.',
-        'Install Google Chrome or Chromium, or set RECLAIM_CHROME_PATH.',
-    )
+    sandboxed = browser.flatpak_browser()
+    found = (f'Only a Flatpak {sandboxed} was found; its sandbox cannot open the login data folder.'
+             if sandboxed else 'No Chrome or Chromium was found.')
+    return Check('Browser', WARNING, found,
+                 'Use Download Chromium in the window (or run: reclaim install-browser), '
+                 'install Google Chrome or Chromium, or set RECLAIM_CHROME_PATH.')
 
 
 def _nearest_existing(path: Path) -> Path | None:

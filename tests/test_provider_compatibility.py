@@ -642,13 +642,13 @@ class TestDeepSeekCompatibility(unittest.TestCase):
     def test_preview_merges_cached_ids_without_downloading_messages_or_writing(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / 'archive'
-            args = deepseek.parse_args(['--dry-run', '-o', str(output)])
+            args = deepseek.SPEC.parse_args(['--dry-run', '-o', str(output)])
             with (patch.object(deepseek, 'ensure_logged_in'),
                   patch.object(deepseek, 'list_chats', return_value=[{'id': 'remote', 'title': 'Remote'}]),
                   patch.object(deepseek, 'read_summaries', return_value=[{'id': 'cached', 'title': 'Cached'}]),
                   patch.object(deepseek, 'fetch_record') as fetch,
                   contextlib.redirect_stdout(io.StringIO()) as stdout):
-                self.assertEqual(deepseek.run_session(None, args), 0)
+                self.assertEqual(deepseek.SPEC.run_session(None, args), 0)
             self.assertIn('Remote', stdout.getvalue())
             self.assertIn('Cached', stdout.getvalue())
             fetch.assert_not_called()

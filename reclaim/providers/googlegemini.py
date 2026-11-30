@@ -23,7 +23,6 @@ import time
 from types import SimpleNamespace
 
 from ..core import browser, engine, retry
-from ..core.events import EventSink
 from ..core.batchexecute import build_f_req, decode_response, error_message
 from ..core.model import Chat, Turn
 
@@ -384,22 +383,5 @@ class GoogleGemini(engine.Provider):
 SPEC = GoogleGemini()
 
 
-def build_parser():
-    return engine.build_parser(SPEC)
-
-
-def parse_args(argv=None):
-    return engine.parse_args(SPEC, argv)
-
-
-def run_session(page, args, sink: EventSink | None = None) -> int:
-    """This provider on an already opened page (window and command line)."""
-    return engine.run_session(SPEC, page, args, sink)
-
-
-def main(argv=None):
-    return engine.main(SPEC, argv)
-
-
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(SPEC.main())

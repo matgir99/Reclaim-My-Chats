@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from reclaim.core import browser, config, engine
-from reclaim.core.events import ProgressEvent
+from reclaim.core.events import ProgressEvent, routed
 from reclaim.core.manifest import SyncState
 from reclaim.core.model import Chat, Turn
 from reclaim.core.service import ArchiveController, RunSummary
@@ -27,7 +27,7 @@ class FakeProvider(engine.Provider):
     description = 'A provider for tests.'
     pace = 0.0
 
-    def __init__(self, chats: dict[str, tuple[str, str]], failing=()):
+    def __init__(self, chats: dict[str, tuple[str, str | None]], failing=()):
         self.chats = chats          # id -> (title, updated_at)
         self.failing = set(failing)
         self.fetched: list[str] = []
@@ -114,6 +114,72 @@ class TestEngine(unittest.TestCase):
         self.run_engine()
         self.assertEqual(self.provider.fetched, ['b'])
 
+    def test_a_chat_saved_without_a_file_is_tried_again_three_times(self):
+        class _Missing(FakeProvider):
+            missing: frozenset[str] = frozenset()
+
+            def fetch(self, session, ref):
+                got = super().fetch(session, ref)
+                if ref.id in self.missing:
+                    engine.missed('fake', 'image chart.png (HTTP 503)')
+                return got
+
+        provider = _Missing({'a': ('Alpha', '1'), 'b': ('Beta', '1')})
+        provider.missing = frozenset({'b'})
+        self.provider = provider
+
+        def update() -> tuple[list[str], str, object]:
+            self.provider.fetched.clear()
+            code, out = self.run_engine()
+            self.assertEqual(code, 0)  # saved without the file: not a failure
+            return (self.provider.fetched, out,
+                    (SyncState(self.out, 'fake').known('b') or {}).get('updated_at'))
+
+        fetched, out, version = update()
+        self.assertEqual(fetched, ['a', 'b'])
+        self.assertIn('could not save image chart.png (HTTP 503) this time; the chat was saved '
+                      'without it, and the next update tries again (1 of 3)', out)
+        self.assertEqual(version, '1 · 1 file not saved (1 of 3)')
+        self.assertTrue((self.out / 'Beta' / 'Beta.md').exists())
+        for attempt in (2, 3):
+            fetched, out, version = update()
+            self.assertEqual(fetched, ['b'])  # only the chat with a missing file
+            self.assertEqual(version, f'1 · 1 file not saved ({attempt} of 3)')
+        fetched, out, version = update()  # the third retry: gives up, says so
+        self.assertEqual(fetched, ['b'])
+        self.assertIn('could not save image chart.png (HTTP 503) in 3 updates', out)
+        self.assertEqual(version, '1')
+        self.assertEqual(update()[0], [])  # and stays as it is
+
+        self.provider.chats['b'] = ('Beta', '2')  # changed at the provider: tried afresh
+        fetched, out, version = update()
+        self.assertEqual((fetched, version), (['b'], '2 · 1 file not saved (1 of 3)'))
+        provider.missing = frozenset()  # the file is there now
+        fetched, out, version = update()
+        self.assertEqual((fetched, version), (['b'], '2'))
+        self.assertNotIn('could not save', out)
+        self.assertEqual(update()[0], [])
+
+    def test_without_a_timestamp_a_missed_file_promises_no_retry(self):
+        class _Undated(FakeProvider):
+            def fetch(self, session, ref):
+                engine.missed('fake', 'image chart.png (HTTP 503)')
+                return super().fetch(session, ref)
+
+        self.provider = _Undated({'a': ('Alpha', None)})
+        code, out = self.run_engine()
+        self.assertEqual(code, 0)
+        self.assertIn('could not save image chart.png (HTTP 503); the chat was saved without it '
+                      '(Download everything again tries again)', out)
+        self.assertIsNone((SyncState(self.out, 'fake').known('a') or {}).get('updated_at'))
+
+    def test_a_missed_file_outside_an_update_is_a_warning(self):
+        events: list[ProgressEvent] = []
+        with routed(events.append):
+            engine.missed('fake', 'attachment notes.pdf (HTTP 404)')
+        self.assertEqual([(e.kind, e.provider, e.message) for e in events],
+                         [('warning', 'fake', 'could not save attachment notes.pdf (HTTP 404)')])
+
     def test_url_and_no_match(self):
         code, _ = self.run_engine('--url', 'https://fake.test/c/zeta')
         self.assertEqual(code, 0)
@@ -171,6 +237,9 @@ class TestEngine(unittest.TestCase):
         self.assertFalse((self.out / 'Beta').exists())
         self.assertIsNotNone(SyncState(self.out, 'fake').known('a'))
         self.assertIsNone(SyncState(self.out, 'fake').known('b'))
+        # A provider read through the browser shows the same chats on every
+        # computer, so its records name none.
+        self.assertNotIn('computer', SyncState(self.out, 'fake').known('a') or {})
         sleep.assert_not_called()
         stopped = [e for e in events if e.kind == 'stopped']
         self.assertEqual(len(stopped), 1)
@@ -194,13 +263,13 @@ class TestEngine(unittest.TestCase):
                 def __exit__(self, *_):
                     pass
 
-            class _StoppingProvider:
+            class _StoppingProvider(engine.Provider):
                 def __init__(self, prov_name: str):
                     self._spec = FakeProvider({'a': ('Alpha', '1'), 'b': ('Beta', '1')})
                     self._spec.name = prov_name
                     self._spec.folder = prov_name.capitalize()
 
-                def parse_args(self, argv):
+                def parse_args(self, argv=None):
                     return engine.parse_args(self._spec, argv)
 
                 def run_session(self, page, args, sink=None):
@@ -217,7 +286,7 @@ class TestEngine(unittest.TestCase):
 
             modules = {'chatgpt': _StoppingProvider('chatgpt'),
                        'claude': _StoppingProvider('claude')}
-            with (patch('reclaim.core.service.provider_module', side_effect=modules.__getitem__),
+            with (patch('reclaim.core.service.provider', side_effect=modules.__getitem__),
                   patch('reclaim.core.service.browser.launch', return_value=(_FakeCtx(), object())),
                   patch('playwright.sync_api.sync_playwright', return_value=_FakePlaywright())):
                 summary = controller.run(['chatgpt', 'claude'], sink=events.append)
@@ -436,8 +505,8 @@ class TestEngine(unittest.TestCase):
                 def __exit__(self, *_):
                     pass
 
-            class _Mod:
-                def parse_args(self, argv):
+            class _Mod(engine.Provider):
+                def parse_args(self, argv=None):
                     return engine.parse_args(FakeProvider({}), argv)
 
                 def run_session(self, page, args, sink=None):
@@ -452,7 +521,7 @@ class TestEngine(unittest.TestCase):
                 observed['launch_root'] = root
                 return _FakeCtx(), object()
 
-            with (patch('reclaim.core.service.provider_module', return_value=_Mod()),
+            with (patch('reclaim.core.service.provider', return_value=_Mod()),
                   patch('reclaim.core.service.browser.launch', side_effect=fake_launch),
                   patch('playwright.sync_api.sync_playwright', return_value=_FakePlaywright())):
                 summary = ctrl.run(['kimi'], sink=events.append)

@@ -5,11 +5,15 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "reclaimmychats"
 dynamic = ["version"]
-description = "Save AI chat history from six providers to a local Markdown database"
+description = "Save AI chat history from six chat services and three coding agents to a local Markdown database"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
-dependencies = ["playwright>=1.61"]
+dependencies = [
+    "playwright>=1.61",
+    # Codex compresses its threads with zstd; Python 3.14 reads it itself.
+    "backports.zstd>=1.0; python_version < '3.14'",
+]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",

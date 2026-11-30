@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -51,6 +52,9 @@ class FakeController:
         sink(ProgressEvent('run_completed', current=1, total=1, message='exit 0'))
         return summary
 
+    def install_browser(self, sink=None) -> str | None:
+        return None
+
     def stop(self) -> None:
         pass
 
@@ -60,11 +64,16 @@ class FakeController:
 
 async def main(page: ft.Page) -> None:
     root = Path(tempfile.mkdtemp(prefix='reclaim-flet-test-'))
-    # The same on every computer: no Antigravity folder, so its row is off.
+    # The same on every computer: no Antigravity, Claude Code or Codex folder,
+    # so their rows are off.
     os.environ['RECLAIM_ANTIGRAVITY_DIR'] = str(root / 'no-antigravity')
+    os.environ['RECLAIM_CLAUDE_CODE_DIR'] = str(root / 'no-claude-code')
+    os.environ['RECLAIM_CODEX_DIR'] = str(root / 'no-codex')
+    # A browser on every computer, so no Download Chromium banner (see below).
+    os.environ['RECLAIM_CHROME_PATH'] = sys.executable
     # An empty database, so no first-run banner: the test surface is 720 pixels
     # high whatever the window size, and the remote tester cannot scroll, so
-    # the run buttons below seven provider rows must fit without it.
+    # the run buttons below nine provider rows must fit without it.
     database.init(config.default_archive(root))
     window = ReclaimWindow(page, root, FakeController())
     await window.refresh_archive()

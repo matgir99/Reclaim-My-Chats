@@ -30,7 +30,7 @@ ALL_PROVIDERS = [googleaistudio, deepseek, kimi, chatgpt]
 class TestProviderArgparse(unittest.TestCase):
     def test_new_flags_parsed(self):
         for mod in ALL_PROVIDERS:
-            ap = mod.build_parser()
+            ap = mod.SPEC.build_parser()
             args = ap.parse_args([
                 'Some Title', '--rebuild', '--list', '--log',
                 '--dry-run', '--skip', '3', '--limit', '5', '--no-raw',
@@ -47,7 +47,7 @@ class TestProviderArgparse(unittest.TestCase):
 
     def test_defaults(self):
         for mod in ALL_PROVIDERS:
-            args = mod.build_parser().parse_args([])
+            args = mod.SPEC.build_parser().parse_args([])
             self.assertIsNone(args.title, mod.__name__)
             self.assertEqual(args.skip, 0, mod.__name__)
             self.assertEqual(args.limit, 0, mod.__name__)
@@ -58,7 +58,7 @@ class TestProviderArgparse(unittest.TestCase):
 
     def test_removed_flags_rejected(self):
         for mod in ALL_PROVIDERS:
-            ap = mod.build_parser()
+            ap = mod.SPEC.build_parser()
             for flag in ('--resume', '--only', '--start', '--keep-raw',
                          '--retrieve', '--update', '--match',
                          '--incremental', '--fresh'):
@@ -68,7 +68,7 @@ class TestProviderArgparse(unittest.TestCase):
     def test_title_url_conflict_exits_2(self):
         for mod in ALL_PROVIDERS:
             with self.assertRaises(SystemExit) as cm:
-                mod.main(['--url', 'https://example.com/chat/abc123', 'title'])
+                mod.SPEC.main(['--url', 'https://example.com/chat/abc123', 'title'])
             self.assertEqual(cm.exception.code, 2, mod.__name__)
 
     def test_output_dir_defaults(self):
@@ -76,7 +76,7 @@ class TestProviderArgparse(unittest.TestCase):
                               (deepseek, 'Deepseek Chat'),
                               (kimi, 'Kimi Chat'),
                               (chatgpt, 'ChatGPT')):
-            args = mod.build_parser().parse_args([])
+            args = mod.SPEC.build_parser().parse_args([])
             self.assertTrue(args.output_dir.endswith(expected), mod.__name__)
             # every provider writes under the single archive root (chats/),
             # which is a symlink to the cloud folder in the owner's setup
@@ -664,6 +664,22 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(chosen, ['chatgpt'])
         self.assertEqual(unknown, ['gemini'])
 
+    def test_offered_providers_are_remembered_and_checked(self):
+        config.save(self.root, providers=['chatgpt'], archive=None)
+        here = {'chatgpt', 'claudecode', 'codex'}
+        self.assertEqual(config.not_offered(self.root, ['chatgpt', 'kimi', 'claudecode', 'codex'],
+                                            lambda p: p in here), ['claudecode', 'codex'])
+        config.record_offer(self.root, ['claudecode'], enable=True)
+        config.record_offer(self.root, ['codex'], enable=False)
+        data = config.load(self.root)
+        self.assertEqual(data['providers'], ['chatgpt', 'claudecode'])
+        self.assertEqual(data['offered_providers'], ['claudecode', 'codex'])
+        self.assertEqual(config.not_offered(self.root, ['chatgpt', 'claudecode', 'codex'],
+                                            lambda p: True), [])
+        (self.root / config.CONFIG_NAME).write_text('{"offered_providers": "codex"}')
+        with self.assertRaisesRegex(config.SettingsError, 'offered_providers'):
+            config.load(self.root)
+
     def test_invalid_json_stops_instead_of_running_everything(self):
         # Falling back to defaults would silently enable every provider and
         # use the default database instead of the configured one.
@@ -843,7 +859,7 @@ class TestDispatch(unittest.TestCase):
         self.assertEqual(
             cli.ALL_PROVIDERS,
             ['googleaistudio', 'deepseek', 'kimi', 'chatgpt',
-             'claude', 'googlegemini', 'antigravity'])
+             'claude', 'googlegemini', 'antigravity', 'claudecode', 'codex'])
 
     def test_configure_stdio_forces_utf8_on_wrapped_streams(self):
         import reclaim.__main__ as cli

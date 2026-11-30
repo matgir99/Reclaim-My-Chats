@@ -42,24 +42,18 @@ class _Spec(engine.Provider):
     def listing(self, session):
         return [engine.ChatRef(id='a'), engine.ChatRef(id='b')]
 
-
-class _Module:
-    SPEC = _Spec()
-
-    @staticmethod
-    def parse_args(argv):
-        from argparse import Namespace
-        return Namespace(output_dir=argv[argv.index('-o') + 1], dry_run=True, list=False)
-
-    @staticmethod
-    def run_session(*_args, **_kwargs):
+    def run_session(self, *_args, **_kwargs):
         raise AssertionError('a live check must not run an update')
 
 
 class TestDoctor(unittest.TestCase):
     def setUp(self):
         self._temp = tempfile.TemporaryDirectory()
-        self.root = Path(self._temp.name)
+        self.root = Path(self._temp.name).resolve()  # macOS /var, Windows short names
+        # A first start's search for a database elsewhere finds nothing, whatever this computer holds.
+        nothing = patch.object(doctor.discover, 'find', return_value=[])
+        nothing.start()
+        self.addCleanup(nothing.stop)
 
     def tearDown(self):
         self._temp.cleanup()
@@ -73,6 +67,25 @@ class TestDoctor(unittest.TestCase):
         self.assertEqual(checks['Database'].status, doctor.INFO)  # created by the first update
         self.assertEqual(checks['Browser'].status, doctor.OK)
         self.assertFalse(any(c.status == doctor.PROBLEM for c in checks.values()))
+
+    def test_a_first_start_names_a_database_found_elsewhere(self):
+        found = [doctor.discover.Found(self.root / 'synced' / 'chats', 607,
+                                       self.root / 'checkout' / '.playwright-profile')]
+        with (patch.object(doctor.discover, 'find', return_value=found),
+              patch.object(doctor.browser, 'find_chrome', return_value='/usr/bin/chrome')):
+            checks = self.by_area(doctor.run_checks(self.root))
+        other = checks['Found database']
+        self.assertEqual(other.status, doctor.INFO)
+        self.assertIn('607 chats · login data', other.detail)
+        self.assertIn('"archive"', other.advice)
+        with (patch.object(doctor.discover, 'find', side_effect=PermissionError('denied')),
+              patch.object(doctor.browser, 'find_chrome', return_value='/usr/bin/chrome')):
+            failed = self.by_area(doctor.run_checks(self.root))
+        self.assertEqual(failed['Found database'].detail, 'Could not look for one: denied')
+        config.save(self.root, providers=['chatgpt'], archive=None)
+        database.init(self.root / 'chats')
+        with patch.object(doctor.discover, 'find', side_effect=AssertionError('not searched')):
+            doctor.run_checks(self.root)  # a database of its own: nothing is searched
 
     def test_fresh_nonexistent_root_reports_writable_log_file(self):
         fresh = self.root / 'fresh-user-data' / 'ReclaimMyChats'
@@ -92,7 +105,25 @@ class TestDoctor(unittest.TestCase):
         self.assertEqual(areas['Browser'].status, doctor.WARNING)
         text = doctor.report(checks)
         self.assertIn('PROBLEM  Settings', text)
-        self.assertIn('→ Install Google Chrome', text)
+        self.assertIn('→ Use Download Chromium in the window', text)
+
+    def test_the_database_count_includes_archived_chats_as_the_window_does(self):
+        infos = [doctor.status.ProviderStatus(provider='codex', dir='x', present=True, chats=48,
+                                              archived_chats=9),
+                 doctor.status.ProviderStatus(provider='kimi', dir='y', present=True, chats=30,
+                                              deleted_chats=2)]
+        doctor.database.init(doctor.config.default_archive(self.root))
+        with patch.object(doctor.status, 'scan', return_value=infos):
+            checks = self.by_area(doctor.run_checks(self.root))
+        self.assertIn('89 chats (9 archived, 2 deleted)', checks['Database'].detail)
+
+    def test_a_flatpak_browser_is_reported_as_unusable(self):
+        with (patch.object(doctor.browser, 'find_chrome', return_value=None),
+              patch.object(doctor.browser, 'find_playwright_chromium', return_value=None),
+              patch.object(doctor.browser, 'flatpak_browser', return_value='Google Chrome')):
+            checks = self.by_area(doctor.run_checks(self.root))
+        self.assertEqual(checks['Browser'].status, doctor.WARNING)
+        self.assertIn('Only a Flatpak Google Chrome was found', checks['Browser'].detail)
 
     def test_playwright_chromium_fallback_is_reported_as_ok(self):
         with (patch.object(doctor.browser, 'find_chrome', return_value=None),
@@ -168,7 +199,7 @@ class TestDoctor(unittest.TestCase):
 
     def test_live_check_lists_without_writing(self):
         events: list[ProgressEvent] = []
-        with (patch('reclaim.core.service.provider_module', return_value=_Module()),
+        with (patch('reclaim.core.service.provider', return_value=_Spec()),
               patch('reclaim.core.service.browser.launch', return_value=(_Context(), object())),
               patch('playwright.sync_api.sync_playwright', return_value=_Playwright()),
               contextlib.redirect_stdout(io.StringIO())):

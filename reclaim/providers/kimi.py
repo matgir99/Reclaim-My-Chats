@@ -27,14 +27,14 @@ import json
 import os
 import re
 import time
+from pathlib import PurePosixPath
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 from ..core import browser, config, engine, retry
-from ..core.events import EventSink
-from ..core.model import Chat, Turn
+from ..core.model import Attachment, Chat, Turn
 
 BASE_URL = os.environ.get('RECLAIM_KIMI_URL', '').strip().rstrip('/') or 'https://www.kimi.ai'
-API = f'{BASE_URL}/apiv2'
 PROVIDER = 'kimi'
 PAGE_SIZE = 50
 MSG_PAGE_SIZE = 1000
@@ -227,17 +227,32 @@ def parse_chat(meta: dict, messages: list[dict]) -> tuple[Chat, dict]:
     return chat, image_map
 
 
+def _download_image(page, url: str) -> tuple[bytes, str]:
+    """An image's bytes, or b'' and what went wrong."""
+    try:
+        resp = page.request.get(url, timeout=60000)
+        body = resp.body() if resp.status == 200 else b''
+    except Exception as exc:
+        return b'', str(exc) or type(exc).__name__
+    if not body:
+        return b'', f'HTTP {resp.status}' if resp.status != 200 else 'empty'
+    return body, ''
+
+
 def _materialize_images(page, chat: Chat, image_map: dict) -> int:
+    """Download each turn's images. One that cannot be downloaded is kept as
+    a link, and the next update tries again (`engine.missed`)."""
     ok = 0
     for turn in chat.turns:
-        for u in image_map.get(id(turn), []):
-            try:
-                resp = page.request.get(u, timeout=60000)
-                if resp.status == 200 and resp.body():
-                    turn.images.append(resp.body())
-                    ok += 1
-            except Exception:
-                pass
+        for url in image_map.get(id(turn), []):
+            body, problem = _download_image(page, url)
+            if body:
+                turn.images.append(body)
+                ok += 1
+                continue
+            name = PurePosixPath(urlsplit(url).path).name or 'image'
+            turn.attachments.append(Attachment(filename=name, kind='image', source_url=url))
+            engine.missed(PROVIDER, f'image {name} ({problem})')
     return ok
 
 
@@ -304,22 +319,5 @@ class Kimi(engine.Provider):
 SPEC = Kimi()
 
 
-def build_parser():
-    return engine.build_parser(SPEC)
-
-
-def parse_args(argv=None):
-    return engine.parse_args(SPEC, argv)
-
-
-def run_session(page, args, sink: EventSink | None = None) -> int:
-    """This provider on an already opened page (window and command line)."""
-    return engine.run_session(SPEC, page, args, sink)
-
-
-def main(argv=None):
-    return engine.main(SPEC, argv)
-
-
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(SPEC.main())
