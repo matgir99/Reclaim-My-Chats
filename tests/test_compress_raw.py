@@ -69,10 +69,11 @@ class TestCompressRaw(unittest.TestCase):
         folder.mkdir()
         writer.write_raw(folder, {'version': 'old'}, compress=True)
         (folder / 'raw.json').write_text('{"version": "new"}')  # an older app saved it again
-        os.utime(folder / 'raw.json.gz', ns=(1, 1))
+        # Seconds apart: Windows keeps file times to 100 ns only.
+        os.utime(folder / 'raw.json.gz', (1, 1))
         self.assertEqual(writer.read_raw(folder), {'version': 'new'})
-        os.utime(folder / 'raw.json', ns=(1, 1))
-        os.utime(folder / 'raw.json.gz', ns=(2, 2))
+        os.utime(folder / 'raw.json', (1, 1))
+        os.utime(folder / 'raw.json.gz', (2, 2))
         self.assertEqual(writer.read_raw(folder), {'version': 'old'})
 
     def test_only_files_still_plain_are_counted(self):

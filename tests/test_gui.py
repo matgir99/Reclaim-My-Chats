@@ -167,6 +167,7 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         self.notify_patch.stop()
+        logs.close_logger()  # a test that logs keeps reclaim.log open; Windows cannot delete it
         self.temp.cleanup()
 
     async def test_without_a_browser_the_window_offers_to_download_chromium(self):
@@ -669,6 +670,7 @@ class TestGuiSafeguards(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         self.notify_patch.stop()
+        logs.close_logger()  # a test that logs keeps reclaim.log open; Windows cannot delete it
         self.temp.cleanup()
 
     async def open(self, controller=None):
