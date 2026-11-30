@@ -165,14 +165,21 @@ def retire_duplicates(db: Path, *, include_unique: bool = False) -> list[Duplica
 
 
 def plain_raw_files(db: Path) -> list[Path]:
-    """Every chat's raw.json in the database that is not compressed yet."""
+    """Every chat's raw.json in the database that is not compressed yet (and
+    can be: not when raw.json.gz is one of the chat's attachments)."""
     found: list[Path] = []
     for dirname in database.PROVIDER_DIRS.values():
         pdir = Path(db) / dirname
         if pdir.is_dir():
             found.extend(path for path in pdir.rglob(writer.RAW_JSON)
-                         if (path.parent / writer.CHAT_JSON).is_file())
+                         if (path.parent / writer.CHAT_JSON).is_file()
+                         and not _gz_is_attachment(path.parent))
     return sorted(found)
+
+
+def _gz_is_attachment(chat_dir: Path) -> bool:
+    return ((chat_dir / writer.RAW_GZ).exists()
+            and writer.raw_gz_is_attachment(writer.read_chat_json(chat_dir)))
 
 
 def compress_raw_files(db: Path, files: list[Path] | None = None) -> tuple[int, int]:
