@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 from unittest.mock import patch
 
-from reclaim.core import (autostart, browser, chromium, config, database, lifecycle, locks,
+from reclaim.core import (autostart, browser, chromium, config, database, discover, lifecycle, locks,
                           logs, releases, status)
 from reclaim.core.events import ProgressEvent
 from reclaim.core.service import ALL_PROVIDERS, RunSummary, uses_browser
@@ -28,15 +28,21 @@ _LOCAL_ENV = patch.dict('os.environ', {
     'RECLAIM_CODEX_DIR': str(Path(_LOCAL.name) / 'codex')})
 
 
+# Setup's search for a database elsewhere finds nothing, whatever this computer holds.
+_NOTHING_FOUND = patch.object(discover, 'find', return_value=[])
+
+
 def setUpModule():
     # Every computer the same: Antigravity, Claude Code and Codex are present,
     # so every provider is on.
     for folder in ('antigravity/conversations', 'claude/projects', 'codex/sessions'):
         (Path(_LOCAL.name) / folder).mkdir(parents=True, exist_ok=True)
     _LOCAL_ENV.start()
+    _NOTHING_FOUND.start()
 
 
 def tearDownModule():
+    _NOTHING_FOUND.stop()
     _LOCAL_ENV.stop()
     _LOCAL.cleanup()
 
@@ -286,6 +292,29 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(saved['check_on_startup'])
         self.assertTrue(saved['start_at_login'])
         self.assertTrue(self.window.checks['googleaistudio'].disabled)
+
+    async def test_setup_offers_a_database_found_on_this_computer(self):
+        elsewhere = self.root / 'synced' / 'chats'
+        login = self.root / 'checkout' / '.playwright-profile'
+        found = [discover.Found(elsewhere, 607, login, self.root / 'checkout')]
+        with patch.object(discover, 'find', return_value=found):
+            await self.window._setup_wizard()
+        dialog = self.page.dialog
+        assert dialog is not None
+        self.assertIn('607 chats', by_key(dialog, 'setup-found-text-0').value)
+        self.assertIn(str(login), by_key(dialog, 'setup-found-text-0').value)
+        by_key(dialog, 'setup-found-0').on_click(None)
+        self.assertEqual(by_key(dialog, 'setup-archive').value, str(elsewhere))
+        self.assertEqual(by_key(dialog, 'setup-profile').value, str(login))
+
+    async def test_setup_opens_when_the_search_fails(self):
+        with patch.object(discover, 'find', side_effect=PermissionError('denied')):
+            await self.window._setup_wizard()
+        dialog = self.page.dialog
+        assert dialog is not None
+        self.assertEqual(dialog.title, 'Setup Reclaim My Chats')
+        with self.assertRaises(LookupError):
+            by_key(dialog, 'setup-found-0')
 
     async def test_turning_on_compression_offers_to_compress_the_saved_raw_files(self):
         from reclaim.core import writer
@@ -919,7 +948,7 @@ class TestGuiLoginRequest(unittest.IsolatedAsyncioTestCase):
             with (patch.object(browser, 'find_chrome', return_value=None),
                   patch.object(browser, 'find_playwright_chromium',
                                return_value='/cache/ms-playwright/chromium-1248/chrome-linux64/chrome')):
-                window._setup_wizard()
+                await window._setup_wizard()
             fallback_dialog = page.dialog
             assert fallback_dialog is not None
             self.assertIn('Playwright Chromium detected:',
@@ -929,7 +958,7 @@ class TestGuiLoginRequest(unittest.IsolatedAsyncioTestCase):
             with (patch.object(browser, 'find_chrome', return_value=None),
                   patch.object(browser, 'find_playwright_chromium', return_value=None),
                   patch.object(browser, 'flatpak_browser', return_value='Google Chrome')):
-                window._setup_wizard()
+                await window._setup_wizard()
             flatpak_dialog = page.dialog
             assert flatpak_dialog is not None
             self.assertIn('Google Chrome is installed as a Flatpak',
@@ -937,7 +966,7 @@ class TestGuiLoginRequest(unittest.IsolatedAsyncioTestCase):
             page.pop_dialog()
 
             with patch.object(browser, 'find_chrome', return_value=r'C:\Program Files\Microsoft\Edge\Application\msedge.exe'):
-                window._setup_wizard()
+                await window._setup_wizard()
             edge_dialog = page.dialog
             assert edge_dialog is not None
             self.assertIn('Microsoft Edge detected:',
@@ -951,7 +980,7 @@ class TestGuiLoginRequest(unittest.IsolatedAsyncioTestCase):
             window.runs.running = False
 
             with patch.object(browser, 'find_chrome', return_value='/usr/bin/chrome'):
-                window._setup_wizard()
+                await window._setup_wizard()
             dialog = page.dialog
             assert dialog is not None and dialog.actions is not None
             self.assertIn('/usr/bin/chrome', by_key(dialog, 'setup-chrome-status').value)

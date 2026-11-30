@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ..core import autostart, config, database, locks, tidy
+from ..core import autostart, config, database, discover, locks, logs, tidy
 from ..core.service import ALL_PROVIDERS
 from .parts import ft, provider_grid
 from .text import DISPLAY_NAMES, browser_status_text
@@ -283,12 +283,20 @@ class SettingsDialogs:
 
     # Setup: a first start, or a move to another computer or folder
 
-    def show_setup(self) -> None:
-        """The browser found, the folders and the providers; then save, and log in."""
+    async def show_setup(self) -> None:
+        """The browser found, the folders and the providers; then save, and log
+        in. A database found elsewhere on this computer is offered first."""
         window = self.window
         raw = self._load()
         if raw is None:
             return
+        try:
+            found = await asyncio.to_thread(discover.find, window.root)
+        except Exception as exc:  # an extra: Setup opens without it
+            with contextlib.suppress(OSError):
+                logs.get_logger(window.root).warning(
+                    'Looking for a database on this computer failed: %s', exc)
+            found = []
         ticked = raw.get('providers') or window.enabled or ALL_PROVIDERS
         fields = self._fields('setup', raw, ticked)
 
@@ -304,6 +312,7 @@ class SettingsDialogs:
             modal=True,
             title='Setup Reclaim My Chats',
             content=ft.Container(width=580, content=ft.Column([
+                *self._found_rows(found, fields),
                 ft.Text(browser_status_text(window.root), key='setup-chrome-status'),
                 *self._folder_rows('setup', fields),
                 fields.chrome,
@@ -316,6 +325,28 @@ class SettingsDialogs:
                 ft.Button('Save setup', on_click=save(False), key='setup-save'),
                 ft.FilledButton('Save & log in', on_click=save(True), key='setup-save-login'),
             ]))
+
+    def _found_rows(self, found: list[discover.Found], fields: _Fields) -> list[ft.Control]:
+        """A row per database found on this computer, with Use this."""
+        if not found:
+            return []
+
+        def use(item: discover.Found):
+            def handler(_=None) -> None:
+                fields.archive.value = str(item.database)
+                if item.profile is not None:
+                    fields.profile.value = str(item.profile)
+                self.window.page.update()
+            return handler
+
+        rows: list[ft.Control] = [ft.Text('Found on this computer', weight=ft.FontWeight.BOLD)]
+        for i, item in enumerate(found[:3]):
+            login = f'\nLogin data: {item.profile}' if item.profile else ''
+            rows.append(ft.Row([
+                ft.Text(f'{item.database} · {item.chats:,} chats{login}', selectable=True,
+                        expand=True, key=f'setup-found-text-{i}'),
+                ft.Button('Use this', on_click=use(item), key=f'setup-found-{i}')]))
+        return rows
 
     async def apply_setup(self, enabled: list[str], archive: str, profile: str,
                           chrome_path: str, *, login_after: bool) -> None:
