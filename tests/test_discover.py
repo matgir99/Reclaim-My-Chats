@@ -74,6 +74,12 @@ class TestDiscover(unittest.TestCase):
         self.addCleanup(locked.chmod, 0o755)
         self.assertEqual([f.database for f in self.find()], [reachable])
 
+    @unittest.skipIf(os.name == 'nt', 'symbolic links need extra rights on Windows')
+    def test_a_link_that_points_to_itself_is_passed_over(self):
+        (self.home / 'loop').symlink_to(self.home / 'loop')
+        reachable = fill(self.home / 'Sync' / 'chats', 1)
+        self.assertEqual([f.database for f in self.find()], [reachable])
+
     def test_the_search_stops_at_its_time_limit(self):
         fill(self.home / 'Sync' / 'chats', 1)
         self.assertEqual(self.find(budget=0), [])
