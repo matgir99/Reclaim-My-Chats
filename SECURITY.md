@@ -12,7 +12,9 @@ data where possible.
 
 Do not include real conversations, passwords, cookies, tokens, or Playwright
 browser profiles in public issues or pull requests. Redact identifying details
-from logs. If the private reporting option is unavailable, open a public issue
+from logs: the run log (`logs/reclaim.log` in the data folder) holds the
+titles of the chats each run saved, and folder paths, though never their
+content. *Copy diagnostics* holds folder paths only. If the private reporting option is unavailable, open a public issue
 asking for a private contact without describing the vulnerability.
 
 For ordinary bugs and feature requests, use the public issue forms instead.

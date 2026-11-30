@@ -225,7 +225,13 @@ The app protects the database:
 - One run at a time: a lock file in the database and in the login data
   folder names the computer and process using them. A lock left by a crash
   on the same computer is cleared automatically; remove one left by another
-  computer with **Remove lock** in the window or `reclaim unlock`.
+  computer with **Remove lock** in the window or `reclaim unlock`. A database
+  shared through a sync service (Syncthing, Dropbox, OneDrive and the like)
+  sees another computer's lock only once the service has copied it, so two
+  computers that start an update within that delay can both run; each chat's
+  own folder, the mass-change brake and the rule that only the computer a
+  local chat was read on files it as deleted keep the damage small, but let
+  one computer update at a time.
 - Progress is saved after every chat and every file is written atomically,
   so closing the window or a crash mid-run loses nothing already saved.
 - An invalid settings file stops the app with an explanation instead of
