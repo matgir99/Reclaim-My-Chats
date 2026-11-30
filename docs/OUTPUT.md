@@ -70,7 +70,10 @@ same JSON, gzip-compressed (about a sixth of the size; any gzip tool opens
 it). A folder holds one or the other; saving the chat again with the setting
 changed replaces one by the other, and `reclaim tidy --compress-raw --apply`
 (or turning the setting on in the window) compresses the ones saved before,
-checking each compressed copy before the original is removed. ChatGPT
+checking each compressed copy before the original is removed. An attachment
+uploaded as `raw.json.gz` is saved as `raw.json_1.gz`; one that an earlier
+version saved as `raw.json.gz` keeps that name, and its chat's response stays
+an uncompressed `raw.json`. ChatGPT
 Projects add a project folder. A folder belongs to exactly one chat (the id
 in its `chat.json`): another chat with the same title gets `Title (2)`,
 `Title (3)` and so on. A folder without a readable `chat.json` is used only
