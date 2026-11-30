@@ -287,6 +287,33 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(saved['start_at_login'])
         self.assertTrue(self.window.checks['googleaistudio'].disabled)
 
+    async def test_turning_on_compression_offers_to_compress_the_saved_raw_files(self):
+        from reclaim.core import writer
+        from reclaim.core.model import Chat, Turn
+        db = self.root / 'chats'
+        database.init(db)
+        saved = writer.write_chat(Chat('c1', 'Saved', 'https://x/c1', [Turn('user', 'hi')],
+                                       provider='chatgpt'), db / 'ChatGPT', updated_at='1')
+        writer.write_raw(saved['dir'], {'text': 'an answer ' * 500})
+        self.window._settings()
+        dialog = self.page.dialog
+        assert dialog is not None
+        by_key(dialog, 'settings-compress-raw').value = True
+        await by_key(dialog, 'save-settings').on_click(None)
+        self.assertTrue(config.compress_raw(self.root))
+        offer = self.page.dialog
+        assert offer is not None
+        self.assertEqual(offer.title, 'Compress the raw.json files saved before?')
+        await by_key(offer, 'compress-existing').on_click(None)
+        self.assertEqual(sorted(p.name for p in saved['dir'].glob('raw.json*')), ['raw.json.gz'])
+        self.assertIn('Compressed 1 raw.json files', self.window.summary.value)
+        self.assertFalse(self.window.runs.running)
+        self.window._settings()  # saving again, with it on already, asks nothing
+        settings = self.page.dialog
+        assert settings is not None
+        await by_key(settings, 'save-settings').on_click(None)
+        self.assertIsNone(self.page.dialog)
+
     async def test_review_dialog_merges_subset_and_startup_check(self):
         class _PlanController(_Controller):
             def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None):

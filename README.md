@@ -112,6 +112,7 @@ reclaim doctor --live                 # also log in to each provider and list it
 reclaim install-browser               # download Chromium when no Chrome is installed
 reclaim capture PROVIDER URL [-o FILE]  # record sanitized responses for one chat
 reclaim tidy [--apply] [-o DIR]       # preview or retire duplicate chat folders
+reclaim tidy --compress-raw [--apply] # preview or compress every raw.json (raw.json.gz)
 ```
 
 Run `reclaim <provider> --help` for `--skip`, `--limit`, `--log`, `--no-raw`,
@@ -204,7 +205,7 @@ halting large batches behind a confirmation brake). Use **Archived & deleted** i
 the window to inspect, restore, or explicitly remove them.
 
 Each provider writes to `<database>/<Provider>/<chat>/`. A chat folder contains
-readable Markdown, `chat.json`, optional `raw.json`, and downloaded media.
+readable Markdown, `chat.json`, optional `raw.json` (or `raw.json.gz`), and downloaded media.
 ChatGPT Projects become subfolders. A run manifest and sync record in each
 provider folder support incremental updates and the offline status view.
 See [the output contract](docs/OUTPUT.md) for details.
@@ -264,7 +265,10 @@ Chrome or Chromium executable path, the manual login wait (two minutes by defaul
 check for new chats on startup without blocking on logins, whether to start
 the app at system login, and whether an update replaces older copies of a chat
 automatically (off by default; an older copy is removed only when everything it
-says is in the current copy). When the settings list providers and another one
+says is in the current copy), and whether each chat's `raw.json` is saved
+compressed as `raw.json.gz` (off by default; the same content in about a sixth
+of the space; turning it on offers to compress the ones saved before, as
+`reclaim tidy --compress-raw --apply` does). When the settings list providers and another one
 becomes available (found on the computer, or added by an update), the window
 offers to add it, once: the answer is kept in `offered_providers`. Desktop notifications are sent when merges
 complete unless `RECLAIM_NO_NOTIFY=1` is set. Environment variables
@@ -287,7 +291,8 @@ database folder for compatibility):
   "login_timeout": 120,
   "check_on_startup": false,
   "start_at_login": false,
-  "retire_older_copies": false
+  "retire_older_copies": false,
+  "compress_raw": false
 }
 ```
 

@@ -64,7 +64,16 @@ window, once that computer no longer runs the app.
 ## Chat folders
 
 A chat folder contains its Markdown, `chat.json`, an optional
-media-stripped `raw.json`, and the chat's images and attachments. ChatGPT
+media-stripped `raw.json`, and the chat's images and attachments. With the
+`compress_raw` setting the response is saved as `raw.json.gz` instead: the
+same JSON, gzip-compressed (about a sixth of the size; any gzip tool opens
+it). A folder holds one or the other; saving the chat again with the setting
+changed replaces one by the other, and `reclaim tidy --compress-raw --apply`
+(or turning the setting on in the window) compresses the ones saved before,
+checking each compressed copy before the original is removed. An attachment
+uploaded as `raw.json.gz` is saved as `raw.json_1.gz`; one that an earlier
+version saved as `raw.json.gz` keeps that name, and its chat's response stays
+an uncompressed `raw.json`. ChatGPT
 Projects add a project folder. A folder belongs to exactly one chat (the id
 in its `chat.json`): another chat with the same title gets `Title (2)`,
 `Title (3)` and so on. A folder without a readable `chat.json` is used only
@@ -91,7 +100,8 @@ names the files in the way.
 The Markdown contains turns in order, preserving LaTeX text and local links
 to saved media. Provider thought content is omitted where the provider
 identifies it; a structural marker can indicate that omission. `raw.json`
-retains a scrubbed provider response to help recover from parser errors.
+(or `raw.json.gz`) retains a scrubbed provider response to help recover from
+parser errors.
 
 Claude Code sessions and Codex threads are saved the same way as Antigravity
 conversations (below): the Source line names the session or thread

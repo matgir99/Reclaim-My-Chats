@@ -124,7 +124,10 @@ def _existing_target(old_dir: Path, target_dir: Path, chat_id: str) -> Path:
                                  source_url=payload.get('source_url'),
                                  own_names=writer.own_file_names(payload))
     if chosen != target_dir:
-        listed = writer.own_file_names(payload) - {writer.CHAT_JSON, 'raw.json'}
+        # The chat's own files but the generated ones; media an earlier version
+        # saved as raw.json.gz is the chat's own.
+        listed = ((writer.own_file_names(payload) - {writer.CHAT_JSON, *writer.RAW_NAMES})
+                  | writer.media_names(payload))
         missing = sorted(name for name in listed if not (old_dir / name).exists())
         if missing:
             raise FileNotFoundError(
