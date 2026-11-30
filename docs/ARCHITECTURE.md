@@ -24,8 +24,12 @@ older databases), takes lock files on the login data folder and the
 database (`core/locks.py`), and opens the run log (`core/logs.py`). A
 provider whose class sets `uses_browser = False` reads files on this
 computer: Google Antigravity (`providers/antigravity.py`), Claude Code
-(`providers/claudecode.py`) and Codex (`providers/codex.py`; the last two
-build their turns with `providers/agent_transcript.py`). Such a provider is handed no
+(`providers/claudecode.py`) and Codex (`providers/codex.py`; all three
+build their turns with `providers/agent_transcript.py`). Claude Code's listing
+keeps what it works out from each session file in `core/filecache.py`, a
+cache in the user's cache folder keyed by the file's size and modification
+time, so an update reads only the files that changed (Codex lists from its own
+index, and Antigravity's listing is fast already). Such a provider is handed no
 page, a run of only such providers takes no lock on the login data folder,
 and the browser opens when the first provider that needs it starts
 (`service._Browser`). A browser that cannot start fails the providers that

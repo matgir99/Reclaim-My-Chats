@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from reclaim.core import engine
+from reclaim.core import engine, filecache
 from reclaim.core.events import ProgressEvent
 from reclaim.core.manifest import SyncState
 from reclaim.core.service import ArchiveController
@@ -103,7 +103,8 @@ class TestClaudeCode(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
         self.root = self.home / 'claude'
-        env = patch.dict(os.environ, {claudecode.ENV_DIR: str(self.root)})
+        env = patch.dict(os.environ, {claudecode.ENV_DIR: str(self.root),
+                                      filecache.ENV_DIR: str(self.home / 'cache')})
         env.start()
         self.addCleanup(env.stop)
         self.projects = fill(self.root)
@@ -123,6 +124,32 @@ class TestClaudeCode(unittest.TestCase):
         self.assertEqual([(r.id, r.title, r.project) for r in refs], [
             (SESSION, 'Printer Fix', 'Home Server'),
             ('agent-a1b2', 'Inspect logs (subagent)', 'Home Server')])  # newest first
+
+    def test_an_unchanged_session_file_is_not_read_again(self):
+        def listing() -> tuple[list[claudecode.Session], int]:
+            cache = filecache.FileCache('claudecode-sessions')
+            return claudecode.list_sessions(self.root, cache), cache.read
+
+        first, read = listing()
+        self.assertEqual(read, 3)  # the session, its subagent, and one without messages
+        again, read = listing()
+        self.assertEqual((again, read), (first, 0))
+        cached = self.home / 'cache' / 'claudecode-sessions.json'
+        self.assertNotIn('fix the printer', cached.read_text(encoding='utf-8'))  # no chat text
+        if os.name != 'nt':
+            self.assertEqual(cached.stat().st_mode & 0o777, 0o600)
+
+        Writer(self.projects / f'{SESSION}.jsonl', '/home/u/Home Server').raw(
+            {'type': 'custom-title', 'customTitle': 'Printer fixed', 'sessionId': SESSION})
+        changed, read = listing()
+        self.assertEqual(read, 1)  # only the file that grew
+        self.assertEqual([(s.title, s.parent_title) for s in changed],
+                         [('Printer fixed', ''), ('Inspect logs (subagent)', 'Printer fixed')])
+        self.assertNotEqual(changed[0].updated_at, first[0].updated_at)
+
+        cached.write_text('{damaged', encoding='utf-8')
+        self.assertEqual(listing(), (changed, 3))  # worked out again, and kept again
+        self.assertEqual(listing()[1], 0)
 
     def test_the_session_as_claude_code_shows_it(self):
         self.assertEqual(self.update()[0], 0)

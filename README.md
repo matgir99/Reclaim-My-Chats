@@ -154,7 +154,13 @@ out. The folder a session ran in becomes its project folder, and a session's
 subagents are saved too, each opening with the task it was given. Claude Code
 removes sessions older than 30 days by default, so saving them keeps them; a
 session that disappears is not treated as deleted. A Codex thread archived in
-Codex moves to `_Archived/`.
+Codex moves to `_Archived/`. To list Claude Code's sessions quickly, the app
+keeps each session file's title, folder and last change in a cache on this
+computer (`~/.cache/ReclaimMyChats` on Linux, `~/Library/Caches/ReclaimMyChats`
+on macOS, `%LOCALAPPDATA%\ReclaimMyChats\Cache` on Windows; set
+`RECLAIM_CACHE_DIR` for another folder), readable only by you and never
+holding chat text; it reads a file again only when the file has changed, and
+the folder can be deleted at any time.
 
 ### Google Antigravity
 
