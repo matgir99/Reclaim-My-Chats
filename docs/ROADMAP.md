@@ -388,7 +388,7 @@ Waste and cost (CI is about 2,000 job-minutes a month; GitLab Free has 400) (10)
 
 Organisation:
 
-- [ ] Split `gui.py` into the main view, the provider table, the dialogs and
+- [x] Split `gui.py` into the main view, the provider table, the dialogs and
       the run controller; tests find controls by key, not position (15, 33).
 - [x] Let the engine supply each provider module's `build_parser`,
       `parse_args`, `run_session` and `main`; build Antigravity's turns with
