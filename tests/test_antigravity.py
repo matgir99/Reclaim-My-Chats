@@ -499,14 +499,15 @@ class TestProvider(unittest.TestCase):
         self.assertEqual(raw['steps'][0]['images'], [
             {'mime': 'image/png', 'inline_bytes': 0, 'uri': shot.as_uri()}])
         self.assertEqual(update(), ([], []))
-        # There but unreadable: a link, tried again by every update.
+        # There but unreadable: a link, tried again by the next updates.
         shot.parent.mkdir()
         shot.write_bytes(PNG)
-        for _ in range(2):
+        for attempt in (1, 2):
             saved, warned = update(lock=True)
             self.assertEqual(saved, ['Screenshot'])
-            self.assertIn('could not read image screen shot.png (Permission denied)',
-                          ' '.join(warned))
+            self.assertIn('could not save image screen shot.png (Permission denied) this '
+                          'time', ' '.join(warned))
+            self.assertIn(f'({attempt} of 3)', ' '.join(warned))
             self.assertTrue(link_saved())
         # Readable: the image is saved and the chat stays as it is.
         self.assertEqual(update(), (['Screenshot'], []))

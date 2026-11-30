@@ -226,17 +226,28 @@ def fetch_conversation(page, org: str, conv_id: str, title: str = '') -> tuple[C
     chat = parse_chat(data, conv_id, f'{BASE_URL}/chat/{conv_id}', title)
     if not chat.visible_turns():
         raise RuntimeError('Claude returned no readable messages; response shape may have changed')
-    # Materialize image uploads (signed preview URLs, page-side).
+    # Materialize image uploads (signed preview URLs, page-side). One that
+    # cannot be downloaded stays a link, and the next update tries again.
     for turn in chat.turns:
         for att in turn.attachments:
             if att.kind == 'image' and att.data is None and att.source_url:
-                try:
-                    resp = page.request.get(att.source_url, timeout=120000)
-                    if resp.status == 200 and resp.body():
-                        att.data = resp.body()
-                except Exception:
-                    pass
+                problem = _download_image(page, att)
+                if problem:
+                    engine.missed(PROVIDER, f'image {att.filename} ({problem})')
     return chat, data
+
+
+def _download_image(page, att: Attachment) -> str:
+    """Fill `att.data` from its link; '' when done, else what went wrong."""
+    try:
+        resp = page.request.get(att.source_url, timeout=120000)
+        body = resp.body() if resp.status == 200 else b''
+    except Exception as exc:
+        return str(exc) or type(exc).__name__
+    if not body:
+        return f'HTTP {resp.status}' if resp.status != 200 else 'empty'
+    att.data = body
+    return ''
 
 
 class Claude(engine.Provider):

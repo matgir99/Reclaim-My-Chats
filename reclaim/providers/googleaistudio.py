@@ -160,10 +160,11 @@ class DriveClient:
             resp = self._get(f'{DRIVE_API}/{fid}?alt=media')
             if resp.status == 200:
                 return resp.body()
-            emit(None, 'warning', PROVIDER,
-                 message=f'Drive file {fid} was not downloaded (HTTP {resp.status})')
+            problem = f'HTTP {resp.status}'
         except Exception as e:
-            emit(None, 'warning', PROVIDER, message=f'Drive file {fid} was not downloaded: {e}')
+            problem = str(e) or type(e).__name__
+        # Kept as a link to the file in Drive; the next update tries again.
+        engine.missed(PROVIDER, f'Drive file {fid} ({problem})')
         return None
 
 

@@ -47,7 +47,10 @@ exit code; `python -m reclaim.providers.<name>` runs `SPEC.main()`, the same
 path as `reclaim <name>`. Requests made from the page go
 through `reclaim/core/retry.py`, one policy for all providers: 401/403 stop
 at once, 429 waits as long as `Retry-After` asks, server errors and failed
-requests are retried briefly. A request that fails for good raises an error
+requests are retried briefly. A chat's image or file that still cannot be
+downloaded (or read) is reported with `engine.missed`: the chat is saved
+without it, and the engine warns and records a version that makes the next
+three updates try again (`engine._missed_version`). A request that fails for good raises an error
 that carries the HTTP status of the last response (`retry.RequestFailed`), and
 a provider decides a chat is deleted only from that status being 404
 (`retry.is_not_found`), never from the error text. DeepSeek is the one

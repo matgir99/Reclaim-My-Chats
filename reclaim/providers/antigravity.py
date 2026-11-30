@@ -353,13 +353,9 @@ class Antigravity(engine.Provider):
             emit(None, 'warning', PROVIDER, got.chat.title, message=(
                 f'image file not found: {", ".join(got.missing)}; saved as a link instead, '
                 'and an update saves the image once the file is there'))
-        version = None
-        if got.unread:  # a version of its own makes the next update try again
-            emit(None, 'warning', PROVIDER, got.chat.title, message=(
-                f'could not read {", ".join(got.unread)}; saved as a link instead, and the '
-                'next update tries again'))
-            version = f'{ref.updated_at} · {len(got.unread)} file(s) not read'
-        return engine.Fetched(got.chat, raw=got.raw, version=version,
+        for what in got.unread:  # saved as a link; the engine has the next update try again
+            engine.missed(PROVIDER, what)
+        return engine.Fetched(got.chat, raw=got.raw,
                               detail=f'steps: {len(got.raw["steps"])} · '
                                      f'artifacts: {got.artifacts}')
 
