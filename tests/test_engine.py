@@ -197,13 +197,13 @@ class TestEngine(unittest.TestCase):
                 def __exit__(self, *_):
                     pass
 
-            class _StoppingProvider:
+            class _StoppingProvider(engine.Provider):
                 def __init__(self, prov_name: str):
                     self._spec = FakeProvider({'a': ('Alpha', '1'), 'b': ('Beta', '1')})
                     self._spec.name = prov_name
                     self._spec.folder = prov_name.capitalize()
 
-                def parse_args(self, argv):
+                def parse_args(self, argv=None):
                     return engine.parse_args(self._spec, argv)
 
                 def run_session(self, page, args, sink=None):
@@ -220,7 +220,7 @@ class TestEngine(unittest.TestCase):
 
             modules = {'chatgpt': _StoppingProvider('chatgpt'),
                        'claude': _StoppingProvider('claude')}
-            with (patch('reclaim.core.service.provider_module', side_effect=modules.__getitem__),
+            with (patch('reclaim.core.service.provider', side_effect=modules.__getitem__),
                   patch('reclaim.core.service.browser.launch', return_value=(_FakeCtx(), object())),
                   patch('playwright.sync_api.sync_playwright', return_value=_FakePlaywright())):
                 summary = controller.run(['chatgpt', 'claude'], sink=events.append)
@@ -439,8 +439,8 @@ class TestEngine(unittest.TestCase):
                 def __exit__(self, *_):
                     pass
 
-            class _Mod:
-                def parse_args(self, argv):
+            class _Mod(engine.Provider):
+                def parse_args(self, argv=None):
                     return engine.parse_args(FakeProvider({}), argv)
 
                 def run_session(self, page, args, sink=None):
@@ -455,7 +455,7 @@ class TestEngine(unittest.TestCase):
                 observed['launch_root'] = root
                 return _FakeCtx(), object()
 
-            with (patch('reclaim.core.service.provider_module', return_value=_Mod()),
+            with (patch('reclaim.core.service.provider', return_value=_Mod()),
                   patch('reclaim.core.service.browser.launch', side_effect=fake_launch),
                   patch('playwright.sync_api.sync_playwright', return_value=_FakePlaywright())):
                 summary = ctrl.run(['kimi'], sink=events.append)

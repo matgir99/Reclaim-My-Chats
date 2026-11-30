@@ -13,7 +13,6 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from reclaim import __main__ as cli
@@ -327,8 +326,8 @@ class CaptureWorkflowTests(unittest.TestCase):
     def test_controller_capture_locks_profile_only_and_saves_default_or_custom(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            module = SimpleNamespace(SPEC=_RecordingProvider())
-            with (patch('reclaim.core.service.provider_module', return_value=module),
+            provider = _RecordingProvider()
+            with (patch('reclaim.core.service.provider', return_value=provider),
                   patch('reclaim.core.service.browser.launch',
                         return_value=(_Context(), object())),
                   patch('playwright.sync_api.sync_playwright', return_value=_Playwright())):
@@ -343,10 +342,10 @@ class CaptureWorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()  # as printed: macOS /var, Windows short names
             dest = root / 'out.json'
-            module = SimpleNamespace(SPEC=_RecordingProvider(fail=True))
+            provider = _RecordingProvider(fail=True)
             out = io.StringIO()
             with (patch.dict(os.environ, {'RECLAIM_HOME': str(root)}),
-                  patch('reclaim.core.service.provider_module', return_value=module),
+                  patch('reclaim.core.service.provider', return_value=provider),
                   patch('reclaim.core.service.browser.launch',
                         return_value=(_Context(), object())),
                   patch('playwright.sync_api.sync_playwright', return_value=_Playwright()),
@@ -363,7 +362,7 @@ class CaptureWorkflowTests(unittest.TestCase):
             bad_dest.mkdir()
             err_out = io.StringIO()
             with (patch.dict(os.environ, {'RECLAIM_HOME': str(root)}),
-                  patch('reclaim.core.service.provider_module', return_value=module),
+                  patch('reclaim.core.service.provider', return_value=provider),
                   patch('reclaim.core.service.browser.launch',
                         return_value=(_Context(), object())),
                   patch('playwright.sync_api.sync_playwright', return_value=_Playwright()),

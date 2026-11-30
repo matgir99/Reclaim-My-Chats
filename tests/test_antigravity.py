@@ -641,20 +641,13 @@ class TestRunsWithoutABrowser(unittest.TestCase):
         pages: list[object] = []
         launched: list[int] = []
 
-        class _Web:
-            SPEC = engine.Provider()
-
-            @staticmethod
-            def parse_args(argv):
-                return engine.parse_args(engine.Provider(), argv)
-
-            @staticmethod
-            def run_session(page, args, sink=None):
+        class _Web(engine.Provider):
+            def run_session(self, page, args, sink=None):
                 pages.append(page)
                 return 0
 
         class _Local(_Web):
-            SPEC = antigravity.SPEC
+            uses_browser = False
 
         class _Ctx:
             def close(self):
@@ -671,9 +664,9 @@ class TestRunsWithoutABrowser(unittest.TestCase):
             launched.append(1)
             return _Ctx(), 'page'
 
-        modules = {'antigravity': _Local, 'chatgpt': _Web, 'claude': _Web}
+        providers = {'antigravity': _Local(), 'chatgpt': _Web(), 'claude': _Web()}
         with tempfile.TemporaryDirectory() as temp:
-            with (patch('reclaim.core.service.provider_module', side_effect=modules.__getitem__),
+            with (patch('reclaim.core.service.provider', side_effect=providers.__getitem__),
                   patch('reclaim.core.service.browser.launch', side_effect=launch),
                   patch('playwright.sync_api.sync_playwright', return_value=_Playwright())):
                 controller = ArchiveController(Path(temp))

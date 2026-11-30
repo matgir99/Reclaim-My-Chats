@@ -125,6 +125,23 @@ class Provider:
         name no providers, only present ones run; a web service always is."""
         return True
 
+    # The command and the run, the same for every provider: a provider module
+    # needs only its `SPEC` (`python -m reclaim.providers.<name>` calls `SPEC.main()`).
+
+    def build_parser(self) -> argparse.ArgumentParser:
+        return build_parser(self)
+
+    def parse_args(self, argv=None) -> argparse.Namespace:
+        return parse_args(self, argv)
+
+    def run_session(self, page, args, sink: EventSink | None = None) -> int:
+        """This provider on an already opened page (None for one that reads
+        files on this computer); see the module's `run_session`."""
+        return run_session(self, page, args, sink)
+
+    def main(self, argv=None) -> int:
+        return main(self, argv)
+
 
 def build_parser(provider: Provider) -> argparse.ArgumentParser:
     """The options every provider command accepts (`reclaim <provider> --help`)."""

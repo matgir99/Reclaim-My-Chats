@@ -38,10 +38,13 @@ GUI clicks.
 
 Every provider runs on `reclaim/core/engine.py`. A provider class supplies
 only what is specific to its service: `open` (log in and return a session),
-`listing`, `from_url` and `fetch`. The engine owns the command-line options,
-the title, `--skip` and `--limit` filters, `--list`, `--dry-run`, skipping
-unchanged chats, the download loop with its progress events, saving, the
-run manifest and the exit code. Requests made from the page go
+`listing`, `from_url` and `fetch`; its module holds one instance, `SPEC`,
+which `service.provider(name)` returns. The engine owns the command-line
+options (`Provider.parse_args`), the title, `--skip` and `--limit` filters,
+`--list`, `--dry-run`, skipping unchanged chats, the download loop with its
+progress events (`Provider.run_session`), saving, the run manifest and the
+exit code; `python -m reclaim.providers.<name>` runs `SPEC.main()`, the same
+path as `reclaim <name>`. Requests made from the page go
 through `reclaim/core/retry.py`, one policy for all providers: 401/403 stop
 at once, 429 waits as long as `Retry-After` asks, server errors and failed
 requests are retried briefly. A request that fails for good raises an error
@@ -63,7 +66,9 @@ one protobuf message per step. `providers/antigravity_steps.py` reads that
 wire format directly (no protobuf library), using only the field numbers it
 needs, taken from the schema embedded in Antigravity's `agy` program; a step
 that does not parse stops that chat with a message instead of saving it
-incomplete. The databases are opened so that SQLite creates nothing in
+incomplete. Its turns are built like those of Claude Code and Codex: a user
+message starts a user turn, and the agent's replies and one line per action
+until the next one make an assistant turn (`providers/agent_transcript.py`). The databases are opened so that SQLite creates nothing in
 Antigravity's folder (`sqlite_files.source_file`: `immutable` when no
 write-ahead log is open, a temporary copy when only half of one is there). See [UPSTREAM_REVIEW.md](UPSTREAM_REVIEW.md#google-antigravity)
 for the layout.

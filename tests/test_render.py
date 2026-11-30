@@ -185,18 +185,6 @@ class _Fake(engine.Provider):
                                    turns=[Turn('user', 'q'), Turn('model', 'a')]))
 
 
-class _Module:
-    SPEC = _Fake()
-
-    @classmethod
-    def parse_args(cls, argv):
-        return engine.parse_args(cls.SPEC, argv)
-
-    @classmethod
-    def run_session(cls, page, args, sink=None):
-        return engine.run_session(cls.SPEC, page, args, sink)
-
-
 class _Context:
     def close(self):
         pass
@@ -222,7 +210,7 @@ class TestOneRenderingEach(unittest.TestCase):
 
     def run_command(self, *argv) -> str:
         out = io.StringIO()
-        with (patch('reclaim.core.service.provider_module', return_value=_Module()),
+        with (patch('reclaim.core.service.provider', return_value=_Fake()),
               patch('reclaim.core.service.browser.launch', return_value=(_Context(), object())),
               patch('playwright.sync_api.sync_playwright', return_value=_Playwright()),
               contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO())):

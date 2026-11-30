@@ -109,6 +109,11 @@ class Transcript:
     def thought(self) -> None:
         self._agent().thoughts = True
 
+    def agent_images(self, images: list[bytes]) -> None:
+        """Images the agent's actions showed (a screenshot, a generated picture)."""
+        if images:
+            self._agent().images.extend(images)
+
     def error(self, message: str, who: str) -> None:
         if message.strip():
             segment = self._agent()

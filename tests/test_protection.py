@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from reclaim import __main__ as cli
-from reclaim.core import config, database, fsutil, locks, logs
+from reclaim.core import config, database, engine, fsutil, locks, logs
 from reclaim.core.events import ProgressEvent
 from reclaim.core.manifest import SyncState, rebuild_records, save_chat
 from reclaim.core.model import Chat, Turn
@@ -378,13 +378,14 @@ class _Playwright:
         return False
 
 
-class _Provider:
+class _Provider(engine.Provider):
     def __init__(self, code=0):
         self.code = code
         self.ran = False
 
-    def parse_args(self, argv):
+    def parse_args(self, argv=None):
         from argparse import Namespace
+        argv = list(argv or [])
         out = argv[argv.index('-o') + 1] if '-o' in argv else '/nonexistent/db/ChatGPT'
         return Namespace(output_dir=out, dry_run='--dry-run' in argv, list=False)
 
@@ -395,7 +396,7 @@ class _Provider:
 
 @contextlib.contextmanager
 def fake_browser(provider):
-    with (patch('reclaim.core.service.provider_module', return_value=provider),
+    with (patch('reclaim.core.service.provider', return_value=provider),
           patch('reclaim.core.service.browser.launch', return_value=(_Context(), object())),
           patch('playwright.sync_api.sync_playwright', return_value=_Playwright()),
           contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):

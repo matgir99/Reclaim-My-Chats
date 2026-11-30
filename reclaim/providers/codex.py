@@ -36,7 +36,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ..core import engine
-from ..core.events import EventSink, emit
+from ..core.events import emit
 from ..core.model import Chat
 from . import sqlite_files
 from .agent_transcript import (Transcript, code, file_name, first_line_title,
@@ -522,18 +522,5 @@ class Codex(engine.Provider):
 SPEC = Codex()
 
 
-def build_parser():
-    return engine.build_parser(SPEC)
-
-
-def parse_args(argv=None):
-    return engine.parse_args(SPEC, argv)
-
-
-def run_session(page, args, sink: EventSink | None = None) -> int:
-    """Called by the shared runner; no page is needed."""
-    return engine.run_session(SPEC, page, args, sink)
-
-
-def main(argv=None) -> int:
-    return engine.main(SPEC, argv)
+if __name__ == '__main__':
+    raise SystemExit(SPEC.main())
