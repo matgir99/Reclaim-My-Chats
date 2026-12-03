@@ -160,7 +160,7 @@ class TestEngine(unittest.TestCase):
         self.assertNotIn('could not save', out)
         self.assertEqual(update()[0], [])
 
-    def test_without_a_timestamp_a_missed_file_promises_no_retry(self):
+    def test_without_a_timestamp_a_missed_file_is_retried_three_times(self):
         class _Undated(FakeProvider):
             def fetch(self, session, ref):
                 engine.missed('fake', 'image chart.png (HTTP 503)')
@@ -169,9 +169,20 @@ class TestEngine(unittest.TestCase):
         self.provider = _Undated({'a': ('Alpha', None)})
         code, out = self.run_engine()
         self.assertEqual(code, 0)
-        self.assertIn('could not save image chart.png (HTTP 503); the chat was saved without it '
-                      '(Download everything again tries again)', out)
+        self.assertIn('the next update tries again (1 of 3)', out)
+        for attempt in (2, 3):
+            self.provider.fetched.clear()
+            code, out = self.run_engine()
+            self.assertEqual((code, self.provider.fetched), (0, ['a']))
+            self.assertIn(f'the next update tries again ({attempt} of 3)', out)
+        self.provider.fetched.clear()
+        code, out = self.run_engine()
+        self.assertEqual((code, self.provider.fetched), (0, ['a']))
+        self.assertIn('in 3 updates', out)
         self.assertIsNone((SyncState(self.out, 'fake').known('a') or {}).get('updated_at'))
+        self.provider.fetched.clear()
+        self.run_engine()
+        self.assertEqual(self.provider.fetched, [])
 
     def test_a_missed_file_outside_an_update_is_a_warning(self):
         events: list[ProgressEvent] = []
