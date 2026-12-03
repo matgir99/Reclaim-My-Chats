@@ -64,11 +64,6 @@ def _missed_version(name: str, ref: ChatRef, version, sync: SyncState, missing: 
     the next update sees as changed, until MISSED_ATTEMPTS updates have tried."""
     shown = ', '.join(missing[:5]) + (f' and {len(missing) - 5} more' if len(missing) > 5 else '')
     them = 'it' if len(missing) == 1 else 'them'
-    if version is None:  # no timestamp to mark: an update cannot tell it apart
-        emit(sink, 'warning', name, title, message=(
-            f'could not save {shown}; the chat was saved without {them} '
-            '(Download everything again tries again)'))
-        return None
     previous = (sync.known(ref.id) or {}).get('updated_at')
     found = (_ATTEMPT.search(previous) if isinstance(previous, str)
              and previous.startswith(f'{version} · ') else None)

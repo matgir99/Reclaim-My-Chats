@@ -19,6 +19,7 @@ from __future__ import annotations
 import enum
 import json
 import os
+import re
 import socket
 import time
 from pathlib import Path
@@ -246,6 +247,10 @@ class SyncState:
         if self._metadata_changed(chat_id, prev, title, project):
             return 'changed'
         if updated_at is None:
+            previous_version = prev.get('updated_at')
+            if isinstance(previous_version, str) and re.fullmatch(
+                    r'None · \d+ files? not saved \(\d+ of \d+\)', previous_version):
+                return 'changed'
             return 'unchanged'
         return 'changed' if prev.get('updated_at') != updated_at else 'unchanged'
 

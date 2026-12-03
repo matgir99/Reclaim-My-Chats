@@ -29,7 +29,7 @@ a release. A manual release button is an optional future preference.
    uv sync --extra gui-test
    .venv/bin/python -m playwright install --only-shell chromium
    ```
-3. Connect untracked local state without committing it: `.reclaim.json`, `.playwright-profile/`, `chats/`, `logs/`, and `docs/status_and_plan/` are gitignored. Point `.reclaim.json`, `RECLAIM_HOME`, or a local `chats` symlink at your synced database folder, and either sign in to providers again or privately copy `.playwright-profile/` from your previous machine.
+3. Connect untracked local state without committing it: `.reclaim.json`, `.playwright-profile/`, `chats/`, `logs/`, and `docs/status_and_plan/` are gitignored. Point the `archive` setting in `.reclaim.json` or a local `chats` symlink at your synced database folder. `RECLAIM_HOME` points to the application-data folder, whose default database is its `chats` subfolder. Either sign in to providers again or privately copy `.playwright-profile/` from your previous machine.
 4. Run the checks matching CI before branching or editing:
    ```bash
    .venv/bin/python -W error::ResourceWarning -m unittest discover -s tests -q
