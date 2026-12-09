@@ -236,6 +236,15 @@ def list_all_conversations(page, token: str) -> list[dict]:
 # Conversation parsing (linearize + asset collection)
 # ---------------------------------------------------------------------------
 _ASSET_RE = re.compile(r'(?:file-service|sediment)://(file[-_][A-Za-z0-9-]+)')
+_SANDBOX_LINK_RE = re.compile(
+    r'(!?)\[[^\]\n]*\]\((sandbox:(/mnt/data/(?:[^()"\s]+| (?!")|\([^()"\n]*\))+))'
+    r'(?:\s+"[^"\n]*")?\)')
+
+
+def _is_image_bytes(blob: bytes) -> bool:
+    """True when `blob` starts with PNG, JPEG, GIF, or WebP magic bytes."""
+    return (blob.startswith((b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff', b'GIF87a', b'GIF89a'))
+            or (len(blob) >= 12 and blob[:4] == b'RIFF' and blob[8:12] == b'WEBP'))
 
 
 def _uploaded_ids(meta: dict) -> list[str]:
@@ -270,13 +279,8 @@ def _node_to_turn(node: dict) -> tuple[Turn | None, list[str]]:
     return Turn(role=role, text=text.strip()), asset_ids
 
 
-def _download_asset(page, token: str, file_id: str) -> tuple[bytes | None, dict]:
-    """Two-step file download (per pionxzh/chatgpt-exporter, MIT):
-    1. GET /backend-api/files/download/<id> -> JSON {status, download_url,
-       file_name, mime_type, file_size_bytes}
-    2. GET the signed download_url -> bytes
-    Returns (bytes, meta); (None, meta with the reason as 'error') when it fails."""
-    meta_url = f'{BASE_URL}/backend-api/files/download/{file_id}?post_id=&inline=false'
+def _download_signed(page, token: str, meta_url: str) -> tuple[bytes | None, dict]:
+    """Two-step signed download: metadata JSON with `download_url`, then bytes."""
     try:
         meta = _get(page, token, meta_url)
     except Exception as exc:
@@ -293,11 +297,34 @@ def _download_asset(page, token: str, file_id: str) -> tuple[bytes | None, dict]
     return None, {**meta, 'error': problem}
 
 
+def _download_asset(page, token: str, file_id: str) -> tuple[bytes | None, dict]:
+    """Two-step file download (per pionxzh/chatgpt-exporter, MIT):
+    1. GET /backend-api/files/download/<id> -> JSON {status, download_url,
+       file_name, mime_type, file_size_bytes}
+    2. GET the signed download_url -> bytes
+    Returns (bytes, meta); (None, meta with the reason as 'error') when it fails."""
+    meta_url = f'{BASE_URL}/backend-api/files/download/{file_id}?post_id=&inline=false'
+    return _download_signed(page, token, meta_url)
+
+
+def _download_sandbox(page, token: str, conv_id: str, message_id: str,
+                      sandbox_path: str) -> tuple[bytes | None, dict]:
+    """Download a code-interpreter file via `/conversation/<id>/interpreter/download`."""
+    query = urlencode({'message_id': message_id, 'sandbox_path': sandbox_path})
+    meta_url = f'{BASE_URL}/backend-api/conversation/{conv_id}/interpreter/download?{query}'
+    return _download_signed(page, token, meta_url)
+
+
 def _why(meta: dict) -> str:
     """Why ChatGPT did not hand over a file, as ' (reason)', when it said."""
     reason = meta.get('error_code') or meta.get('error') or (
         meta.get('status') if meta.get('status') not in (None, 'success') else '')
     return f' ({reason})' if isinstance(reason, str) and reason else ''
+
+
+def _is_image_download(blob: bytes, mime: str) -> bool:
+    return mime.startswith('image/') or (mime in ('', 'application/octet-stream')
+                                         and _is_image_bytes(blob))
 
 
 def _add_files(page, token: str, turn: Turn, node: dict, asset_ids: list[str]) -> None:
@@ -314,14 +341,45 @@ def _add_files(page, token: str, turn: Turn, node: dict, asset_ids: list[str]) -
             name = info.get('file_name') or uploads.get(fid, {}).get('name') or fid
             engine.missed(PROVIDER, f'attachment {name}{_why(info)}')
             continue
-        mime = (info.get('mime_type') or '').split(';', 1)[0]
-        if mime.startswith('image/'):
+        mime = (info.get('mime_type') or '').split(';', 1)[0].strip().lower()
+        if _is_image_download(blob, mime):
             turn.images.append(blob)
             continue
         # the download's name, else the name the user uploaded it with
         name = info.get('file_name') or uploads.get(fid, {}).get('name') or f'file_{fid[:12]}'
         if '.' not in name:
             name += {'application/pdf': '.pdf'}.get(mime, '')
+        turn.attachments.append(Attachment(
+            filename=name, kind='image' if _IMG_EXT.search(name) else 'document',
+            data=blob, description=name))
+
+
+def _add_sandbox_files(page, token: str, conv_id: str, turn: Turn, node: dict) -> None:
+    """Download images and files code interpreter wrote to `sandbox:/mnt/data/...`."""
+    matches = list(_SANDBOX_LINK_RE.finditer(turn.text))
+    if not matches:
+        return
+    msg_id = (node.get('message') or {}).get('id') or node.get('id') or ''
+    if not msg_id:
+        return
+    seen: set[str] = set()
+    for match in matches:
+        is_img_link, sandbox_path = bool(match.group(1)), match.group(3)
+        if sandbox_path in seen:
+            continue
+        seen.add(sandbox_path)
+        fallback = sandbox_path.rsplit('/', 1)[-1] or 'generated_file'
+        blob, info = _download_sandbox(page, token, conv_id, msg_id, sandbox_path)
+        if blob is None:
+            engine.missed(PROVIDER, f'generated file {fallback}{_why(info)}')
+            continue
+        mime = (info.get('mime_type') or '').split(';', 1)[0].strip().lower()
+        if is_img_link or _is_image_download(blob, mime):
+            turn.images.append(blob)
+            if is_img_link:
+                turn.text = turn.text.replace(match.group(0), '').strip()
+            continue
+        name = info.get('file_name') or fallback
         turn.attachments.append(Attachment(
             filename=name, kind='image' if _IMG_EXT.search(name) else 'document',
             data=blob, description=name))
@@ -335,6 +393,7 @@ def fetch_conversation(page, token: str, conv_id: str, title: str = '') -> tuple
         turn, asset_ids = _node_to_turn(node)
         if turn is not None:
             _add_files(page, token, turn, node, asset_ids)
+            _add_sandbox_files(page, token, conv_id, turn, node)
             turns.append(turn)
     chat = Chat(id=conv_id, title=title or data.get('title', '') or '(untitled)',
                 source_url=f'{BASE_URL}/c/{conv_id}', turns=turns, provider=PROVIDER)

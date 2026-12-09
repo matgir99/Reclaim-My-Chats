@@ -270,7 +270,29 @@ def _inline(ref: dict) -> str:
     return '(' + ', '.join(_link(s) for s in sources) + ')' if sources else _alt(ref)
 
 
-def _unreferenced(match: re.Match) -> str:
+def _interactive_images(data: str, metadata) -> list[dict]:
+    """Images an interactive reply's AsyncImage widgets found for an image_group marker."""
+    try:
+        parsed = json.loads(data)
+    except ValueError:
+        return []
+    queries = parsed.get('query') if isinstance(parsed, dict) else None
+    if not isinstance(queries, list):
+        return []
+    wanted = {q for q in queries if isinstance(q, str)}
+    if not wanted:
+        return []
+    op_genui = _dict(_dict(_dict(_dict(metadata).get('model_dil_v2')).get('appData')).get('opGenui'))
+    components = _dict(op_genui.get('componentResults'))
+    found: list[dict] = []
+    for component in components.values():
+        images = _list(_dict(_dict(component).get('state')).get('images'))
+        found.extend(img for img in images
+                     if isinstance(img, dict) and img.get('image_search_query') in wanted)
+    return found
+
+
+def _unreferenced(match: re.Match, metadata=None) -> str:
     kind, fields = match.group(1), match.group(2).split('\ue202')[1:]
     if kind == 'url' and fields:
         url = _http_url(fields[1] if len(fields) > 1 else None)
@@ -278,6 +300,8 @@ def _unreferenced(match: re.Match) -> str:
     if kind == 'entity' and fields:
         name = _entity_name(fields[0])
         return _escape_text(name) if name else ''
+    if kind == 'image_group' and fields:
+        return _images({'images': _interactive_images(fields[0], metadata)})
     return ''
 
 
@@ -309,7 +333,7 @@ def resolve(text: str, metadata) -> str:
     for name in files:
         escaped = re.escape(name)
         text = re.sub(f'{escaped}(?:\\s*{escaped})+', lambda _, name=name: name, text)
-    text = _MARKER.sub(_unreferenced, text)
+    text = _MARKER.sub(lambda m: _unreferenced(m, metadata), text)
     return _PRIVATE_USE.sub('', text)
 
 

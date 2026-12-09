@@ -672,5 +672,107 @@ class TestDeepSeekCompatibility(unittest.TestCase):
             self.assertIn('A remote answer', markdown)
 
 
+class TestChatGPTUpstreamDec2026(unittest.TestCase):
+    def test_interactive_image_group_resolves_async_images(self):
+        from reclaim.providers import chatgpt_references
+
+        text = 'Gallery:\n\ue200image_group\ue202{"query":["alpine lake"]}\ue201'
+        metadata = {
+            'model_dil_v2': {
+                'appData': {
+                    'opGenui': {
+                        'componentResults': {
+                            'w1': {
+                                'componentName': 'AsyncImage',
+                                'state': {
+                                    'images': [{
+                                        'image_search_query': 'alpine lake',
+                                        'title': 'Lake View',
+                                        'content_url': 'https://images.example/lake.jpg',
+                                        'url': 'https://example.invalid/lake',
+                                    }, {
+                                        'image_search_query': 'other query',
+                                        'title': 'Ignored',
+                                        'content_url': 'https://images.example/other.jpg',
+                                    }],
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        }
+        resolved = chatgpt_references.resolve(text, metadata)
+        self.assertIn('[![Lake View](<https://images.example/lake.jpg>)]'
+                      '(<https://example.invalid/lake>)', resolved)
+        self.assertNotIn('Ignored', resolved)
+
+    def test_octet_stream_image_is_saved_as_inline_image(self):
+        png = b'\x89PNG\r\n\x1a\n' + b'\x00' * 16
+        turn = chatgpt.Turn(role='user', text='See attached')
+        node = {'message': {'metadata': {'attachments': [{'id': 'file-old1', 'name': 'photo'}]}}}
+        with patch.object(chatgpt, '_download_asset',
+                          return_value=(png, {'mime_type': 'application/octet-stream'})):
+            chatgpt._add_files(object(), 'tok', turn, node, ['file-old1'])
+        self.assertEqual(turn.images, [png])
+        self.assertEqual(turn.attachments, [])
+
+    def test_interpreter_sandbox_image_file_and_missed_retry(self):
+        png = b'\x89PNG\r\n\x1a\n' + b'\x00' * 16
+        csv_data = b'a,b\n1,2\n'
+        conv = {
+            'title': 'Interpreter test',
+            'current_node': 'm2',
+            'mapping': {
+                'm1': {
+                    'id': 'm1', 'parent': None, 'children': ['m2'],
+                    'message': {'id': 'm1', 'author': {'role': 'user'},
+                                'content': {'content_type': 'text', 'parts': ['Plot this']}},
+                },
+                'm2': {
+                    'id': 'm2', 'parent': 'm1', 'children': [],
+                    'message': {
+                        'id': 'm2', 'author': {'role': 'assistant'}, 'recipient': 'all',
+                        'content': {
+                            'content_type': 'text',
+                            'parts': [(
+                                'Here is your chart:\n\n'
+                                '![Chart](sandbox:/mnt/data/chart.png)\n\n'
+                                'Download [table](sandbox:/mnt/data/summary (1).csv) '
+                                'and [missing](sandbox:/mnt/data/gone.pdf).'
+                            )],
+                        },
+                    },
+                },
+            },
+        }
+        calls = []
+
+        def fake_sandbox(_page, _tok, conv_id, msg_id, path):
+            calls.append((conv_id, msg_id, path))
+            if path.endswith('chart.png'):
+                return png, {'status': 'success', 'mime_type': 'image/png'}
+            if path.endswith('summary (1).csv'):
+                return csv_data, {'status': 'success', 'mime_type': 'text/csv',
+                                  'file_name': 'summary (1).csv'}
+            return None, {'status': 'error', 'error_code': 'ace_pod_expired'}
+
+        missed = []
+        with (patch.object(chatgpt, '_get', return_value=conv),
+              patch.object(chatgpt, '_download_sandbox', side_effect=fake_sandbox),
+              patch.object(engine, 'missed', side_effect=lambda p, what: missed.append((p, what)))):
+            chat, _ = chatgpt.fetch_conversation(object(), 'tok', 'conv-42')
+
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[0], ('conv-42', 'm2', '/mnt/data/chart.png'))
+        self.assertEqual(calls[1], ('conv-42', 'm2', '/mnt/data/summary (1).csv'))
+        reply = chat.turns[1]
+        self.assertEqual(reply.images, [png])
+        self.assertNotIn('sandbox:/mnt/data/chart.png', reply.text)
+        self.assertEqual([a.filename for a in reply.attachments], ['summary (1).csv'])
+        self.assertEqual(reply.attachments[0].data, csv_data)
+        self.assertEqual(missed, [('chatgpt', 'generated file gone.pdf (ace_pod_expired)')])
+
+
 if __name__ == '__main__':
     unittest.main()
