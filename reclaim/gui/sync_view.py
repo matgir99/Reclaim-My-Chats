@@ -11,7 +11,7 @@ from ..core.service import present, uses_browser
 from .text import (CLOUD_PROVIDERS, DISPLAY_NAMES, DISPLAY_ORDER, LOCAL_PROVIDERS, inactive_text,
                    initial_badge, last_sync_summary, ordered_providers, status_details,
                    status_text)
-from .theme import banner_row, ft, provider_icon, section_label, status_pill, style_pill
+from .theme import banner_row, brand_badge, ft, section_label, status_pill, style_pill
 
 if TYPE_CHECKING:
     from .window import ReclaimWindow
@@ -52,13 +52,7 @@ class _SourceRow:
             key=f'provider-sync-{name}',
         )
         self.menu = self._build_menu()
-        icon_tile = ft.Container(
-            content=ft.Icon(provider_icon(name), size=16, color=ft.Colors.PRIMARY),
-            width=30, height=30,
-            bgcolor=ft.Colors.PRIMARY_CONTAINER,
-            border_radius=ft.BorderRadius.all(8),
-            alignment=ft.Alignment(0, 0),
-        )
+        icon_tile = brand_badge(name, size=30, key=f'provider-icon-{name}')
         info_col = ft.Column([
             ft.Text(DISPLAY_NAMES[name], size=13, weight=ft.FontWeight.W_600,
                     no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS),

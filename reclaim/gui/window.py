@@ -27,7 +27,7 @@ from .runs import Runs
 from .settings_view import SettingsView
 from .sync_view import SyncView
 from .text import DISPLAY_NAMES, configured_providers
-from .theme import apply_theme, ft, open_directory
+from .theme import apply_theme, brand_badge, ft, open_directory
 
 
 class Controller(Protocol):
@@ -205,12 +205,7 @@ class ReclaimWindow:
             color=ft.Colors.ON_SURFACE_VARIANT, key='app-version',
         )
         brand = ft.Row([
-            ft.Container(
-                content=ft.Icon(ft.Icons.FORUM_ROUNDED, size=18, color=ft.Colors.ON_PRIMARY),
-                width=32, height=32, bgcolor=ft.Colors.PRIMARY,
-                border_radius=ft.BorderRadius.all(8),
-                alignment=ft.Alignment(0, 0),
-            ),
+            brand_badge('reclaim', size=32, key='sidebar-app-icon'),
             ft.Column([
                 ft.Text('Reclaim My Chats', size=14, weight=ft.FontWeight.BOLD, no_wrap=True),
                 self.version_text,

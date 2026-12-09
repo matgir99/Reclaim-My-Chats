@@ -761,8 +761,13 @@ class TestOptionalGui(unittest.TestCase):
 
 class TestGuiModuleExports(unittest.TestCase):
     def test_expected_exports_present(self):
+        from reclaim.gui.icons import _ICONS_B64, icon_bytes
+
         self.assertIs(gui.ReclaimWindow, gui_window.ReclaimWindow)
         self.assertEqual(set(gui_text.DISPLAY_ORDER), set(ALL_PROVIDERS))
+        for name in ('reclaim', *ALL_PROVIDERS):
+            self.assertIn(name, _ICONS_B64)
+            self.assertTrue(icon_bytes(name).startswith(b'\x89PNG\r\n\x1a\n'))
 
     def test_config_update_and_theme_validation(self):
         with tempfile.TemporaryDirectory() as tmp:

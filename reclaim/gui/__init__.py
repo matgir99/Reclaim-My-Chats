@@ -12,7 +12,8 @@
 | `diagnostics_view.py` | System health, connection tests, logs, and bug-report capture |
 | `onboarding.py` | Guided first-run setup shown only before first configuration |
 | `runs.py` | Worker-thread execution, live activity strip, login prompt, review dialogs |
-| `theme.py` | Material 3 indigo/teal design system, semantic pills, cards, icons |
+| `icons.py` | Embedded 3x Retina brand icons for Reclaim My Chats and all 9 providers |
+| `theme.py` | Material 3 indigo/teal design system, semantic pills, cards, badges |
 | `text.py` | Plain-English copy, ordering, formatting, and review grouping (no Flet) |
 """
 

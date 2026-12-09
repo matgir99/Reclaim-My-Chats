@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from ..core import browser, chromium, config, database, discover, logs
 from ..core.service import present, uses_browser
 from .text import CLOUD_PROVIDERS, DISPLAY_NAMES, DISPLAY_ORDER, LOCAL_PROVIDERS, browser_status_text
-from .theme import card, ft, provider_icon
+from .theme import brand_badge, card, ft
 
 if TYPE_CHECKING:
     from .window import ReclaimWindow
@@ -61,22 +61,17 @@ class OnboardingView:
         assert ft is not None
         return ft.Container(
             content=ft.Row([
-                ft.Icon(provider_icon(name), size=16, color=ft.Colors.PRIMARY),
+                brand_badge(name, size=22),
                 self.provider_switches[name],
             ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-            width=210,
+            width=215,
         )
 
     def _build_layout(self) -> Any:
         assert ft is not None
         hero = ft.Column([
             ft.Row([
-                ft.Container(
-                    content=ft.Icon(ft.Icons.FORUM_ROUNDED, size=24, color=ft.Colors.ON_PRIMARY),
-                    width=42, height=42, bgcolor=ft.Colors.PRIMARY,
-                    border_radius=ft.BorderRadius.all(12),
-                    alignment=ft.Alignment(0, 0),
-                ),
+                brand_badge('reclaim', size=42, key='onboarding-app-icon'),
                 ft.Column([
                     ft.Text('Welcome to Reclaim My Chats', size=24, weight=ft.FontWeight.BOLD),
                     ft.Text('Choose where to keep your local chat database and which sources '

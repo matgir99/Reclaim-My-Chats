@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..core import config, database, lifecycle, locks, status, tidy
 from .text import DISPLAY_NAMES, DISPLAY_ORDER, format_bytes
-from .theme import card, ft, status_pill
+from .theme import brand_badge, card, ft, status_pill
 
 if TYPE_CHECKING:
     from .window import ReclaimWindow
@@ -336,6 +336,7 @@ class DatabaseView:
             pill, _ = status_pill('Archived' if entry.state == 'archived' else 'Deleted')
             rows.append(ft.Row([
                 cb,
+                brand_badge(entry.provider, size=24),
                 ft.Column([
                     ft.Text(entry.title or '(untitled)', size=13, weight=ft.FontWeight.W_500),
                     ft.Text(DISPLAY_NAMES.get(entry.provider, entry.provider), size=11,

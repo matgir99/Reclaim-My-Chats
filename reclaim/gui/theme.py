@@ -12,6 +12,8 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .icons import icon_bytes
+
 if TYPE_CHECKING:
     import flet as ft
 else:
@@ -58,6 +60,20 @@ def provider_icon(provider: str) -> Any:
         'claudecode': ft.Icons.TERMINAL,
         'codex': ft.Icons.CODE,
     }.get(provider, ft.Icons.CHAT_BUBBLE_OUTLINE)
+
+
+def brand_badge(name: str, size: int = 30, *, key: str | None = None) -> Any:
+    """Crisp Retina brand icon tile for a provider or `'reclaim'`."""
+    assert ft is not None
+    return ft.Image(
+        src=icon_bytes(name),
+        width=size,
+        height=size,
+        fit=ft.BoxFit.CONTAIN,
+        filter_quality=ft.FilterQuality.HIGH,
+        semantics_label=name,
+        key=key,
+    )
 
 
 def apply_theme(page: Any, mode: str = 'system') -> None:

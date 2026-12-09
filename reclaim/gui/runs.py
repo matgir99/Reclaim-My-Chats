@@ -13,7 +13,7 @@ from ..core.events import EventSink, ProgressEvent
 from ..core.service import BusyOperationError, RunSummary
 from .text import (CHAT_PROGRESS, DISPLAY_NAMES, DISPLAY_ORDER, names_text, pending_counts,
                    percent, review_items)
-from .theme import banner_row, ft, status_pill
+from .theme import banner_row, brand_badge, ft, status_pill
 
 if TYPE_CHECKING:
     from .window import ReclaimWindow
@@ -398,6 +398,7 @@ class Runs:
             pill, _ = status_pill(action)
             rows.append(ft.Row([
                 cb,
+                brand_badge(ev.provider, size=24),
                 ft.Column([
                     ft.Text(ev.title or '(untitled)', size=13, weight=ft.FontWeight.W_500),
                     ft.Text(DISPLAY_NAMES.get(ev.provider, ev.provider), size=11,

@@ -86,6 +86,8 @@ The window lives in `reclaim/gui/`:
 - `onboarding.py`: First-run onboarding screen.
 - `runs.py`: Worker-thread execution, live activity strip, login banner, review
   and re-download confirmation dialogs.
+- `icons.py`: Embedded 3x Retina PNG brand icons for the app and all nine
+  providers (from MIT-licensed `lobehub/lobe-icons`).
 - `theme.py`: Material 3 indigo/teal/amber theme, semantic status pills, cards,
   and folder opening.
 - `text.py`: Plain-English copy, display order, relative times, and review
