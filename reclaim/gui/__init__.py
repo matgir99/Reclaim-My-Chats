@@ -1,17 +1,19 @@
-"""Flet desktop frontend for native database updates.
+"""Flet desktop frontend for Reclaim My Chats.
 
-`main` starts the app (`reclaim gui`, the `reclaim-gui` command and the
-packaged app); `ReclaimWindow` is the window. Its parts:
+`main` starts the app (`reclaim gui`, `reclaim-gui`, and the packaged desktop app);
+`ReclaimWindow` is the application shell:
 
-| Module | What it holds |
+| Module | Responsibility |
 |:--|:--|
-| `window.py` | The layout, banners, problems that stop runs, button handlers |
-| `parts.py` | Flet, the provider table, a banner row, the provider grid, opening a folder |
-| `runs.py` | The progress section, a run's events, its result, the review, the Chromium download |
-| `settings.py` | The Settings and Setup dialogs |
-| `diagnostics.py` | The Diagnostics dialog and capturing a chat |
-| `database_dialogs.py` | Tidy duplicates, and Archived & deleted |
-| `text.py` | What the window says: names, status lines, times (no Flet) |
+| `window.py` | Left-sidebar shell, view switching, notices, dialogs, lifecycle |
+| `sync_view.py` | Sync home view: grouped Cloud & Local sources, direct toggles, quick sync |
+| `database_view.py` | Database overview, archived & deleted manager, duplicates & compression |
+| `settings_view.py` | Storage folders, existing-DB discovery, browser, startup & theme |
+| `diagnostics_view.py` | System health, connection tests, logs, and bug-report capture |
+| `onboarding.py` | Guided first-run setup shown only before first configuration |
+| `runs.py` | Worker-thread execution, live activity strip, login prompt, review dialogs |
+| `theme.py` | Material 3 indigo/teal design system, semantic pills, cards, icons |
+| `text.py` | Plain-English copy, ordering, formatting, and review grouping (no Flet) |
 """
 
 from __future__ import annotations
@@ -21,8 +23,8 @@ import os
 import sys
 
 from ..core import logs
-from .parts import ft
 from .text import DISPLAY_NAMES, status_details, status_text, when
+from .theme import ft
 from .window import Controller, ReclaimWindow
 
 __all__ = ['DISPLAY_NAMES', 'Controller', 'ReclaimWindow', 'app', 'ft', 'main',

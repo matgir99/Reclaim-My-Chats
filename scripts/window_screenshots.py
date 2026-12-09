@@ -24,7 +24,8 @@ import urllib.request
 from pathlib import Path
 
 SIZES = ((1200, 900), (800, 720))
-_SERVE = ('import sys, flet as ft\n'
+_SERVE = ('import sys, webbrowser, flet as ft\n'
+          'webbrowser.open = lambda *a, **k: True\n'
           'from reclaim import gui\n'
           'ft.run(gui.app, view=ft.AppView.WEB_BROWSER, port=int(sys.argv[1]))\n')
 

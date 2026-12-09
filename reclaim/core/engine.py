@@ -288,13 +288,13 @@ def _emit_and_apply_lifecycle(plan, out_dir: Path, sync: SyncState, args,
     from . import lifecycle
     only = getattr(args, 'only_ids', None)
     approved = set(only) if only else None
-    if dry_run:
+    if dry_run or (plan.brake_triggered and not approved):
         for idx, move in enumerate(plan.moves, 1):
             emit(sink, 'chat_planned', provider.name, move.title,
                  idx, len(plan.moves), f'move ({move.to_state})', detail=move.chat_id)
-        if plan.moves:
-            msg, detail = _move_summary(plan.moves)
-            emit(sink, 'plan', provider.name, total=len(plan.moves), message=msg, detail=detail)
+    if dry_run and plan.moves:
+        msg, detail = _move_summary(plan.moves)
+        emit(sink, 'plan', provider.name, total=len(plan.moves), message=msg, detail=detail)
     # Explicit --only-id (e.g. GUI Review confirmation) approves braked moves;
     # unfiltered updates still stop and warn.
     if plan.brake_triggered and (dry_run or not approved):

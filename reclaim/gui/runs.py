@@ -1,6 +1,4 @@
-"""Runs started from the window: the progress section and the login banner,
-a run in a worker thread with its events shown as they arrive, the result,
-the review that follows a check for new chats, and the Chromium download."""
+"""Run execution, live activity strip, login prompt, and review sheets."""
 
 from __future__ import annotations
 
@@ -8,80 +6,127 @@ import asyncio
 import contextlib
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from ..core import autostart, browser, config, database, doctor, locks, render
 from ..core.events import EventSink, ProgressEvent
-from ..core.service import ALL_PROVIDERS, BusyOperationError, RunSummary
-from .parts import KEPT_STATUS, ft
-from .text import CHAT_PROGRESS, DISPLAY_NAMES, percent, review_items
+from ..core.service import BusyOperationError, RunSummary
+from .text import (CHAT_PROGRESS, DISPLAY_NAMES, DISPLAY_ORDER, names_text, pending_counts,
+                   percent, review_items)
+from .theme import banner_row, ft, status_pill
 
 if TYPE_CHECKING:
     from .window import ReclaimWindow
 
 T = TypeVar('T')
 
-ACTIONS = {'update': 'Update', 'rebuild': 'Rebuild', 'dry-run': 'Dry run',
-           'check': 'Live check', 'capture': 'Capture'}
+ACTIONS = {
+    'update': 'Sync',
+    'rebuild': 'Re-download',
+    'dry-run': 'Preview',
+    'check': 'Connection test',
+    'capture': 'Capture',
+}
 
 
 class Runs:
-    """What the window shows of a run, and the state of the one running."""
+    """Owns active run state, event streaming, live activity UI, and review dialogs."""
 
     def __init__(self, window: ReclaimWindow):
+        assert ft is not None
         self.window = window
-        self.progress = ft.ProgressBar(value=0, key='run-progress')
-        self.current = ft.Text('Ready', key='current-operation')
-        self.summary = ft.Text('', key='completion-summary')
-        self.log = ft.TextField(value='', multiline=True, read_only=True,
-                                min_lines=6, max_lines=10, key='details-log')
+        self.progress = ft.ProgressBar(value=0, visible=False, key='run-progress')
+        self.current = ft.Text('Ready to sync', size=13, weight=ft.FontWeight.W_500,
+                               key='current-operation')
+        self.summary = ft.Text('', size=12, color=ft.Colors.ON_SURFACE_VARIANT,
+                               visible=False, key='completion-summary')
+        self.log = ft.TextField(
+            value='', multiline=True, read_only=True, min_lines=5, max_lines=9,
+            text_size=12, key='details-log',
+        )
+        self._log_visible = False
+        self.log_container = ft.Container(content=self.log, visible=False,
+                                          padding=ft.Padding.only(top=8))
+        self.log_toggle = ft.TextButton(
+            'Show log', icon=ft.Icons.EXPAND_MORE, on_click=self._toggle_log,
+            key='toggle-activity-log', visible=False,
+        )
+        self.activity_bar = ft.Container(
+            content=ft.Column([
+                ft.Row([
+                    ft.Column([self.current, self.summary], spacing=2, expand=True),
+                    self.log_toggle,
+                ], vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                self.progress,
+                self.log_container,
+            ], spacing=4, tight=True),
+            bgcolor=ft.Colors.SURFACE_CONTAINER_LOW,
+            border=ft.Border.all(1, ft.Colors.OUTLINE_VARIANT),
+            border_radius=ft.BorderRadius.all(10),
+            padding=ft.Padding.symmetric(horizontal=14, vertical=8),
+            key='activity-bar',
+        )
         self.login_text = ft.Text('', selectable=True, key='login-banner-text',
                                   color=ft.Colors.ON_TERTIARY_CONTAINER, expand=True)
         self.bring_browser_button = ft.FilledButton(
-            'Bring browser forward', key='bring-browser-forward',
-            on_click=lambda _=None: window.controller.bring_browser_forward())
+            'Bring browser forward', icon=ft.Icons.OPEN_IN_NEW,
+            key='bring-browser-forward',
+            on_click=lambda _=None: window.controller.bring_browser_forward(),
+        )
         self.login_banner = ft.Container(
-            content=ft.Row([self.login_text, self.bring_browser_button],
-                           alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
-            bgcolor=ft.Colors.TERTIARY_CONTAINER, padding=14, border_radius=8,
-            visible=False, key='login-banner')
+            content=banner_row(self.login_text, [self.bring_browser_button],
+                               icon=ft.Icons.LOGIN,
+                               icon_color=ft.Colors.ON_TERTIARY_CONTAINER),
+            bgcolor=ft.Colors.TERTIARY_CONTAINER,
+            padding=ft.Padding.all(12),
+            border_radius=ft.BorderRadius.all(10),
+            visible=False,
+            key='login-banner',
+        )
         self.running = False
         self.stopping = False
         self.downloading = False
-        self.events: list[ProgressEvent] = []       # the last run's
-        self.live_results: list[doctor.Check] = []  # every live check's, for Diagnostics
+        self.events: list[ProgressEvent] = []
+        self.live_results: list[doctor.Check] = []
         self.captured_path: Path | None = None
+        self.pending: dict[str, int] = {}
         self._warnings = 0
         self._log_lines: list[str] = []
         self._provider_index = 0
         self._provider_count = 1
 
-    # Starting and stopping
+    def _toggle_log(self, _=None) -> None:
+        assert ft is not None
+        self._log_visible = not self._log_visible
+        self.log_container.visible = self._log_visible
+        self.log_toggle.content = 'Hide log' if self._log_visible else 'Show log'
+        self.log_toggle.icon = ft.Icons.EXPAND_LESS if self._log_visible else ft.Icons.EXPAND_MORE
+        self.window.page.update()
 
     def set_running(self, running: bool) -> None:
         self.running = running
+        self.progress.visible = running
         if not running:
             self.stopping = False
             self.login_banner.visible = False
         self.window.selection_changed()
 
     def cannot_start(self, providers: list[str]) -> str | None:
-        """Why a run cannot start now, or None when it can."""
         if not providers:
-            return 'Select at least one enabled provider.'
+            return 'Turn on at least one source to sync.'
         if self.running or self.window.controller.busy:
-            return 'Another operation is already running.'
+            return 'Another sync operation is already running.'
         if self.window.blocked:
-            return 'Fix the problem shown at the top of the window first.'
+            return 'Resolve the notice at the top of the Sync screen first.'
         return None
 
     def stop(self) -> None:
         if not self.running or self.stopping:
             return
         self.stopping = True
-        self.window.stop_button.disabled = True
-        self.current.value = ('Stopping the download...' if self.downloading
-                              else 'Stopping after current chat...')
+        self.window.sync_view.stop_button.disabled = True
+        self.current.value = ('Stopping download…' if self.downloading
+                              else 'Stopping after current chat…')
         self.window.controller.stop()
         self.window.page.update()
 
@@ -90,15 +135,21 @@ class Runs:
             self.stopping = True
             self.window.controller.stop()
 
+    def set_summary(self, text: str) -> None:
+        self.summary.value = text
+        self.summary.visible = bool(text)
+
     def _clear(self) -> None:
-        self.summary.value = ''
+        self.set_summary('')
         self._warnings = 0
         self.events = []
         self._log_lines.clear()
         self.log.value = ''
+        self.log_toggle.visible = False
 
     async def run(self, providers: list[str], mode: str, *, url: str = '',
-                  only_ids: list[str] | None = None, no_login_wait: bool = False) -> None:
+                  only_ids: list[str] | None = None, no_login_wait: bool = False,
+                  silent_startup: bool = False) -> None:
         window = self.window
         problem = self.cannot_start(providers)
         if problem:
@@ -109,36 +160,65 @@ class Runs:
         if mode == 'capture':
             self.captured_path = None
         self._provider_count = len(providers)
-        review: list[str] = []
+        ok_providers: list[str] = []
         try:
             result = await self._execute(providers, mode, url=url, only_ids=only_ids,
                                          no_login_wait=no_login_wait)
-            self.show_result(result, mode)
-            if mode == 'dry-run':
-                review = [name for name, code in result.codes if code == 0]
+            ok_providers = [name for name, code in result.codes if code == 0]
+            self.show_result(result, mode, silent_startup=silent_startup)
         except BusyOperationError as exc:
             window.error(str(exc))
         except locks.LockedError as exc:
-            self.current.value = 'Ready'
+            self.current.value = 'Ready to sync'
             window.lock_dialog(exc)
         except database.DatabaseError as exc:
-            self.current.value = 'Ready'
+            self.current.value = 'Ready to sync'
             window.show_database_problem(database.inspect(exc.path))
         except config.SettingsError as exc:
-            self.current.value = 'Ready'
+            self.current.value = 'Ready to sync'
             window.settings_error = exc
             window.show_settings_problem(exc)
         except Exception as exc:
-            self.summary.value = f'Failed: {exc}'
+            self.current.value = f'{ACTIONS.get(mode, "Run")} failed'
+            self.set_summary(str(exc))
             self.append_log(f'Run failed: {exc}')
             window.error(str(exc))
         finally:
             self.set_running(False)
             if mode != 'capture' and not window.blocked:
-                await window.refresh_archive(keep=KEPT_STATUS)
+                await window.refresh_archive(keep=window.sync_view.kept_prefixes())
+            if mode == 'capture' or mode == 'check':
+                await window.diagnostics_view.refresh()
             window.page.update()
-        if review:
-            self._review(review)
+        self._after_run(mode, ok_providers, silent_startup=silent_startup)
+
+    def _after_run(self, mode: str, ok_providers: list[str], *, silent_startup: bool) -> None:
+        if not ok_providers:
+            return
+        if mode == 'dry-run':
+            counts = pending_counts([e for e in self.events if e.provider in ok_providers])
+            for name in ok_providers:
+                self.pending[name] = counts.get(name, 0)
+            self.window.sync_view.apply_pending(self.pending, ok_providers)
+            if silent_startup:
+                self._apply_startup_summary(counts)
+                return
+            self._open_review(ok_providers, title='Changes found', brake_only=False)
+        elif mode == 'update':
+            for name in ok_providers:
+                self.pending.pop(name, None)
+            self.window.sync_view.update_badges(self.pending)
+            # Surface any moves held back by the mass-change safety brake immediately.
+            self._open_review(ok_providers, title='Review held moves', brake_only=True)
+
+    def _apply_startup_summary(self, counts: dict[str, int]) -> None:
+        total = sum(counts.values())
+        if total:
+            plural = 'chat' if total == 1 else 'chats'
+            self.current.value = f'{total:,} new or updated {plural} ready to sync'
+        else:
+            self.current.value = 'Everything is up to date'
+        self.window.page.update()
 
     async def _execute(self, providers: list[str], mode: str, *, url: str = '',
                        only_ids: list[str] | None = None,
@@ -157,7 +237,6 @@ class Runs:
         return await self.stream(execute)
 
     async def stream(self, work: Callable[[EventSink], T]) -> T:
-        """`work` in a worker thread, its events shown as they arrive."""
         queue: asyncio.Queue[ProgressEvent | None] = asyncio.Queue()
         loop = asyncio.get_running_loop()
 
@@ -170,8 +249,6 @@ class Runs:
             try:
                 return work(enqueue)
             finally:
-                # Use the same thread-safe channel as events so completion
-                # cannot overtake progress/error messages still in transit.
                 enqueue(None)
 
         task = asyncio.create_task(asyncio.to_thread(execute))
@@ -180,21 +257,17 @@ class Runs:
             self.event(event)
         return await task
 
-    # A run's events
-
     def append_log(self, line: str) -> None:
         self._log_lines.append(line)
-        self._log_lines = self._log_lines[-200:]
+        self._log_lines = self._log_lines[-250:]
         self.log.value = '\n'.join(self._log_lines)
+        self.log_toggle.visible = True
 
     def event(self, event: ProgressEvent) -> None:
-        """The window's rendering of a run's events: the progress bar, the
-        status line, each provider's row, and Details (in the same words as
-        the log file, from render.describe)."""
         name = DISPLAY_NAMES.get(event.provider, event.provider)
         self._show_progress(event)
         self._show_status_line(event, name)
-        self.window.table.show_event(event)
+        self.window.sync_view.show_event(event)
         self._show_login(event, name)
         if event.kind == 'warning':
             self._warnings += 1
@@ -213,7 +286,6 @@ class Runs:
             self.login_banner.visible = False
 
     def _show_progress(self, event: ProgressEvent) -> None:
-        """The progress bar: each provider is an equal share of the run."""
         kind = event.kind
         if kind == 'run_started':
             self.progress.value = 0
@@ -233,37 +305,33 @@ class Runs:
                 self.progress.value = share
 
     def _show_status_line(self, event: ProgressEvent, name: str) -> None:
-        """The line under the buttons: what the run is doing now."""
         kind = event.kind
         if kind == 'run_started':
-            self.current.value = f'Starting {event.message}'
+            label = ACTIONS.get(event.message, event.message)
+            self.current.value = f'Starting {label.lower()}…'
         elif kind == 'provider_started':
-            self.current.value = f'{name}: starting'
+            self.current.value = f'{name}: connecting…'
         elif kind in ('login_needed', 'listing', 'listed', 'captured', 'stopped'):
             self.current.value = f'{name}: {event.message}'
         elif kind in CHAT_PROGRESS and event.title:
             self.current.value = f'{name}: {event.title}'
         elif kind == 'notice' and self.downloading:
-            self.current.value = f'Chromium: {event.message}'
-
-    # The result
+            self.current.value = f'Downloading Chromium: {event.message}'
 
     def merge_live_results(self, fresh: list[doctor.Check]) -> list[doctor.Check]:
-        """Merge latest live check results with prior providers, keeping provider order."""
         by_area = {check.area: check for check in self.live_results}
         for check in fresh:
             by_area[check.area] = check
-        ordered = [by_area.pop(name) for name in ALL_PROVIDERS if name in by_area]
+        ordered = [by_area.pop(name) for name in DISPLAY_ORDER if name in by_area]
         ordered.extend(by_area.values())
         return ordered
 
     def changes_text(self) -> str:
-        """What the run filed away or replaced, as ' · ChatGPT: filed 3 chats (...)'."""
         parts = [f'{DISPLAY_NAMES.get(e.provider, e.provider)}: {e.message}'
                  for e in self.events if e.kind in ('moved', 'replaced') and e.total]
         return ''.join(f' · {part}' for part in parts)
 
-    def show_result(self, result: RunSummary, mode: str) -> None:
+    def show_result(self, result: RunSummary, mode: str, *, silent_startup: bool = False) -> None:
         labels = ', '.join(f'{DISPLAY_NAMES[name]}: {"ok" if code == 0 else "failed"}'
                            for name, code in result.codes)
         if mode == 'check':
@@ -275,92 +343,143 @@ class Runs:
             state = 'stopped'
         else:
             state = 'completed successfully'
-        summary = f'{ACTIONS[mode]} {state} · {labels}{self.changes_text()}'
+        action = ACTIONS.get(mode, mode)
+        summary = f'{action} {state} · {labels}{self.changes_text()}'
         if mode == 'capture' and self.captured_path is not None:
             summary += f' · {self.captured_path}'
         if self._warnings:
             plural = 's' if self._warnings != 1 else ''
-            summary += f' · {self._warnings} warning{plural} (see Details)'
-        self.summary.value = summary
-        self.current.value = 'Ready'
+            summary += f' · {self._warnings} warning{plural} (open log for details)'
+        self.set_summary(summary)
+        if not silent_startup:
+            self.current.value = (f'{action} finished' if result.exit_code == 0 and not stopped
+                                  else f'{action} {state}')
         if mode in ('update', 'rebuild'):
             autostart.notify_desktop('Reclaim My Chats', summary)
 
-    # Dialogs that start runs
-
-    def _review(self, providers: list[str]) -> None:
+    def _open_review(self, providers: list[str], *, title: str, brake_only: bool) -> None:
         planned, warnings = review_items([e for e in self.events if e.provider in providers])
-        if planned:
-            self._review_dialog(providers, planned, warnings)
+        if brake_only and not warnings:
+            return
+        if not planned:
+            if not brake_only:
+                self.current.value = 'Up to date — no new or changed chats'
+                self.window.page.update()
+            return
+        self._review_dialog(providers, planned, warnings, title=title, brake_only=brake_only)
 
     def _review_dialog(self, providers: list[str], planned: list[tuple[ProgressEvent, str]],
-                       warnings: list[str]) -> None:
-        """The planned downloads and moves per provider: merge all, a subset, or skip."""
+                       warnings: list[str], *, title: str, brake_only: bool) -> None:
+        assert ft is not None
         page = self.window.page
-        items = [
-            (e, ft.Checkbox(label=f'{DISPLAY_NAMES.get(e.provider, e.provider)}: '
-                                  f'{e.title} ({action})',
-                            value=True, key=f'plan-chat-{i}'))
-            for i, (e, action) in enumerate(planned)
-        ]
+        checks: list[tuple[ProgressEvent, Any]] = []
+        rows: list[Any] = []
+        apply_selected_btn = ft.Button(f'Apply selected ({len(planned)})',
+                                       key='review-apply-selected')
 
-        async def merge_selected(_=None) -> None:
-            page.pop_dialog()
-            chosen_providers = list(dict.fromkeys(e.provider for e, c in items if c.value))
-            chosen_ids = [e.detail or e.title for e, c in items if c.value]
-            if chosen_providers and chosen_ids:
-                await self.run(chosen_providers, 'update', only_ids=chosen_ids)
+        def sync_counts(_=None) -> None:
+            count = sum(1 for _, cb in checks if cb.value)
+            apply_selected_btn.content = f'Apply selected ({count})'
+            apply_selected_btn.disabled = count == 0
+            select_all.value = count == len(checks)
+            page.update()
 
-        async def merge_all(_=None) -> None:
+        def toggle_all(e) -> None:
+            val = bool(e.control.value)
+            for _, cb in checks:
+                cb.value = val
+            sync_counts()
+
+        select_all = ft.Checkbox(label=f'Select all ({len(planned)})', value=True,
+                                 on_change=toggle_all, key='review-select-all')
+        for i, (ev, action) in enumerate(planned):
+            cb = ft.Checkbox(value=True, on_change=sync_counts, key=f'plan-chat-{i}')
+            checks.append((ev, cb))
+            pill, _ = status_pill(action)
+            rows.append(ft.Row([
+                cb,
+                ft.Column([
+                    ft.Text(ev.title or '(untitled)', size=13, weight=ft.FontWeight.W_500),
+                    ft.Text(DISPLAY_NAMES.get(ev.provider, ev.provider), size=11,
+                            color=ft.Colors.ON_SURFACE_VARIANT),
+                ], spacing=1, expand=True),
+                pill,
+            ], vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=8))
+
+        async def apply_selected(_=None) -> None:
+            chosen = [(ev.provider, ev.detail or ev.title) for ev, cb in checks if cb.value]
+            if not chosen:
+                return
             page.pop_dialog()
-            if warnings:  # past the brake only the chats shown here
-                await self.run(providers, 'update', only_ids=[e.detail or e.title for e, _ in items])
+            chosen_providers = list(dict.fromkeys(p for p, _ in chosen))
+            await self.run(chosen_providers, 'update', only_ids=[cid for _, cid in chosen])
+
+        async def apply_all(_=None) -> None:
+            page.pop_dialog()
+            if warnings or brake_only:
+                await self.run(providers, 'update',
+                               only_ids=[ev.detail or ev.title for ev, _ in checks])
             else:
                 await self.run(providers, 'update')
 
-        controls: list[ft.Control] = [
-            ft.Text(msg, color=ft.Colors.ERROR, weight=ft.FontWeight.BOLD,
-                    selectable=True, key=f'review-brake-{i}')
+        apply_selected_btn.on_click = apply_selected
+        controls: list[Any] = [
+            ft.Container(
+                content=ft.Text(msg, color=ft.Colors.ON_ERROR_CONTAINER,
+                                weight=ft.FontWeight.W_600, selectable=True,
+                                key=f'review-brake-{i}'),
+                bgcolor=ft.Colors.ERROR_CONTAINER, padding=ft.Padding.all(10),
+                border_radius=ft.BorderRadius.all(8),
+            )
             for i, msg in enumerate(warnings)
         ]
-        controls.extend(c for _, c in items)
+        controls.append(select_all)
+        controls.extend(rows)
+        cancel_label = 'Keep in place' if brake_only else 'Close'
         page.show_dialog(ft.AlertDialog(
             modal=True,
             key='review-plan-dialog',
-            title='Review updates',
+            title=ft.Text(title),
             content=ft.Container(
                 width=580,
-                content=ft.Column(controls, spacing=6, scroll=ft.ScrollMode.AUTO, height=340,
+                content=ft.Column(controls, spacing=8, scroll=ft.ScrollMode.AUTO, height=360,
                                   key='review-items'),
             ),
             actions=[
-                ft.OutlinedButton('Skip', on_click=lambda _: page.pop_dialog(),
+                ft.OutlinedButton(cancel_label, on_click=lambda _: page.pop_dialog(),
                                   key='review-skip'),
-                ft.Button('Merge selected', on_click=merge_selected,
-                          key='review-merge-selected'),
-                ft.FilledButton('Merge all', on_click=merge_all, key='review-merge-all'),
+                apply_selected_btn,
+                ft.FilledButton('Apply all', on_click=apply_all, key='review-apply-all'),
             ],
         ))
 
-    def confirm_rebuild(self) -> None:
+    def confirm_rebuild(self, providers: list[str] | None = None) -> None:
+        assert ft is not None
         page = self.window.page
-        names = ', '.join(DISPLAY_NAMES[p] for p in self.window.selected())
+        targets = providers if providers is not None else list(self.window.enabled)
+        if not targets:
+            self.window.error('Turn on at least one source first.')
+            return
+        names = names_text([DISPLAY_NAMES[p] for p in targets])
 
         async def confirm(_=None) -> None:
             page.pop_dialog()
-            await self.run(self.window.selected(), 'rebuild')
+            await self.run(targets, 'rebuild')
 
         page.show_dialog(ft.AlertDialog(
             modal=True,
-            title='Rebuild selected providers?',
-            content=ft.Text('This fetches every conversation again and overwrites its copy '
-                            f'in the database for: {names}.'),
-            actions=[ft.OutlinedButton('Cancel', on_click=lambda _: page.pop_dialog(),
-                                       key='cancel-rebuild'),
-                     ft.FilledButton('Rebuild', on_click=confirm, key='confirm-rebuild')],
+            title=ft.Text('Re-download all chats?'),
+            content=ft.Text(
+                f'This fetches every conversation again and overwrites existing saved copies '
+                f'for {names}. Your saved folders are kept safe, and older copies are only '
+                'removed if automatic cleanup is enabled.'
+            ),
+            actions=[
+                ft.OutlinedButton('Cancel', on_click=lambda _: page.pop_dialog(),
+                                  key='cancel-rebuild'),
+                ft.FilledButton('Re-download', on_click=confirm, key='confirm-rebuild'),
+            ],
         ))
-
-    # A computer without a usable browser
 
     async def download_chromium(self) -> None:
         window = self.window
@@ -371,20 +490,23 @@ class Runs:
         self.set_running(True)
         self._clear()
         self.progress.value = 0
-        self.current.value = 'Downloading Chromium...'
+        self.current.value = 'Downloading Chromium…'
         window.page.update()
         try:
             path = await self.stream(window.controller.install_browser)
         except Exception as exc:
-            self.summary.value = f'Chromium was not downloaded: {exc}'
-            self.append_log(self.summary.value)
+            self.current.value = 'Chromium download failed'
+            self.set_summary(str(exc))
+            self.append_log(f'Chromium download failed: {exc}')
             window.error(str(exc))
         else:
-            self.summary.value = (f'Chromium is ready: {path}' if path
-                                  else 'The Chromium download was stopped.')
-            self.current.value = 'Ready'
+            self.current.value = 'Chromium is ready' if path else 'Chromium download stopped'
+            self.set_summary(f'Chromium is ready: {path}' if path
+                             else 'The Chromium download was stopped.')
         finally:
             self.downloading = False
             self.set_running(False)
             window.refresh_browser_banner()
+            window.settings_view.refresh_browser_status()
+            window.onboarding.refresh_browser_status()
             window.page.update()

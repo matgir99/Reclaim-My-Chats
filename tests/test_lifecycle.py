@@ -653,12 +653,11 @@ class TestGuiTidy(unittest.IsolatedAsyncioTestCase):
             page = _Page()
             window = gui.ReclaimWindow(page, root)
             await window.refresh_archive()
-            await window._tidy_dialog()
-            dialog = page.dialog
-            assert dialog is not None and dialog.actions is not None
-            await dialog.actions[1].on_click(None)
+            await window.database_view.refresh()
+            self.assertFalse(window.database_view.clean_dupes_btn.disabled)
+            await window.database_view._clean_duplicates()
             self.assertFalse(old['dir'].exists())
-            self.assertIn('Retired 1 stale duplicate', window.summary.value)
+            self.assertIn('Cleaned up 1 older duplicate', window.summary.value)
 
 
 class TestChatGPTLifecycleSignals(unittest.TestCase):

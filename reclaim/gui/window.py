@@ -1,29 +1,33 @@
-"""The main window, top to bottom: the title with Setup, Diagnostics and
-Settings; banners for a new release, first-run setup, a missing browser,
-providers found later, a problem that stops runs, and a login; the provider
-table with the run buttons; the progress section; and the database section.
+"""Main desktop application shell: left sidebar navigation and four focused views.
 
-The window owns the layout, the banners and what stops runs (`blocked`); the
-provider table (parts.ProviderTable), the runs (runs.Runs) and the dialogs
-(settings, diagnostics, database_dialogs) each have a module of their own.
-Controls that tests or code look up carry a `key`.
+Views:
+  - `sync`: grouped Cloud & Local sources, direct toggles, one-click Sync, live activity bar
+  - `database`: overview, archived & deleted manager, duplicates & storage compression
+  - `settings`: storage folders (with existing-DB discovery), browser, startup & appearance
+  - `diagnostics`: system health, connection tests, logs, and bug-report capture
+
+A genuine first run (neither settings nor database yet) displays the guided
+`OnboardingView` instead of cluttering the workspace with setup banners.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
-from ..core import browser, chromium, config, database, locks, logs, releases, status
+from ..core import config, database, locks, logs, releases, status
 from ..core.events import EventSink
-from ..core.service import ALL_PROVIDERS, ArchiveController, RunSummary, present, uses_browser
-from .database_dialogs import DatabaseDialogs
-from .diagnostics import Diagnostics
-from .parts import ProviderTable, banner_row, ft, open_directory
+from ..core.service import ALL_PROVIDERS, ArchiveController, RunSummary
+from .database_view import DatabaseView
+from .diagnostics_view import DiagnosticsView
+from .onboarding import OnboardingView
 from .runs import Runs
-from .settings import SettingsDialogs
-from .text import DISPLAY_NAMES, configured_providers, names_text
+from .settings_view import SettingsView
+from .sync_view import SyncView
+from .text import DISPLAY_NAMES, configured_providers
+from .theme import apply_theme, ft, open_directory
 
 
 class Controller(Protocol):
@@ -44,8 +48,54 @@ class Controller(Protocol):
     def bring_browser_forward(self) -> bool: ...
 
 
+class _NavItem:
+    """One rounded sidebar navigation pill with optional live badge."""
+
+    def __init__(self, key: str, label: str, icon: Any, on_click: Any):
+        assert ft is not None
+        self.key = key
+        self.icon = ft.Icon(icon, size=18, color=ft.Colors.ON_SURFACE_VARIANT)
+        self.label = ft.Text(label, size=13, weight=ft.FontWeight.W_500,
+                             color=ft.Colors.ON_SURFACE_VARIANT, expand=True)
+        self.badge_text = ft.Text('', size=11, weight=ft.FontWeight.W_600,
+                                  color=ft.Colors.ON_PRIMARY_CONTAINER)
+        self.badge = ft.Container(
+            content=self.badge_text,
+            bgcolor=ft.Colors.PRIMARY_CONTAINER,
+            padding=ft.Padding.symmetric(horizontal=7, vertical=2),
+            border_radius=ft.BorderRadius.all(10),
+            visible=False,
+        )
+        self.container = ft.Container(
+            content=ft.Row([self.icon, self.label, self.badge], spacing=10,
+                           vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            padding=ft.Padding.symmetric(horizontal=12, vertical=9),
+            border_radius=ft.BorderRadius.all(10),
+            ink=True,
+            on_click=on_click,
+            key=f'nav-{key}',
+        )
+
+    def set_selected(self, selected: bool) -> None:
+        assert ft is not None
+        if selected:
+            self.container.bgcolor = ft.Colors.PRIMARY_CONTAINER
+            self.icon.color = ft.Colors.ON_PRIMARY_CONTAINER
+            self.label.color = ft.Colors.ON_PRIMARY_CONTAINER
+            self.label.weight = ft.FontWeight.W_600
+        else:
+            self.container.bgcolor = ft.Colors.TRANSPARENT
+            self.icon.color = ft.Colors.ON_SURFACE_VARIANT
+            self.label.color = ft.Colors.ON_SURFACE_VARIANT
+            self.label.weight = ft.FontWeight.W_500
+
+    def set_badge(self, text: str) -> None:
+        self.badge_text.value = text
+        self.badge.visible = bool(text)
+
+
 class ReclaimWindow:
-    def __init__(self, page, root: Path | None = None,
+    def __init__(self, page: Any, root: Path | None = None,
                  controller: Controller | None = None):
         if ft is None:
             raise RuntimeError('Flet is required for the GUI')
@@ -53,157 +103,187 @@ class ReclaimWindow:
         self.root = Path(root) if root is not None else config.default_root()
         self.controller = controller or ArchiveController(self.root)
         self.settings_error: config.SettingsError | None = None
+        self.theme_mode = 'system'
         try:
             self.enabled = configured_providers(self.root)
+            self.theme_mode = config.theme(self.root)
         except config.SettingsError as exc:
             self.settings_error = exc
             self.enabled = []
-        self.blocked = False  # a settings or database problem stops runs
-        self._offered: list[str] = []
+        self.blocked = False
+        self.active_view = 'sync'
+        self._onboarding_active = False
         self.runs = Runs(self)
-        self.settings_dialogs = SettingsDialogs(self)
-        self.diagnostics = Diagnostics(self)
-        self.database_dialogs = DatabaseDialogs(self)
+        self.sync_view = SyncView(self)
+        self.database_view = DatabaseView(self)
+        self.settings_view = SettingsView(self)
+        self.diagnostics_view = DiagnosticsView(self)
+        self.onboarding = OnboardingView(self)
         self._build()
 
-    # The layout
-
     def _build(self) -> None:
+        assert ft is not None
         page = self.page
         page.title = 'Reclaim My Chats'
-        page.window.width = 820
-        page.window.height = 650
-        page.window.min_width = 650
-        page.window.min_height = 550
-        page.scroll = ft.ScrollMode.AUTO
+        page.window.width = 980
+        page.window.height = 680
+        page.window.min_width = 740
+        page.window.min_height = 540
+        page.padding = 0
+        page.scroll = None
         page.on_disconnect = self._stop_on_close
         page.on_close = self._stop_on_close
         if hasattr(page, 'window'):
             page.window.on_event = self._on_window_event
+        apply_theme(page, self.theme_mode)
 
-        self.table = ProviderTable(self.enabled, self.selection_changed, self._provider_action)
-        # The table's and the run's controls, under the names the window has always used.
-        self.checks = self.table.checks
-        self.provider_status = self.table.status
-        self.provider_chips = self.table.chips
-        self.provider_login_buttons = self.table.login_buttons
-        self.provider_review_buttons = self.table.review_buttons
-        runs = self.runs
-        self.progress, self.current, self.summary, self.log = (
-            runs.progress, runs.current, runs.summary, runs.log)
-        self.login_banner, self.login_banner_text = runs.login_banner, runs.login_text
-        self.bring_browser_button = runs.bring_browser_button
+        # Compatibility aliases used by desktop_smoke.py and tests.
+        self.checks = self.sync_view.checks
+        self.progress = self.runs.progress
+        self.current = self.runs.current
+        self.summary = self.runs.summary
+        self.log = self.runs.log
+        self.login_banner = self.runs.login_banner
+        self.login_banner_text = self.runs.login_text
+        self.bring_browser_button = self.runs.bring_browser_button
+        self.archive_path = self.database_view.archive_path
+        self.archive_total = self.sync_view.subtitle
+        self.browser_banner = self.sync_view.browser_banner
+        self.browser_banner_text = self.sync_view.browser_banner_text
+        self.download_chromium_button = self.sync_view.download_chromium_button
+        self.release_notice = self.sync_view.release_notice
+        self.release_notice_text = self.sync_view.release_notice_text
+        self.notice = self.sync_view.notice
+        self.notice_text = self.sync_view.notice_text
+        self.notice_actions = self.sync_view.notice_actions
 
-        self.archive_path = ft.Text(str(self.database_path() or ''),
-                                    selectable=True, key='archive-path')
-        self.archive_total = ft.Text('Loading database status', key='archive-total')
-        self._build_buttons()
-        self._build_banners()
+        self._nav_items: dict[str, _NavItem] = {
+            'sync': _NavItem('sync', 'Sync', ft.Icons.SYNC,
+                             lambda _: self._nav_click('sync')),
+            'database': _NavItem('database', 'Database', ft.Icons.STORAGE,
+                                 lambda _: self._nav_click('database')),
+            'settings': _NavItem('settings', 'Settings', ft.Icons.SETTINGS,
+                                 lambda _: self._nav_click('settings')),
+            'diagnostics': _NavItem('diagnostics', 'Help & Diagnostics',
+                                    ft.Icons.HEALTH_AND_SAFETY,
+                                    lambda _: self._nav_click('diagnostics')),
+        }
+        self._views: dict[str, Any] = {
+            'sync': self.sync_view.root,
+            'database': self.database_view.root,
+            'settings': self.settings_view.root,
+            'diagnostics': self.diagnostics_view.root,
+        }
+        for name, view in self._views.items():
+            view.visible = name == 'sync'
+        self._nav_items['sync'].set_selected(True)
 
+        self.sidebar_total = ft.Text('0 chats saved', size=11,
+                                     color=ft.Colors.ON_SURFACE_VARIANT, key='sidebar-total')
+        sidebar = self._build_sidebar()
+        content_host = ft.Container(
+            content=ft.Column(list(self._views.values()), expand=True),
+            padding=ft.Padding.symmetric(horizontal=24, vertical=18),
+            expand=True,
+        )
+        self.shell = ft.Row(
+            [sidebar, ft.VerticalDivider(width=1, thickness=1), content_host],
+            spacing=0, expand=True, key='app-shell',
+        )
         page.add(ft.Container(
-            padding=20,
-            content=ft.Column([
-                self._header(),
-                self.release_notice,
-                self.setup_banner,
-                self.browser_banner,
-                self.offer_banner,
-                self.notice,
-                self.login_banner,
-                ft.Divider(),
-                ft.Text('Providers', size=20, weight=ft.FontWeight.BOLD),
-                self.table.column,
-                ft.Row([self.update_selected, self.update_all, self.stop_button], wrap=True),
-                ft.Row([self.dry_run, self.rebuild], wrap=True),
-                ft.Divider(),
-                ft.Text('Progress', size=20, weight=ft.FontWeight.BOLD),
-                self.progress,
-                self.current,
-                self.summary,
-                ft.Divider(),
-                ft.Text('Database', size=20, weight=ft.FontWeight.BOLD),
-                self.archive_total,
-                self.archive_path,
-                ft.Row([self.open_archive, self.open_logs_button, self.tidy_button,
-                        self.review_states_button], wrap=True),
-                ft.ExpansionTile(title='Details', controls=[self.log], key='details'),
-            ], spacing=12),
+            content=ft.Column([self.onboarding.root, self.shell], spacing=0, expand=True),
+            expand=True,
         ))
+        self.settings_view.load_values()
         self.selection_changed()
 
-    def _header(self) -> ft.Row:
-        """Title and tagline on the left, the dialogs' buttons beside them
-        (`tight` rows: a full-width one would push them below)."""
+    def _build_sidebar(self) -> Any:
+        assert ft is not None
         ver = releases.app_version()
-        self.version_text = ft.Text(ver if ver == 'dev' else f'v{ver}',
-                                    color=ft.Colors.ON_SURFACE_VARIANT, key='app-version')
-        self.setup_button = ft.Button('Setup', on_click=self._setup_wizard, key='setup-wizard')
-        self.settings_button = ft.Button('Settings', on_click=self._settings, key='settings')
-        self.diagnostics_button = ft.Button('Diagnostics', on_click=self._diagnostics,
-                                            key='diagnostics')
-        return ft.Row([
+        self.version_text = ft.Text(
+            ver if ver == 'dev' else f'v{ver}', size=11,
+            color=ft.Colors.ON_SURFACE_VARIANT, key='app-version',
+        )
+        brand = ft.Row([
+            ft.Container(
+                content=ft.Icon(ft.Icons.FORUM_ROUNDED, size=18, color=ft.Colors.ON_PRIMARY),
+                width=32, height=32, bgcolor=ft.Colors.PRIMARY,
+                border_radius=ft.BorderRadius.all(8),
+                alignment=ft.Alignment(0, 0),
+            ),
             ft.Column([
-                ft.Row([ft.Text('Reclaim My Chats', size=28, weight=ft.FontWeight.BOLD),
-                        self.version_text],
-                       vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=10, tight=True),
-                ft.Text('Save and synchronize your AI conversations in a local database'),
-            ], spacing=2, tight=True),
-            ft.Row([self.setup_button, self.diagnostics_button, self.settings_button],
-                   wrap=True, expand=True, alignment=ft.MainAxisAlignment.END),
-        ], vertical_alignment=ft.CrossAxisAlignment.CENTER, key='header')
+                ft.Text('Reclaim My Chats', size=14, weight=ft.FontWeight.BOLD, no_wrap=True),
+                self.version_text,
+            ], spacing=0, expand=True),
+        ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER)
 
-    def _build_buttons(self) -> None:
-        self.update_selected = ft.FilledButton('Update selected', on_click=self._update_selected,
-                                               key='update-selected')
-        self.update_all = ft.Button('Update all', on_click=self._update_all, key='update-all')
-        self.stop_button = ft.OutlinedButton('Stop', on_click=self._stop_run,
-                                             key='stop-run', disabled=True)
-        self.dry_run = ft.Button('Check for new chats', on_click=self._dry_run, key='dry-run')
-        self.rebuild = ft.OutlinedButton('Download everything again',
-                                         on_click=self._confirm_rebuild, key='rebuild')
-        self.open_archive = ft.Button('Open database folder', on_click=self._open_archive,
-                                      key='open-archive')
-        self.open_logs_button = ft.Button('Open log folder', on_click=self.open_logs,
-                                          key='open-logs')
-        self.tidy_button = ft.Button('Tidy duplicates', on_click=self._tidy_dialog,
-                                     key='tidy-database')
-        self.review_states_button = ft.Button('Archived & deleted',
-                                              on_click=self._archived_deleted_dialog,
-                                              key='review-archived-deleted')
+        return ft.Container(
+            width=216,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_LOW,
+            padding=ft.Padding.symmetric(horizontal=12, vertical=16),
+            content=ft.Column([
+                brand,
+                ft.Container(height=14),
+                self._nav_items['sync'].container,
+                self._nav_items['database'].container,
+                self._nav_items['settings'].container,
+                ft.Container(expand=True),
+                ft.Divider(height=1),
+                self._nav_items['diagnostics'].container,
+                ft.Container(
+                    padding=ft.Padding.only(left=12, top=6),
+                    content=self.sidebar_total,
+                ),
+            ], spacing=4, expand=True),
+            key='sidebar',
+        )
 
-    def _build_banners(self) -> None:
-        self.release_notice_text = ft.Text('', selectable=True, key='release-notice-text',
-                                           color=ft.Colors.ON_SECONDARY_CONTAINER)
-        self.release_notice = ft.Container(
-            content=self.release_notice_text,
-            bgcolor=ft.Colors.SECONDARY_CONTAINER, padding=10, border_radius=8,
-            visible=False, key='release-notice')
-        self.setup_banner_text = ft.Text(
-            'New here or moving your database? Run First-run setup to choose providers, '
-            'folders, and browser; it also finds a database already on this computer.',
-            color=ft.Colors.ON_PRIMARY_CONTAINER, key='setup-banner-text', expand=True)
-        self.setup_banner = ft.Container(
-            content=ft.Row([
-                self.setup_banner_text,
-                ft.FilledButton('First-run setup', on_click=self._setup_wizard,
-                                key='start-setup'),
-            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
-            bgcolor=ft.Colors.PRIMARY_CONTAINER, padding=12, border_radius=8,
-            visible=False, key='setup-banner')
-        self.browser_banner = self._browser_banner()
-        self.offer_banner = self._offer_banner()
-        self.notice_text = ft.Text('', selectable=True, key='notice-text',
-                                   color=ft.Colors.ON_ERROR_CONTAINER)
-        self.notice_actions = ft.Row([], wrap=True, key='notice-actions')
-        self.notice = ft.Container(
-            content=ft.Column([self.notice_text, self.notice_actions], spacing=10),
-            bgcolor=ft.Colors.ERROR_CONTAINER, padding=14, border_radius=8,
-            visible=False, key='notice')
+    def _nav_click(self, target: str) -> None:
+        self.navigate(target)
+        with contextlib.suppress(RuntimeError):
+            asyncio.get_running_loop().create_task(self._refresh_view(target))
 
-    # The database's state
+    def navigate(self, target: str) -> None:
+        if target not in self._views:
+            return
+        self.active_view = target
+        for name, view in self._views.items():
+            view.visible = name == target
+            self._nav_items[name].set_selected(name == target)
+        if target == 'settings':
+            self.settings_view.load_values()
+        self.page.update()
+
+    async def _refresh_view(self, target: str) -> None:
+        if target == 'database':
+            await self.database_view.refresh()
+        elif target == 'diagnostics':
+            await self.diagnostics_view.refresh()
+        elif target == 'settings':
+            self.settings_view.load_values()
+            self.page.update()
+
+    def set_nav_badge(self, target: str, text: str) -> None:
+        item = self._nav_items.get(target)
+        if item is not None:
+            item.set_badge(text)
+
+    def show_shell(self) -> None:
+        self._onboarding_active = False
+        self.onboarding.root.visible = False
+        self.shell.visible = True
+        self.page.update()
+
+    async def show_onboarding(self) -> None:
+        self._onboarding_active = True
+        await self.onboarding.prepare()
+        self.onboarding.root.visible = True
+        self.shell.visible = False
+        self.page.update()
+
+    # Database and startup state
 
     def database_path(self) -> Path | None:
-        """The database folder, or None while the settings file is invalid."""
         try:
             return config.archive_root(self.root)
         except config.SettingsError as exc:
@@ -211,15 +291,13 @@ class ReclaimWindow:
             return None
 
     async def refresh_archive(self, *, keep: tuple[str, ...] = ()) -> None:
-        """Re-read settings and database state, then the saved chat counts
-        (leaving a row whose status line starts with one of `keep`)."""
         archive = self.database_path()
         if archive is None or self.settings_error is not None:
             assert self.settings_error is not None
+            self.show_shell()
             self.show_settings_problem(self.settings_error)
             self.page.update()
             return
-        self.archive_path.value = str(archive)
         try:
             state = await asyncio.to_thread(database.inspect, archive)
             infos = await asyncio.to_thread(status.scan, archive, checks_root=self.root)
@@ -231,31 +309,38 @@ class ReclaimWindow:
             self._hide_notice()
         else:
             self.show_database_problem(state)
-        self.setup_banner.visible = config.needs_first_run_setup(self.root) and not self.blocked
         self.refresh_browser_banner()
-        self._refresh_offer_banner()
-        self.archive_total.value = (
-            f'{sum(i.chats + i.archived_chats + i.deleted_chats for i in infos):,} '
-            'chats in the database')
-        self.table.refresh(infos, self.enabled, keep)
+        total = sum(i.chats + i.archived_chats + i.deleted_chats for i in infos)
+        self.sidebar_total.value = f'{total:,} {"chat" if total == 1 else "chats"} saved'
+        self.sync_view.refresh(infos, self.enabled, keep)
+        self.database_view.update_overview(archive, infos)
+        self.settings_view.load_values()
+        if config.needs_first_run_setup(self.root) and not self.blocked:
+            await self.show_onboarding()
+            return
+        if self._onboarding_active:
+            self.show_shell()
+        if self.active_view == 'database':
+            await self.database_view.refresh()
         self.page.update()
 
     async def check_release_update(self, *, fetcher=None) -> None:
-        """Check non-blockingly for a newer GitHub release and show a notice if found."""
         info = await asyncio.to_thread(releases.check_for_update, fetcher=fetcher)
         if info is not None:
-            self.release_notice_text.value = f'New release available: v{info.version} ({info.url})'
+            self.release_notice_text.value = f'New version available: v{info.version}'
+            self.sync_view.release_open_btn.url = info.url
             self.release_notice.visible = True
             self.page.update()
 
     async def run_startup_check_if_enabled(self) -> None:
-        """Run a non-blocking update check on startup when opted in by settings."""
-        if not self.blocked and self.enabled and config.check_on_startup(self.root):
-            await self.runs.run(list(self.enabled), 'dry-run', no_login_wait=True)
+        if (not self.blocked and not self._onboarding_active
+                and self.enabled and config.check_on_startup(self.root)):
+            await self.runs.run(list(self.enabled), 'dry-run',
+                                no_login_wait=True, silent_startup=True)
 
-    # Problems that stop runs, shown in the banner under the title
+    # Notices and dialogs for problems / locks
 
-    def _show_notice(self, text: str, actions: list) -> None:
+    def _show_notice(self, text: str, actions: list[Any]) -> None:
         self.blocked = True
         self.notice_text.value = text
         self.notice_actions.controls = actions
@@ -269,24 +354,25 @@ class ReclaimWindow:
         self.selection_changed()
 
     def show_settings_problem(self, exc: config.SettingsError) -> None:
+        assert ft is not None
         self._show_notice(str(exc), [
-            ft.Button('Open settings folder', key='notice-open-settings',
-                      on_click=lambda _: self.open(exc.path.parent)),
+            ft.OutlinedButton('Open settings folder', key='notice-open-settings',
+                              on_click=lambda _: self.open(exc.path.parent)),
             ft.FilledButton('Reset settings', key='notice-reset-settings',
                             on_click=self._reset_settings),
         ])
 
     def show_database_problem(self, state: database.DatabaseState) -> None:
-        actions = []
+        assert ft is not None
+        actions: list[Any] = []
         if state.kind == 'missing':
-            actions.append(ft.FilledButton('Retry', key='notice-retry',
-                                           on_click=self._retry))
+            actions.append(ft.FilledButton('Retry', key='notice-retry', on_click=self._retry))
         if state.kind in ('missing', 'empty', 'foreign', 'file'):
-            actions.append(ft.Button('Choose folder', key='notice-choose-folder',
-                                     on_click=self._settings))
+            actions.append(ft.OutlinedButton('Choose folder', key='notice-choose-folder',
+                                             on_click=lambda _: self.navigate('settings')))
         if state.kind in ('missing', 'empty'):
-            actions.append(ft.Button('Create database here', key='notice-create-database',
-                                     on_click=lambda _: self.confirm_create(state.path)))
+            actions.append(ft.OutlinedButton('Create database here', key='notice-create-database',
+                                             on_click=lambda _: self.confirm_create(state.path)))
         self._show_notice(state.message(), actions)
 
     async def _retry(self, _=None) -> None:
@@ -296,13 +382,13 @@ class ReclaimWindow:
         try:
             backup = config.reset(self.root)
         except OSError as exc:
-            self.error(f'Could not reset the settings: {exc}')
+            self.error(f'Could not reset settings: {exc}')
             return
         self.settings_error = None
         self.reload_providers()
         await self.refresh_archive()
         if backup is not None:
-            self.summary.value = (f'Settings reset to the defaults. The old file was kept as '
+            self.runs.set_summary(f'Settings reset to defaults. Previous file saved as '
                                   f'{backup.name}.')
             self.page.update()
 
@@ -312,11 +398,17 @@ class ReclaimWindow:
         except config.SettingsError as exc:
             self.settings_error = exc
             self.enabled = []
-        self.table.set_enabled(self.enabled)
+        self.sync_view.set_enabled(self.enabled)
         self.selection_changed()
 
+    def decided(self, enabled: list[str]) -> None:
+        left_out = [p for p in ALL_PROVIDERS if p not in enabled]
+        if left_out:
+            config.record_offer(self.root, left_out, enable=False)
+
     def confirm_create(self, path: Path, then=None) -> None:
-        """Ask before creating a database, then run `then` (async) if given."""
+        assert ft is not None
+
         async def create(_=None) -> None:
             self.page.pop_dialog()
             try:
@@ -330,119 +422,80 @@ class ReclaimWindow:
 
         self.page.show_dialog(ft.AlertDialog(
             modal=True,
-            title='Create a new database?',
-            content=ft.Text(f'This creates an empty Reclaim My Chats database in {path}. '
-                            'If your existing database is on a drive or in a synced folder '
-                            'that is not connected, cancel, connect it, and press Retry.'),
-            actions=[ft.OutlinedButton('Cancel', on_click=lambda _: self.page.pop_dialog(),
-                                       key='cancel-create-database'),
-                     ft.FilledButton('Create database', on_click=create,
-                                     key='confirm-create-database')]))
+            title=ft.Text('Create a new database?'),
+            content=ft.Text(
+                f'This creates an empty Reclaim My Chats database in {path}. '
+                'If your existing database is on a disconnected drive or synced folder, '
+                'cancel, connect it, and click Retry.'
+            ),
+            actions=[
+                ft.OutlinedButton('Cancel', on_click=lambda _: self.page.pop_dialog(),
+                                  key='cancel-create-database'),
+                ft.FilledButton('Create database', on_click=create,
+                                key='confirm-create-database'),
+            ],
+        ))
 
     def lock_dialog(self, exc: locks.LockedError) -> None:
+        assert ft is not None
+
         def remove(_=None) -> None:
             self.page.pop_dialog()
             try:
                 locks.remove(exc.path)
             except OSError as error:
-                self.error(f'Could not remove the lock: {error}')
+                self.error(f'Could not remove lock: {error}')
                 return
-            self.summary.value = 'Lock removed. Start the update again.'
+            self.runs.set_summary('Lock removed. Start your sync again.')
             self.page.update()
 
-        actions: list[ft.Control] = [
-            ft.OutlinedButton('Close', on_click=lambda _: self.page.pop_dialog(), key='close-lock')]
+        actions: list[Any] = [
+            ft.OutlinedButton('Close', on_click=lambda _: self.page.pop_dialog(), key='close-lock'),
+        ]
         if exc.removable:
             actions.append(ft.FilledButton('Remove lock', on_click=remove, key='remove-lock'))
-        self.page.show_dialog(ft.AlertDialog(modal=True, title='Another run is using it',
-                                             content=ft.Text(str(exc)), actions=actions))
+        self.page.show_dialog(ft.AlertDialog(
+            modal=True,
+            title=ft.Text('Another run is using this folder'),
+            content=ft.Text(str(exc)),
+            actions=actions,
+        ))
 
     def error(self, message: str) -> None:
+        assert ft is not None
         self.page.show_dialog(ft.AlertDialog(
-            title='Error', content=ft.Text(message),
-            actions=[ft.Button('Close', on_click=lambda _: self.page.pop_dialog(),
-                               key='close-error')]))
-
-    # What can be pressed
-
-    def selected(self) -> list[str]:
-        return self.table.selected(self.enabled)
+            title=ft.Text('Notice'),
+            content=ft.Text(message),
+            actions=[ft.FilledButton('Close', on_click=lambda _: self.page.pop_dialog(),
+                                     key='close-error')],
+        ))
 
     def selection_changed(self, _=None) -> None:
         running = self.runs.running
-        selected = bool(self.selected())
         busy = running or self.blocked
-        self.update_selected.disabled = busy or not selected
-        self.dry_run.disabled = busy or not selected
-        self.rebuild.disabled = busy or not selected
-        self.update_all.disabled = busy or not self.enabled
-        self.stop_button.disabled = not running or self.runs.stopping
-        self.table.set_busy(busy, self.enabled)
-        # Settings cannot be edited while the settings file itself is broken.
-        self.settings_button.disabled = running or self.settings_error is not None
-        self.setup_button.disabled = running
-        self.download_chromium_button.disabled = running
-        self.tidy_button.disabled = busy
-        self.review_states_button.disabled = busy
+        self.sync_view.set_busy(busy, running)
+        self.database_view.set_busy(busy)
+        self.settings_view.set_busy(busy)
+        self.diagnostics_view.set_busy(busy)
         self.page.update()
+
+    def refresh_browser_banner(self) -> None:
+        self.sync_view.refresh_browser_banner()
+        self.settings_view.refresh_browser_status()
 
     def _stop_on_close(self, _=None) -> None:
         self.runs.stop_on_close()
 
-    def _on_window_event(self, event) -> None:
+    def _on_window_event(self, event: Any) -> None:
+        assert ft is not None
         if getattr(event, 'type', None) == ft.WindowEventType.CLOSE:
             self._stop_on_close()
-
-    # Buttons
-
-    def _provider_action(self, provider: str, mode: str):
-        async def act(_=None) -> None:
-            await self.runs.run([provider], mode)
-        return act
-
-    async def _update_selected(self, _=None) -> None:
-        await self.runs.run(self.selected(), 'update')
-
-    async def _update_all(self, _=None) -> None:
-        await self.runs.run(list(self.enabled), 'update')
-
-    async def _dry_run(self, _=None) -> None:
-        await self.runs.run(self.selected(), 'dry-run')
-
-    def _confirm_rebuild(self, _=None) -> None:
-        self.runs.confirm_rebuild()
-
-    def _stop_run(self, _=None) -> None:
-        self.runs.stop()
-
-    async def _download_chromium(self, _=None) -> None:
-        await self.runs.download_chromium()
-
-    def _settings(self, _=None) -> None:
-        self.settings_dialogs.show_settings()
-
-    async def _setup_wizard(self, _=None) -> None:
-        await self.settings_dialogs.show_setup()
-
-    async def _diagnostics(self, _=None) -> None:
-        await self.diagnostics.show()
-
-    async def _tidy_dialog(self, _=None) -> None:
-        await self.database_dialogs.tidy()
-
-    async def _archived_deleted_dialog(self, _=None) -> None:
-        await self.database_dialogs.archived_deleted()
 
     def open(self, path: Path) -> None:
         try:
             open_directory(path)
         except Exception as exc:
             self.error(str(exc))
-
-    def _open_archive(self, _=None) -> None:
-        path = self.database_path()
-        if path is not None:
-            self.open(path)
 
     def open_logs(self, _=None) -> None:
         folder = logs.log_dir(self.root)
@@ -453,86 +506,5 @@ class ReclaimWindow:
             return
         self.open(folder)
 
-    # Providers that became available after the settings were made
 
-    def _offer_banner(self) -> ft.Container:
-        self.offer_text = ft.Text('', color=ft.Colors.ON_SECONDARY_CONTAINER,
-                                  key='offer-banner-text', expand=True)
-        return ft.Container(
-            content=banner_row(self.offer_text, [
-                ft.FilledButton('Add', on_click=self._enable_offered, key='enable-offered'),
-                ft.Button('Not now', on_click=self._dismiss_offered, key='dismiss-offered')]),
-            bgcolor=ft.Colors.SECONDARY_CONTAINER, padding=12, border_radius=8,
-            visible=False, key='offer-banner')
-
-    def _refresh_offer_banner(self) -> None:
-        """Offer, once each, providers the settings do not list that are here now
-        (one added by an update, or a program installed since)."""
-        try:
-            self._offered = config.not_offered(self.root, ALL_PROVIDERS, present)
-        except config.SettingsError:
-            self._offered = []
-        if self._offered:
-            names = names_text([DISPLAY_NAMES[p] for p in self._offered])
-            here = ', found on this computer' if not any(map(uses_browser, self._offered)) else ''
-            self.offer_text.value = (f'Not in your providers yet: {names}{here}. '
-                                     'Add them to your updates?')
-        self.offer_banner.visible = bool(self._offered)
-
-    def decided(self, enabled: list[str]) -> None:
-        """Settings and Setup show every provider: those left unticked were
-        decided, so the banner does not offer them back."""
-        left_out = [p for p in ALL_PROVIDERS if p not in enabled]
-        if left_out:
-            config.record_offer(self.root, left_out, enable=False)
-
-    async def _enable_offered(self, _=None) -> None:
-        await self._record_offer(enable=True)
-
-    async def _dismiss_offered(self, _=None) -> None:
-        await self._record_offer(enable=False)
-
-    async def _record_offer(self, *, enable: bool) -> None:
-        names = list(self._offered)
-        if not names or self.runs.running:
-            return
-        try:
-            config.record_offer(self.root, names, enable=enable)
-        except (OSError, ValueError) as exc:
-            self.error(f'Could not save the settings: {exc}')
-            return
-        self.reload_providers()
-        await self.refresh_archive()
-        if enable:
-            self.summary.value = (f'Added {names_text([DISPLAY_NAMES[p] for p in names])} '
-                                  'to your providers.')
-            self.page.update()
-
-    # A computer without a usable browser
-
-    def _browser_banner(self) -> ft.Container:
-        self.browser_banner_text = ft.Text('', color=ft.Colors.ON_TERTIARY_CONTAINER,
-                                           key='browser-banner-text', expand=True)
-        self.download_chromium_button = ft.FilledButton(
-            f'Download Chromium ({chromium.SIZE})', on_click=self._download_chromium,
-            key='download-chromium')
-        return ft.Container(
-            content=banner_row(self.browser_banner_text, [
-                self.download_chromium_button,
-                ft.Button('Choose a browser', on_click=self._settings, key='choose-browser')]),
-            bgcolor=ft.Colors.TERTIARY_CONTAINER, padding=12, border_radius=8,
-            visible=False, key='browser-banner')
-
-    def refresh_browser_banner(self) -> None:
-        """Offer to download Chromium while an enabled provider needs a browser
-        and none is found."""
-        needed = any(uses_browser(name) for name in self.enabled)
-        missing = needed and browser.available(self.root) is None
-        if missing:
-            sandboxed = browser.flatpak_browser()
-            found = (f'{sandboxed} is installed as a Flatpak, which this app cannot use.'
-                     if sandboxed else 'No Chrome or Chromium was found.')
-            self.browser_banner_text.value = (
-                f'{found} The web providers need a browser: Reclaim My Chats can download '
-                'Chromium for this computer, or you can choose a browser in Settings.')
-        self.browser_banner.visible = missing
+__all__ = ['Controller', 'DISPLAY_NAMES', 'ReclaimWindow']
