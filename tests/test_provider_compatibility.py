@@ -15,8 +15,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from reclaim.core import browser, engine
+from reclaim.core import browser, engine, render
 from reclaim.core.batchexecute import decode_response
+from reclaim.core.events import ProgressEvent
 from reclaim.core.writer import write_chat
 from reclaim.providers import chatgpt, chatgpt_import, claude, deepseek, googlegemini, kimi
 
@@ -772,6 +773,97 @@ class TestChatGPTUpstreamDec2026(unittest.TestCase):
         self.assertEqual([a.filename for a in reply.attachments], ['summary (1).csv'])
         self.assertEqual(reply.attachments[0].data, csv_data)
         self.assertEqual(missed, [('chatgpt', 'generated file gone.pdf (ace_pod_expired)')])
+
+    def test_googlegemini_signed_out_redirects_to_signin_and_waits(self):
+        class _Page:
+            def __init__(self):
+                self.url = 'about:blank'
+                self.html = '<html><body>Sign in</body></html>'
+                self.visits: list[str] = []
+                self.reloads = 0
+
+            def goto(self, url, **_kw):
+                self.url = url
+                self.visits.append(url)
+                return None
+
+            def reload(self, **_kw):
+                self.reloads += 1
+
+            def content(self):
+                return self.html
+
+            @staticmethod
+            def is_closed():
+                return False
+
+        page = _Page()
+
+        def finish_login(*_args, **_kw):
+            page.url = googlegemini.APP_URL
+            page.html = '<script>{"SNlM0e": "synthetic-at", "cfb2h": "synthetic-bl", "FdrFJe": "synthetic-sid"}</script>'
+
+        with (patch.object(googlegemini.time, 'sleep'),
+              patch.object(browser.time, 'sleep'),
+              patch.object(browser, 'set_window_bounds'),
+              patch.object(browser, 'ask_for_login', side_effect=finish_login) as ask,
+              patch.object(browser, 'login_done') as done):
+            tokens = googlegemini.ensure_logged_in(page)
+        self.assertEqual(tokens, {'SNlM0e': 'synthetic-at',
+                                  'cfb2h': 'synthetic-bl',
+                                  'FdrFJe': 'synthetic-sid'})
+        self.assertEqual(page.visits, [googlegemini.APP_URL, googlegemini.SIGN_IN_URL])
+        self.assertEqual(page.reloads, 1)
+        ask.assert_called_once()
+        done.assert_called_once()
+
+        signed_out = _Page()
+        with (patch.object(googlegemini.time, 'sleep'),
+              patch.object(browser, 'emit'),
+              browser.no_login_wait()):
+            with self.assertRaises(browser.LoginRequiredError):
+                googlegemini.ensure_logged_in(signed_out)
+        self.assertEqual(signed_out.visits, [googlegemini.APP_URL])
+
+    def test_multiline_titles_are_collapsed_for_chats_logs_and_markdown(self):
+        raw_title = 'Draft Plan\nPart 2\n'
+        conv = {
+            'id': 'conv-nl',
+            'title': raw_title,
+            'current_node': 'm1',
+            'mapping': {
+                'm1': {'id': 'm1', 'parent': None, 'children': [],
+                       'message': {'id': 'm1', 'author': {'role': 'user'},
+                                   'content': {'content_type': 'text', 'parts': ['Hello']}}},
+            },
+        }
+        with patch.object(chatgpt, '_get', return_value=conv):
+            chat, _ = chatgpt.fetch_conversation(object(), 'tok', 'conv-nl')
+        self.assertEqual(chat.title, 'Draft Plan Part 2')
+
+        with patch.object(chatgpt, 'list_all_conversations',
+                          return_value=[{'id': 'conv-nl', 'title': raw_title, 'update_time': 10}]):
+            refs = chatgpt.SPEC.listing(SimpleNamespace(page=object(), token='tok', listing_complete=False))
+        self.assertEqual(refs[0].title, 'Draft Plan Part 2')
+
+        imported = chatgpt_import.parse_conversation(conv)
+        assert imported is not None
+        self.assertEqual(imported.title, 'Draft Plan Part 2')
+
+        self.assertEqual(
+            render.describe(ProgressEvent('chat_completed', 'chatgpt',
+                                         title='Line 1\nLine 2\n', message='2 turns')),
+            'Line 1 Line 2 — saved (2 turns)',
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = chatgpt.Chat(
+                id='c-nl', title='Line 1\nLine 2\n',
+                source_url='https://chatgpt.com/c/c-nl',
+                turns=[chatgpt.Turn(role='user', text='Hello')], provider='chatgpt',
+            )
+            stats = write_chat(bad, Path(tmp))
+            first_line = Path(stats['md']).read_text(encoding='utf-8').splitlines()[0]
+            self.assertEqual(first_line, '# Line 1 Line 2')
 
 
 if __name__ == '__main__':

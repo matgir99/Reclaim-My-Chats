@@ -5,8 +5,12 @@ from __future__ import annotations
 
 import unittest
 from collections.abc import Callable
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
+from reclaim.core import engine, retry
 from reclaim.core.events import ProgressEvent, routed
 from reclaim.core.model import Attachment, Chat, Turn
 from reclaim.providers import chatgpt, claude, deepseek, googleaistudio, kimi
@@ -120,6 +124,53 @@ class TestMissedFiles(unittest.TestCase):
             data, warned = warnings_of(lambda: drive.fetch('1AbCdEf'))
         self.assertIsNone(data)
         self.assertEqual(warned, ['could not save Drive file 1AbCdEf (HTTP 404)'])
+
+    def test_chatgpt_http_403_keeps_server_detail_without_login_refused_text(self):
+        err = retry.AuthError(
+            'ChatGPT GET: HTTP 403, the login was refused. Log in again and retry. '
+            '(Asset access denied)', 403, detail='Asset access denied')
+        with patch.object(chatgpt, '_get', side_effect=err):
+            blob, info = chatgpt._download_asset(_Page({}), 'token', 'file-a')
+        self.assertIsNone(blob)
+        self.assertEqual(info, {'error': 'HTTP 403: Asset access denied', 'error_status': 403})
+        self.assertNotIn('login was refused', info['error'].lower())
+
+    def test_chatgpt_http_404_warns_once_and_is_not_retried_next_update(self):
+        node = {'id': 'one', 'message': {
+            'author': {'role': 'user'}, 'content': {'content_type': 'text', 'parts': ['See file']},
+            'metadata': {'attachments': [{'id': 'file-missing', 'name': 'notes.pdf'}]}}}
+        conversation = {'title': 'Doc Chat', 'mapping': {'one': node}, 'current_node': 'one'}
+
+        def fake_get(_page, _token, url):
+            if '/backend-api/files/download/' in url:
+                raise retry.RequestFailed('ChatGPT GET failed: HTTP 404', 404,
+                                           detail='File not found')
+            return conversation
+
+        events: list[ProgressEvent] = []
+        session = SimpleNamespace(page=object(), token='tok', project_names={})
+        refs = [engine.ChatRef(id='c1', title='Doc Chat', updated_at='2026-01-01')]
+        with (TemporaryDirectory() as tmp,
+              patch.object(chatgpt, '_get', side_effect=fake_get),
+              patch.object(engine.time, 'sleep'),
+              routed(events.append)):
+            out_dir = Path(tmp)
+            engine.download(chatgpt.SPEC, session, refs, out_dir,
+                            skip_unchanged=True, save_raw=False)
+            first_warnings = [e.message for e in events if e.kind == 'warning']
+            self.assertEqual(len(first_warnings), 1)
+            self.assertIn('HTTP 404: File not found', first_warnings[0])
+            self.assertIn('not found', first_warnings[0])
+            self.assertNotIn('1 of 3', first_warnings[0])
+            md_files = list(out_dir.rglob('*.md'))
+            self.assertEqual(len(md_files), 1)
+            self.assertIn('[attachment could not be downloaded]',
+                          md_files[0].read_text(encoding='utf-8'))
+
+            events.clear()
+            engine.download(chatgpt.SPEC, session, refs, out_dir,
+                            skip_unchanged=True, save_raw=False)
+            self.assertEqual([e.kind for e in events], ['chat_started', 'chat_skipped'])
 
 
 if __name__ == '__main__':

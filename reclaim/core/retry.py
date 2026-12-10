@@ -22,6 +22,9 @@ other reasons, such as the digits of a chat id.
 
 from __future__ import annotations
 
+import contextlib
+import json
+import re
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -31,21 +34,54 @@ RATE_LIMIT_WAITS = (15, 30, 60, 120)
 MAX_RATE_LIMIT_WAIT = 300
 TRANSIENT = (500, 502, 503, 504)
 _recorder = threading.local()
+_HTML_START = re.compile(r'^\s*(?:<!doctype|<html)\b', re.IGNORECASE)
 
 
 class RequestFailed(RuntimeError):
     """A request that ended without a usable response.
 
     `status` is the HTTP status of the last response, or None when no response
-    arrived (a page reload, a network drop)."""
+    arrived (a page reload, a network drop). `detail` holds a concise server
+    reason when available."""
 
-    def __init__(self, message: str, status: int | None = None):
+    def __init__(self, message: str, status: int | None = None, detail: str = ''):
         super().__init__(message)
         self.status = status
+        self.detail = detail
 
 
 class AuthError(RequestFailed):
     """The service refused the login (HTTP 401 or 403)."""
+
+
+def _json_detail(data: dict) -> str:
+    for key in ('detail', 'error_message', 'message', 'error_code'):
+        val = data.get(key)
+        if isinstance(val, str) and val.strip():
+            return ' '.join(val.splitlines()).strip()[:120]
+    err = data.get('error')
+    if isinstance(err, str) and err.strip():
+        return ' '.join(err.splitlines()).strip()[:120]
+    if isinstance(err, dict):
+        for key in ('message', 'code', 'type'):
+            val = err.get(key)
+            if isinstance(val, str) and val.strip():
+                return ' '.join(val.splitlines()).strip()[:120]
+    return ''
+
+
+def response_detail(raw_text) -> str:
+    """Short single-line reason extracted from an error response body."""
+    text = str(raw_text or '').strip()
+    if not text:
+        return ''
+    with contextlib.suppress(ValueError, TypeError):
+        data = json.loads(text)
+        if isinstance(data, dict) and (detail := _json_detail(data)):
+            return detail
+    if _HTML_START.match(text[:256]):
+        return ''
+    return ' '.join(text.splitlines()).strip()[:120]
 
 
 def is_not_found(exc: BaseException) -> bool:
@@ -105,12 +141,13 @@ def send(call: Callable[[], dict], *, what: str, retries: int = 3,
     RATE_LIMIT_WAITS for 429s, and `auth_retries` for 401/403."""
     last = 'no response'
     last_status: int | None = None
+    last_detail = ''
     attempt = limited = auth = 0
     while attempt < retries:
         try:
             response = call()
         except Exception as exc:  # a request that failed inside the page
-            last, last_status = str(exc), None
+            last, last_status, last_detail = str(exc), None, ''
             attempt += 1
             _backoff(attempt, retries)
             continue
@@ -129,17 +166,20 @@ def send(call: Callable[[], dict], *, what: str, retries: int = 3,
             limited += 1
             continue
         if status == 429:  # every rate-limit wait is used up
-            last = 'HTTP 429: rate limited by the service; retry later'
+            last, last_detail = 'HTTP 429: rate limited by the service; retry later', ''
             break
         final = status in (401, 403) or status not in TRANSIENT or attempt + 1 >= retries
         if final and return_errors:
             return response
+        detail = response_detail(response.get('text', ''))
         if status in (401, 403):
+            suffix = f' ({detail})' if detail else ''
             raise AuthError(f'{what}: HTTP {status}, the login was refused. '
-                            'Log in again and retry.', status)
+                            f'Log in again and retry.{suffix}', status, detail=detail)
         last = f'HTTP {status}: {str(response.get("text", ""))[:120]}'
+        last_detail = detail
         if final:
             break
         attempt += 1
         _backoff(attempt, retries)
-    raise RequestFailed(f'{what} failed: {last}', last_status)
+    raise RequestFailed(f'{what} failed: {last}', last_status, detail=last_detail)

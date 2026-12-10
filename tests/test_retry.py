@@ -148,6 +148,26 @@ class TestRetry(unittest.TestCase):
             ('Test GET', 502, 'body 502'),
         ])
 
+    def test_auth_and_request_errors_keep_concise_detail(self):
+        forbidden = {'status': 403, 'text': '{"detail": "Asset access denied"}'}
+        with self.assertRaises(retry.AuthError) as auth_cm:
+            self.send(responses(forbidden))
+        self.assertEqual(auth_cm.exception.status, 403)
+        self.assertEqual(auth_cm.exception.detail, 'Asset access denied')
+        self.assertIn('Log in again', str(auth_cm.exception))
+
+        missing = {'status': 404, 'text': '{"detail": "File not found"}'}
+        with self.assertRaises(retry.RequestFailed) as not_found_cm:
+            self.send(responses(missing))
+        self.assertEqual(not_found_cm.exception.status, 404)
+        self.assertEqual(not_found_cm.exception.detail, 'File not found')
+
+        html = {'status': 403, 'text': '<!DOCTYPE html><html><body>Forbidden</body></html>'}
+        with self.assertRaises(retry.AuthError) as html_cm:
+            self.send(responses(html))
+        self.assertEqual(html_cm.exception.status, 403)
+        self.assertEqual(html_cm.exception.detail, '')
+
 
 if __name__ == '__main__':
     unittest.main()

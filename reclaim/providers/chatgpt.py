@@ -25,9 +25,10 @@ from types import SimpleNamespace
 from urllib.parse import urlencode
 
 from ..core import browser, engine, retry
+from ..core.events import emit
 from ..core.model import Attachment, Chat, Turn
 from .chatgpt_canvas import replay_canvases
-from .chatgpt_import import _IMG_EXT, _content_parts, _linearize, _visible_message
+from .chatgpt_import import _IMG_EXT, _clean_title, _content_parts, _linearize, _visible_message
 
 BASE_URL = 'https://chatgpt.com'
 PROVIDER = 'chatgpt'
@@ -279,19 +280,26 @@ def _node_to_turn(node: dict) -> tuple[Turn | None, list[str]]:
     return Turn(role=role, text=text.strip()), asset_ids
 
 
+def _download_error(exc: Exception) -> dict:
+    if isinstance(exc, retry.RequestFailed) and exc.status is not None:
+        reason = f'HTTP {exc.status}: {exc.detail}' if exc.detail else f'HTTP {exc.status}'
+        return {'error': reason, 'error_status': exc.status}
+    return {'error': str(exc) or type(exc).__name__}
+
+
 def _download_signed(page, token: str, meta_url: str) -> tuple[bytes | None, dict]:
     """Two-step signed download: metadata JSON with `download_url`, then bytes."""
     try:
         meta = _get(page, token, meta_url)
     except Exception as exc:
-        return None, {'error': str(exc) or type(exc).__name__}
+        return None, _download_error(exc)
     if meta.get('status') != 'success' or not meta.get('download_url'):
         return None, meta
     try:
         blob = page.request.get(meta['download_url'], timeout=120000)
         if blob.status == 200 and blob.body():
             return blob.body(), meta
-        problem = f'HTTP {blob.status}'
+        return None, {**meta, 'error': f'HTTP {blob.status}', 'error_status': blob.status}
     except Exception as exc:
         problem = str(exc) or type(exc).__name__
     return None, {**meta, 'error': problem}
@@ -327,10 +335,21 @@ def _is_image_download(blob: bytes, mime: str) -> bool:
                                          and _is_image_bytes(blob))
 
 
-def _add_files(page, token: str, turn: Turn, node: dict, asset_ids: list[str]) -> None:
+def _warn_unavailable(title: str, unavailable: list[str]) -> None:
+    shown = ', '.join(unavailable[:5]) + (
+        f' and {len(unavailable) - 5} more' if len(unavailable) > 5 else '')
+    them = 'it' if len(unavailable) == 1 else 'them'
+    emit(None, 'warning', PROVIDER, title, message=(
+        f'could not save {shown}; the service reported the file as not found, '
+        f'so the chat was saved without {them}'))
+
+
+def _add_files(page, token: str, turn: Turn, node: dict, asset_ids: list[str],
+               *, unavailable: list[str] | None = None) -> None:
     """Download the turn's files: images into turn.images, others as
     attachments. A file that cannot be downloaded leaves a note in the text,
-    and the engine has the next update try again (`engine.missed`)."""
+    and the engine has the next update try again (`engine.missed`) unless
+    the service reported HTTP 404 (collected into `unavailable` once)."""
     meta = (node.get('message') or {}).get('metadata') or {}
     uploads = {a['id']: a for a in meta.get('attachments') or []
                if isinstance(a, dict) and a.get('id')}
@@ -339,7 +358,11 @@ def _add_files(page, token: str, turn: Turn, node: dict, asset_ids: list[str]) -
         if blob is None:
             turn.text += '\n\n*[attachment could not be downloaded]*'
             name = info.get('file_name') or uploads.get(fid, {}).get('name') or fid
-            engine.missed(PROVIDER, f'attachment {name}{_why(info)}')
+            what = f'attachment {name}{_why(info)}'
+            if info.get('error_status') == 404 and unavailable is not None:
+                unavailable.append(what)
+            else:
+                engine.missed(PROVIDER, what)
             continue
         mime = (info.get('mime_type') or '').split(';', 1)[0].strip().lower()
         if _is_image_download(blob, mime):
@@ -389,16 +412,20 @@ def fetch_conversation(page, token: str, conv_id: str, title: str = '') -> tuple
     data = _get(page, token, f'{BASE_URL}/backend-api/conversation/{conv_id}')
     mapping = data.get('mapping') or {}
     turns = []
+    unavailable: list[str] = []
     for node in replay_canvases(_linearize(mapping, data.get('current_node')), mapping):
         turn, asset_ids = _node_to_turn(node)
         if turn is not None:
-            _add_files(page, token, turn, node, asset_ids)
+            _add_files(page, token, turn, node, asset_ids, unavailable=unavailable)
             _add_sandbox_files(page, token, conv_id, turn, node)
             turns.append(turn)
-    chat = Chat(id=conv_id, title=title or data.get('title', '') or '(untitled)',
+    resolved_title = _clean_title(title) or _clean_title(data.get('title')) or '(untitled)'
+    chat = Chat(id=conv_id, title=resolved_title,
                 source_url=f'{BASE_URL}/c/{conv_id}', turns=turns, provider=PROVIDER)
     if not chat.visible_turns():
         raise RuntimeError('ChatGPT returned no readable messages; response shape may have changed')
+    if unavailable:
+        _warn_unavailable(chat.title, unavailable)
     return chat, data
 
 
@@ -437,14 +464,14 @@ class ChatGPT(engine.Provider):
 
     def listing(self, s) -> list[engine.ChatRef]:
         s.listing_complete = True
-        return [engine.ChatRef(id=item.get('id', ''), title=item.get('title') or '',
+        return [engine.ChatRef(id=item.get('id', ''), title=_clean_title(item.get('title')),
                                updated_at=item.get('update_time'), data=item,
                                project=item.get('_project'),
                                state='archived' if item.get('is_archived') else 'active')
                 for item in list_all_conversations(s.page, s.token)]
 
     def archived_listing(self, s) -> list[engine.ChatRef]:
-        return [engine.ChatRef(id=item.get('id', ''), title=item.get('title') or '',
+        return [engine.ChatRef(id=item.get('id', ''), title=_clean_title(item.get('title')),
                                updated_at=item.get('update_time'), data=item,
                                state='archived')
                 for item in list_archived_conversations(s.page, s.token)]
@@ -467,7 +494,8 @@ class ChatGPT(engine.Provider):
 
     def fetch(self, s, ref: engine.ChatRef) -> engine.Fetched:
         item = ref.data or {}
-        chat, raw = fetch_conversation(s.page, s.token, ref.id, item.get('title') or ref.title)
+        chat, raw = fetch_conversation(s.page, s.token, ref.id,
+                                       _clean_title(item.get('title')) or _clean_title(ref.title))
         if '_project' not in item and s.project_names is None:
             # Fetched by URL: find its project from the conversation itself.
             s.project_names = {p['id']: p['name'] for p in list_projects(s.page, s.token)}

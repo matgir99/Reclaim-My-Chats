@@ -84,7 +84,8 @@ def _portable(name: str, *, folder: bool) -> str:
 
 
 def slugify(title: str) -> str:
-    return _portable(re.sub(r'[^\w\s-]', '', title)[:60].strip(), folder=True)
+    clean = re.sub(r'[\r\n\t]+', ' ', title)
+    return _portable(re.sub(r'[^\w\s-]', '', clean)[:60].strip(), folder=True)
 
 
 def sanitize_filename(name: str) -> str:
@@ -504,9 +505,11 @@ class _Media:
 
 
 def _header(chat: Chat) -> list[str]:
-    out = [f'# {chat.title}\n\n']
+    heading = re.sub(r'[\r\n\t]+', ' ', chat.title or '').strip() or '(untitled)'
+    out = [f'# {heading}\n\n']
     if chat.project:
-        out.append(f'**Project:** {chat.project}\n\n')
+        project = re.sub(r'[\r\n\t]+', ' ', chat.project).strip()
+        out.append(f'**Project:** {project}\n\n')
     if chat.source_url:
         out.append(f'**Source:** {chat.source_url}\n\n')
     out.append(f'**Scraped:** {time.strftime("%Y-%m-%d %H:%M:%S")}\n\n---\n\n')

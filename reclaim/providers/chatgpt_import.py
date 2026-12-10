@@ -173,6 +173,10 @@ def _export_preambles(nodes: list[dict]) -> set[int]:
     return found
 
 
+def _clean_title(title) -> str:
+    return re.sub(r'[\r\n\t]+', ' ', title).strip() if isinstance(title, str) else ''
+
+
 def parse_conversation(conv: dict, attachments: list[Attachment] | None = None) -> Chat | None:
     mapping = conv.get('mapping') or {}
     nodes = _linearize(mapping, conv.get('current_node'))
@@ -183,7 +187,7 @@ def parse_conversation(conv: dict, attachments: list[Attachment] | None = None) 
         return None
     if attachments:
         turns[-1].attachments.extend(attachments)
-    return Chat(id=conv.get('id', ''), title=conv.get('title', '') or '(untitled)',
+    return Chat(id=conv.get('id', ''), title=_clean_title(conv.get('title')) or '(untitled)',
                 source_url=f"https://chatgpt.com/c/{conv.get('id', '')}",
                 turns=turns, provider=PROVIDER)
 

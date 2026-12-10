@@ -27,6 +27,8 @@ from ..core.batchexecute import build_f_req, decode_response, error_message
 from ..core.model import Chat, Turn
 
 APP_URL = 'https://gemini.google.com/app'
+SIGN_IN_URL = ('https://accounts.google.com/ServiceLogin'
+               '?continue=https%3A%2F%2Fgemini.google.com%2Fapp')
 BATCH_URL = 'https://gemini.google.com/_/BardChatUi/data/batchexecute'
 PROVIDER = 'googlegemini'
 
@@ -56,9 +58,9 @@ RPC_JS = """window.__ggRpc = async function(a) {
 # Session + tokens
 # ---------------------------------------------------------------------------
 _TOKEN_PATTERNS = (
-    ('SNlM0e', r'"SNlM0e":"([^"]+)"'),   # form field `at`
-    ('cfb2h', r'"cfb2h":"([^"]+)"'),     # `bl` (build label)
-    ('FdrFJe', r'"FdrFJe":"([^"]+)"'),   # `f.sid` (session id)
+    ('SNlM0e', r'"SNlM0e":\s*"([^"]+)"'),   # form field `at`
+    ('cfb2h', r'"cfb2h":\s*"([^"]+)"'),     # `bl` (build label)
+    ('FdrFJe', r'"FdrFJe":\s*"([^"]+)"'),   # `f.sid` (session id)
 )
 
 
@@ -72,29 +74,54 @@ def extract_tokens(html: str) -> dict:
     return out
 
 
-def ensure_logged_in(page):
+def _page_tokens(page) -> dict | None:
+    """Session tokens when `page` is on gemini.google.com with a logged-in SNlM0e."""
+    if not browser.on_host('gemini.google.com')(page.url):
+        return None
+    tokens = extract_tokens(page.content())
+    return tokens if 'SNlM0e' in tokens else None
+
+
+def _prepare_rpc(page, tokens: dict) -> dict:
+    page.evaluate(RPC_JS)
+    return tokens
+
+
+def ensure_logged_in(page) -> dict:
+    """Open Gemini and return its session tokens, waiting for Google login if needed."""
     browser.open_login_page(page, APP_URL)
     time.sleep(3)
-    browser.interactive_login(page, 'accounts.google.com',
-                              browser.on_host('gemini.google.com'), 'Google',
-                              provider=PROVIDER)
+    tokens = _page_tokens(page)
+    if not tokens and browser.on_host('gemini.google.com')(page.url):
+        with contextlib.suppress(Exception):
+            page.reload(wait_until='domcontentloaded', timeout=60000)
+        time.sleep(2)
+        tokens = _page_tokens(page)
+        if not tokens and not browser.login_wait_disabled():
+            # Signed-out Gemini keeps the browser on gemini.google.com/app without
+            # redirecting to accounts.google.com, so go to Google Sign-In directly.
+            browser.open_login_page(page, SIGN_IN_URL)
+            time.sleep(2)
+    if not tokens:
+        tokens = browser.wait_for_login(page, PROVIDER, 'Google',
+                                        lambda: _page_tokens(page))
+    return tokens
 
 
 def init_session(page) -> dict:
     """Load /app, extract the fresh tokens, inject the RPC helper."""
     page.goto(APP_URL, wait_until='domcontentloaded', timeout=60000)
     time.sleep(2)
-    tokens = extract_tokens(page.content())
-    if 'SNlM0e' not in tokens:
+    tokens = _page_tokens(page)
+    if not tokens:
         with contextlib.suppress(Exception):
             page.reload(wait_until='domcontentloaded', timeout=60000)
         time.sleep(3)
-        tokens = extract_tokens(page.content())
-    if 'SNlM0e' not in tokens:
+        tokens = _page_tokens(page)
+    if not tokens:
         raise RuntimeError('no SNlM0e token in /app HTML (shape changed '
                            'or not logged in?)')
-    page.evaluate(RPC_JS)
-    return tokens
+    return _prepare_rpc(page, tokens)
 
 
 def rpc_call(page, tokens: dict, rpcid: str, payload, reqid: int,
@@ -339,9 +366,9 @@ class GoogleGemini(engine.Provider):
     pace = 0.4
 
     def open(self, page):
-        ensure_logged_in(page)
+        tokens = _prepare_rpc(page, ensure_logged_in(page))
         # Each request carries a counter that keeps increasing during a session.
-        return SimpleNamespace(page=page, tokens=init_session(page), reqid=100000,
+        return SimpleNamespace(page=page, tokens=tokens, reqid=100000,
                                listing_complete=True)
 
     def listing(self, s) -> list[engine.ChatRef]:

@@ -5,6 +5,7 @@ Details panel both use. See events.py for the kinds."""
 from __future__ import annotations
 
 import logging
+import re
 import sys
 import time
 from typing import TextIO
@@ -28,12 +29,18 @@ _STATIC_KINDS = {
 }
 
 
+def _single_line(text: str) -> str:
+    return re.sub(r'[\r\n\t]+', ' ', text).strip() if text else ''
+
+
 def _describe_titled(title: str, message: str, prefix: str = '') -> str:
-    return f'{prefix}{title} — {message}' if title else f'{prefix}{message}'
+    clean = _single_line(title)
+    return f'{prefix}{clean} — {message}' if clean else f'{prefix}{message}'
 
 
 def _describe_outcome(event: ProgressEvent) -> str:
-    kind, title, message = event.kind, event.title, event.message
+    kind, message = event.kind, event.message
+    title = _single_line(event.title)
     if kind == 'chat_completed':
         return f'{title} — saved ({message})'
     if kind == 'error':
@@ -129,17 +136,19 @@ class TerminalRenderer:
         return '\n'.join((f'\n{RULE}', f'  {event.message}', *detail, RULE))
 
     def _chat_line(self, event: ProgressEvent) -> str | None:
+        title = _single_line(event.title)
         if event.kind == 'chat_listed':  # --list prints titles in any mode
-            return f'{event.current}. {event.title}'
+            return f'{event.current}. {title}'
         if not self.verbose:
             return None
         if event.kind == 'chat_started':
             return progress(event.current, event.total, self._started) if event.total else None
-        line = f'{_position(event)}{event.title[:TITLE_WIDTH]} -> {event.message}'
+        line = f'{_position(event)}{title[:TITLE_WIDTH]} -> {event.message}'
         return f'{line}\n    {event.detail}' if event.detail else line
 
     def _failure(self, event: ProgressEvent) -> str:
-        where = (f'{_position(event)}{event.title[:TITLE_WIDTH]} -> ' if event.title
+        title = _single_line(event.title)[:TITLE_WIDTH]
+        where = (f'{_position(event)}{title} -> ' if title
                  else f'{event.provider}: ' if event.provider else '')
         line = f'{where}FAILED: {event.message}'
         if self.verbose and event.detail:  # the traceback
@@ -148,7 +157,7 @@ class TerminalRenderer:
 
     @staticmethod
     def _warning(event: ProgressEvent) -> str:
-        title = event.title[:TITLE_WIDTH]
+        title = _single_line(event.title)[:TITLE_WIDTH]
         return f'  warning: {title}: {event.message}' if title else f'warning: {event.message}'
 
     def _plan(self, event: ProgressEvent) -> str:
