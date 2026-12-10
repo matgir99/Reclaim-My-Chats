@@ -140,6 +140,7 @@ class SyncView:
         assert ft is not None
         self.window = window
         self.hide_inactive = False
+        self._infos: dict[str, status.ProviderStatus] = {}
         self.rows: dict[str, _SourceRow] = {
             name: _SourceRow(self, name, name in window.enabled)
             for name in DISPLAY_ORDER
@@ -238,7 +239,7 @@ class SyncView:
         ], vertical_alignment=ft.CrossAxisAlignment.CENTER, key='sync-header')
 
         cloud_header = ft.Row([
-            section_label('Cloud services', 'browser sign-in', icon=ft.Icons.CLOUD),
+            section_label('Cloud services', icon=ft.Icons.CLOUD),
             self.filter_btn,
         ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN)
         cloud_list = ft.Column([self.rows[n].container for n in CLOUD_PROVIDERS],
@@ -256,8 +257,7 @@ class SyncView:
             cloud_header,
             cloud_list,
             ft.Container(height=2),
-            section_label('Local coding agents', 'files on this computer',
-                          icon=ft.Icons.TERMINAL),
+            section_label('Local coding agents', icon=ft.Icons.TERMINAL),
             local_list,
         ], spacing=6, scroll=ft.ScrollMode.AUTO, expand=True,
            horizontal_alignment=ft.CrossAxisAlignment.STRETCH, key='provider-rows')
@@ -326,7 +326,9 @@ class SyncView:
             self.window.error(f'Could not save active sources: {exc}')
             return
         self.window.enabled = new_enabled
+        self._refresh_row_state(name, self.rows[name], active)
         self._apply_visibility_and_counts()
+        self.update_badges(self.window.runs.pending)
         self.window.refresh_browser_banner()
         self.window.selection_changed()
 
@@ -334,6 +336,27 @@ class SyncView:
         self.hide_inactive = not self.hide_inactive
         self._apply_visibility_and_counts()
         self.window.page.update()
+
+    def _refresh_row_state(self, name: str, row: _SourceRow, active: bool, *,
+                           keep: tuple[str, ...] = ()) -> None:
+        row.set_active_style(active)
+        row.refresh_kimi_label()
+        info = self._infos.get(name)
+        current = str(row.status.value or '')
+        if keep and current.startswith(keep):
+            return
+        if info is not None:
+            row.status.tooltip = status_details(info)
+            row.status.value = status_text(info) if (active or info.present) else inactive_text(name)
+            pending = self.window.runs.pending.get(name, 0)
+            row.set_pill(f'{pending} new' if (active and pending) else initial_badge(info, active))
+            return
+        if active:
+            row.status.value = 'No chats saved yet'
+            row.set_pill('Never synced')
+        else:
+            row.status.value = inactive_text(name)
+            row.set_pill('Off' if (row.is_cloud or present(name)) else 'Not detected')
 
     def _apply_visibility_and_counts(self) -> None:
         inactive_count = 0
@@ -353,12 +376,9 @@ class SyncView:
 
     def set_enabled(self, enabled: list[str]) -> None:
         for name, row in self.rows.items():
-            on = name in enabled
-            row.set_active_style(on)
-            if not on:
-                row.set_pill('Off' if (row.is_cloud or present(name)) else 'Not detected')
-                row.status.value = inactive_text(name)
+            self._refresh_row_state(name, row, name in enabled)
         self._apply_visibility_and_counts()
+        self.update_badges(self.window.runs.pending)
 
     def set_busy(self, busy: bool, running: bool) -> None:
         has_active = bool(self.window.enabled)
@@ -377,25 +397,9 @@ class SyncView:
     def refresh(self, infos: list[status.ProviderStatus], enabled: list[str],
                 keep: tuple[str, ...] = ()) -> None:
         self.subtitle.value = last_sync_summary(infos)
-        by_name = {info.provider: info for info in infos}
+        self._infos = {info.provider: info for info in infos}
         for name, row in self.rows.items():
-            info = by_name.get(name)
-            active = name in enabled
-            row.set_active_style(active)
-            row.refresh_kimi_label()
-            current = str(row.status.value or '')
-            kept = bool(keep and current.startswith(keep))
-            if info is not None and not kept:
-                row.status.tooltip = status_details(info)
-                if active or info.present:
-                    row.status.value = status_text(info)
-                else:
-                    row.status.value = inactive_text(name)
-                pending = self.window.runs.pending.get(name, 0)
-                if active and pending:
-                    row.set_pill(f'{pending} new')
-                else:
-                    row.set_pill(initial_badge(info, active))
+            self._refresh_row_state(name, row, name in enabled, keep=keep)
         self._apply_visibility_and_counts()
 
     def apply_pending(self, pending: dict[str, int], checked: list[str]) -> None:

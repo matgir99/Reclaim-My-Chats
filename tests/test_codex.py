@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from reclaim.core import database
+from reclaim.core import database, writer
 from reclaim.core.events import ProgressEvent
 from reclaim.core.service import ArchiveController
 from reclaim.providers import codex
@@ -181,7 +181,9 @@ class TestCodex(unittest.TestCase):
         self.assertLess(md.index('The shelf is planned.'), md.index('thanks'))
         self.assertIn('Welcome.', md)
         self.assertEqual(len(list((self.base / 'Home Build' / 'Shelf').glob('*.png'))), 1)
-        raw = json.loads((self.base / 'Home Build' / 'Shelf' / 'raw.json').read_text())
+        raw = writer.read_raw(self.base / 'Home Build' / 'Shelf')
+        assert raw is not None
+        self.assertTrue((self.base / 'Home Build' / 'Shelf' / 'raw.json.gz').is_file())
         self.assertEqual(len(raw['thread']['files']), 2)
         ran = next(i for i in raw['items'] if i['type'] == 'CommandExecution')
         self.assertEqual(len(ran['aggregated_output']), 2000)

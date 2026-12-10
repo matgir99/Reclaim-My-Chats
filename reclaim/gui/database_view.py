@@ -194,11 +194,6 @@ class DatabaseView:
             'Clean up duplicates', icon=ft.Icons.CLEANING_SERVICES,
             on_click=self._clean_duplicates, disabled=True, key='confirm-tidy',
         )
-        self.auto_retire_switch = ft.Switch(
-            label='Automatically clean up older copies after each sync',
-            value=False, on_change=self._toggle_auto_retire,
-            key='settings-retire-older-copies',
-        )
         dupes_card = card(ft.Column([
             ft.Row([
                 ft.Column([
@@ -207,33 +202,41 @@ class DatabaseView:
                 ], spacing=2, expand=True),
                 self.clean_dupes_btn,
             ], vertical_alignment=ft.CrossAxisAlignment.CENTER),
-            self.auto_retire_switch,
+            ft.Text(
+                'Updated chats are always overwritten in place during Sync. This check only '
+                'looks for leftover duplicate folders with the same chat ID (for example from a '
+                'cloud-drive conflict or older app version) whose messages are already in the '
+                'latest copy, and cleans them up automatically after each full sync.',
+                size=12, color=ft.Colors.ON_SURFACE_VARIANT,
+            ),
             self.dupes_list,
         ], spacing=10), key='duplicates-card')
 
-        self.compress_summary = ft.Text('Scanning saved response files…', size=13,
+        self.compress_summary = ft.Text('Scanning saved provider JSON files…', size=13,
                                         key='compress-summary')
         self.compress_now_btn = ft.FilledButton(
             'Compress existing files', icon=ft.Icons.COMPRESS,
             on_click=self._compress_existing, disabled=True, key='compress-existing',
         )
         self.compress_switch = ft.Switch(
-            label='Compress raw response data automatically for new syncs',
-            value=False, on_change=self._toggle_compress_raw,
+            label='Compress provider JSON backup files (raw.json.gz) during Sync',
+            value=True, on_change=self._toggle_compress_raw,
             key='settings-compress-raw',
         )
         compress_card = card(ft.Column([
             ft.Row([
                 ft.Column([
-                    ft.Text('Storage compression', size=15, weight=ft.FontWeight.W_600),
+                    ft.Text('Backup data compression', size=15, weight=ft.FontWeight.W_600),
                     self.compress_summary,
                 ], spacing=2, expand=True),
                 self.compress_now_btn,
             ], vertical_alignment=ft.CrossAxisAlignment.CENTER),
             ft.Text(
-                'Reclaim saves each chat’s original provider response alongside Markdown so '
-                'future updates can re-parse it. Compressing keeps identical data in about a '
-                'sixth of the disk space.',
+                'Alongside each readable Markdown chat and its attachments, Reclaim stores a '
+                'technical JSON copy of the provider’s original data (raw.json) for recovery '
+                'and future format updates. Compressing those JSON files (raw.json.gz) shrinks '
+                'them by ~80% while leaving all your Markdown files and attachments untouched '
+                'and directly readable.',
                 size=12, color=ft.Colors.ON_SURFACE_VARIANT,
             ),
             self.compress_switch,
@@ -278,7 +281,6 @@ class DatabaseView:
         self.window.set_nav_badge('database', str(flagged) if flagged else '')
 
     def set_busy(self, busy: bool) -> None:
-        self.auto_retire_switch.disabled = busy or self.window.settings_error is not None
         self.compress_switch.disabled = busy or self.window.settings_error is not None
         self._sync_action_buttons(busy)
 
@@ -302,7 +304,6 @@ class DatabaseView:
         archive = window.database_path()
         if archive is None or window.settings_error is not None:
             return
-        self.auto_retire_switch.value = config.retire_older_copies(window.root)
         self.compress_switch.value = config.compress_raw(window.root)
         state = await asyncio.to_thread(database.inspect, archive)
         if not state.usable:
@@ -385,12 +386,12 @@ class DatabaseView:
         if self._raw_files:
             est = format_bytes(int(self._raw_bytes * 0.8))
             self.compress_summary.value = (
-                f'{len(self._raw_files):,} uncompressed file(s) '
-                f'({format_bytes(self._raw_bytes)}; compression saves ~{est}).'
+                f'{len(self._raw_files):,} uncompressed raw.json file(s) '
+                f'({format_bytes(self._raw_bytes)}; compressing saves ~{est}).'
             )
             self.compress_now_btn.content = f'Compress {len(self._raw_files):,} files'
         else:
-            self.compress_summary.value = 'All saved raw response files are already compressed.'
+            self.compress_summary.value = 'All provider JSON backup files are compressed.'
             self.compress_now_btn.content = 'Compress existing files'
         self._sync_action_buttons()
 
@@ -448,10 +449,10 @@ class DatabaseView:
             modal=True,
             key='confirm-permanent-delete',
             title=ft.Text('Delete permanently?'),
-            content=ft.Text(
+            content=ft.SelectionArea(content=ft.Text(
                 f'This permanently deletes {len(selected)} chat folder(s) from disk '
                 'and cannot be undone.'
-            ),
+            )),
             actions=[
                 ft.OutlinedButton('Cancel', on_click=lambda _: window.page.pop_dialog(),
                                   key='cancel-delete'),
@@ -473,14 +474,6 @@ class DatabaseView:
             self.window.runs.set_summary(f'Cleaned up {len(retired)} older duplicate folder(s).')
             await self.window.refresh_archive()
             await self.refresh()
-
-    def _toggle_auto_retire(self, e) -> None:
-        try:
-            config.update(self.window.root, retire_older_copies=bool(e.control.value))
-        except (OSError, ValueError) as exc:
-            self.auto_retire_switch.value = config.retire_older_copies(self.window.root)
-            self.window.error(f'Could not save setting: {exc}')
-            self.window.page.update()
 
     def _toggle_compress_raw(self, e) -> None:
         try:

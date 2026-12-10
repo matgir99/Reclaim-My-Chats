@@ -334,6 +334,48 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.window.settings_view.archived_action_dropdown.value, 'delete')
         self.assertEqual(self.window.settings_view.deleted_action_dropdown.value, 'keep')
 
+    async def test_defaults_selection_area_section_headers_and_live_toggle_status(self):
+        assert gui.ft is not None
+        self.assertIsInstance(self.page.controls[0], gui.ft.SelectionArea)
+        self.assertTrue(config.check_on_startup(self.root))
+        self.assertTrue(config.compress_raw(self.root))
+        await self.window.settings_view.save_settings(
+            archive=str(self.root / 'chats'),
+            check_on_startup=False,
+        )
+        self.assertFalse(config.check_on_startup(self.root))
+
+        # Toggling an inactive local source ON clears the "Off — toggle on..." message immediately
+        with (patch('reclaim.gui.sync_view.present', return_value=True),
+              patch('reclaim.gui.text.present', return_value=True)):
+            self.window.sync_view.on_toggle_source('codex', False)
+            codex_row = self.window.sync_view.rows['codex']
+            self.assertEqual(codex_row.pill_text.value, 'Off')
+            self.assertEqual(codex_row.status.value, 'Off · toggle on to include in Sync all')
+            self.window.sync_view.on_toggle_source('codex', True)
+            self.assertEqual(codex_row.pill_text.value, 'Never synced')
+            self.assertEqual(codex_row.status.value, 'No chats saved yet')
+            self.window.sync_view.on_toggle_source('codex', False)
+            self.assertEqual(codex_row.pill_text.value, 'Off')
+            self.assertEqual(codex_row.status.value, 'Off · toggle on to include in Sync all')
+
+        # Section labels omit "browser sign-in" and "files on this computer"
+        texts: list[str] = []
+        stack: list[Any] = [self.window.sync_view.root]
+        while stack:
+            ctrl = stack.pop()
+            if isinstance(ctrl, gui.ft.Text) and isinstance(ctrl.value, str):
+                texts.append(ctrl.value)
+            for attr in ('content', 'controls'):
+                child = getattr(ctrl, attr, None)
+                if isinstance(child, list):
+                    stack.extend(child)
+                elif child is not None and not isinstance(child, str):
+                    stack.append(child)
+        self.assertIn('Cloud services', texts)
+        self.assertIn('Local coding agents', texts)
+        self.assertFalse(any('browser sign-in' in t or 'files on this computer' in t for t in texts))
+
     async def test_settings_find_existing_database_offers_one_click_use(self):
         other = discover.Found(self.root / 'other-chats', chats=42,
                                profile=self.root / 'other-profile')
@@ -382,15 +424,15 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((chat_dir / 'raw.json.gz').is_file())
         self.assertIn('Compressed 1 file(s)', self.window.summary.value)
 
-        # Toggles in Database -> Storage & cleanup persist immediately
+        # Compression toggle in Database -> Storage & cleanup persists immediately
+        self.window.database_view.compress_switch.value = False
+        self.window.database_view._toggle_compress_raw(
+            _EventObj(self.window.database_view.compress_switch))
+        self.assertFalse(config.compress_raw(self.root))
         self.window.database_view.compress_switch.value = True
         self.window.database_view._toggle_compress_raw(
             _EventObj(self.window.database_view.compress_switch))
         self.assertTrue(config.compress_raw(self.root))
-        self.window.database_view.auto_retire_switch.value = True
-        self.window.database_view._toggle_auto_retire(
-            _EventObj(self.window.database_view.auto_retire_switch))
-        self.assertTrue(config.retire_older_copies(self.root))
 
     async def test_preview_dialog_applies_subset_and_disables_apply_at_zero(self):
         class _PlannedController(_Controller):

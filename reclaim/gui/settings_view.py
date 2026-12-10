@@ -82,7 +82,7 @@ class SettingsView:
 
         self.startup_check = ft.Switch(
             label='Check for new chats quietly on startup',
-            value=False, key='settings-check-on-startup',
+            value=True, key='settings-check-on-startup',
         )
         self.autostart_check = ft.Switch(
             label='Start Reclaim My Chats when I sign in to this computer',

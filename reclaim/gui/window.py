@@ -190,8 +190,11 @@ class ReclaimWindow:
             [sidebar, ft.VerticalDivider(width=1, thickness=1), content_host],
             spacing=0, expand=True, key='app-shell',
         )
-        page.add(ft.Container(
-            content=ft.Column([self.onboarding.root, self.shell], spacing=0, expand=True),
+        page.add(ft.SelectionArea(
+            content=ft.Container(
+                content=ft.Column([self.onboarding.root, self.shell], spacing=0, expand=True),
+                expand=True,
+            ),
             expand=True,
         ))
         self.settings_view.load_values()
@@ -418,11 +421,11 @@ class ReclaimWindow:
         self.page.show_dialog(ft.AlertDialog(
             modal=True,
             title=ft.Text('Create a new database?'),
-            content=ft.Text(
+            content=ft.SelectionArea(content=ft.Text(
                 f'This creates an empty Reclaim My Chats database in {path}. '
                 'If your existing database is on a disconnected drive or synced folder, '
                 'cancel, connect it, and click Retry.'
-            ),
+            )),
             actions=[
                 ft.OutlinedButton('Cancel', on_click=lambda _: self.page.pop_dialog(),
                                   key='cancel-create-database'),
@@ -452,7 +455,7 @@ class ReclaimWindow:
         self.page.show_dialog(ft.AlertDialog(
             modal=True,
             title=ft.Text('Another run is using this folder'),
-            content=ft.Text(str(exc)),
+            content=ft.SelectionArea(content=ft.Text(str(exc))),
             actions=actions,
         ))
 
@@ -460,7 +463,7 @@ class ReclaimWindow:
         assert ft is not None
         self.page.show_dialog(ft.AlertDialog(
             title=ft.Text('Notice'),
-            content=ft.Text(message),
+            content=ft.SelectionArea(content=ft.Text(message)),
             actions=[ft.FilledButton('Close', on_click=lambda _: self.page.pop_dialog(),
                                      key='close-error')],
         ))

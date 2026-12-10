@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from reclaim.core import browser, config, engine
+from reclaim.core import browser, config, engine, writer
 from reclaim.core.events import ProgressEvent, routed
 from reclaim.core.manifest import SyncState
 from reclaim.core.model import Chat, Turn
@@ -76,7 +76,8 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn('Done: 3 ok, 0 failed', out)
         self.assertTrue((self.out / 'Beta' / 'Beta.md').exists())
-        self.assertEqual(json.loads((self.out / 'Beta' / 'raw.json').read_text()), {'id': 'b'})
+        self.assertEqual(writer.read_raw(self.out / 'Beta'), {'id': 'b'})
+        self.assertTrue((self.out / 'Beta' / 'raw.json.gz').is_file())
         manifest = json.loads((self.out / '.reclaim_manifest.json').read_text())
         self.assertEqual(manifest['chats'][0]['path'], 'api')
         self.provider.fetched.clear()

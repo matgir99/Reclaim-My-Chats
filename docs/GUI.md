@@ -36,10 +36,12 @@ Reclaim My Chats uses a left-sidebar desktop shell with four focused views
 - **Archived & deleted:** Filter by state (*All* / *Archived* / *Deleted*) and
   source, select all or individual chats, open folders, **Restore**, or **Delete
   permanently** (after confirmation).
-- **Storage & cleanup:** Unifies **Duplicate copies** (live scan, preview,
-  **Clean up duplicates**, and the automatic cleanup toggle) with **Storage
-  compression** (automatic compression toggle plus an always-available **Compress
-  existing files** action).
+- **Storage & cleanup:** Unifies **Duplicate copies** (live scan, preview, and
+  **Clean up duplicates** for leftover duplicate folders; updated chats are
+  overwritten in place and redundant duplicates clean up automatically) with
+  **Backup data compression** (compresses provider `raw.json` files to
+  `raw.json.gz` by default while keeping Markdown and attachments untouched,
+  plus a **Compress existing files** action).
 
 ### Settings
 - **Storage:** Choose the database folder or click **Find existing database on
@@ -52,8 +54,8 @@ Reclaim My Chats uses a left-sidebar desktop shell with four focused views
   **Download Chromium** when missing, custom browser path, sign-in wait timeout,
   and a collapsible **Advanced: Browser session folder** setting.
 - **Behavior & appearance:** Start at system login, check quietly on startup
-  (updates new-chat badges on Sync without interrupting with a modal), and
-  **System / Light / Dark** theme switcher.
+  (on by default; updates new-chat badges on Sync without interrupting with a
+  modal), and **System / Light / Dark** theme switcher.
 
 ### Help & Diagnostics
 - **System health** (`reclaim doctor` checks), **Test active connections**

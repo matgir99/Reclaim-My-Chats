@@ -288,9 +288,9 @@ def login_timeout(root: Path | None = None) -> int:
 
 
 def check_on_startup(root: Path | None = None) -> bool:
-    """True when the GUI should check for updates non-interactively on startup."""
+    """True when the GUI checks for updates non-interactively on startup (on by default)."""
     base = Path(root) if root is not None else default_root()
-    return bool(load(base).get('check_on_startup', False))
+    return bool(load(base).get('check_on_startup', True))
 
 
 def start_at_login(root: Path | None = None) -> bool:
@@ -300,17 +300,15 @@ def start_at_login(root: Path | None = None) -> bool:
 
 
 def retire_older_copies(root: Path | None = None) -> bool:
-    """True when an update should replace older copies of a chat by the current one.
-
-    Off by default: it removes files, so the owner of the database chooses it."""
+    """True when an update replaces older copies of a chat with the current one (on by default)."""
     base = Path(root) if root is not None else default_root()
-    return bool(load(base).get('retire_older_copies', False))
+    return bool(load(base).get('retire_older_copies', True))
 
 
 def compress_raw(root: Path | None = None) -> bool:
-    """True when a chat's response is saved as raw.json.gz instead of raw.json."""
+    """True when a chat's response is saved compressed as raw.json.gz (on by default)."""
     base = Path(root) if root is not None else default_root()
-    return bool(load(base).get('compress_raw', False))
+    return bool(load(base).get('compress_raw', True))
 
 
 def theme(root: Path | None = None) -> str:
@@ -397,17 +395,13 @@ def _apply_optional(data: dict, *, profile: str | None, kimi_region: str | None,
         ('theme', theme, 'system'),
         ('archived_action', archived_action, 'move'),
         ('deleted_action', deleted_action, 'move'),
+        ('check_on_startup', check_on_startup, True),
+        ('start_at_login', start_at_login, False),
+        ('retire_older_copies', retire_older_copies, True),
+        ('compress_raw', compress_raw, True),
     ):
         if val is not None:
             _set_or_drop(data, key, None if val == default else val)
-    for key, flag in (
-        ('check_on_startup', check_on_startup),
-        ('start_at_login', start_at_login),
-        ('retire_older_copies', retire_older_copies),
-        ('compress_raw', compress_raw),
-    ):
-        if flag is not None:
-            _set_or_drop(data, key, True if flag else None)
 
 
 def _write_settings(root: Path, data: dict) -> None:

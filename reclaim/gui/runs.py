@@ -475,11 +475,11 @@ class Runs:
             modal=True,
             key='review-plan-dialog',
             title=ft.Text(title),
-            content=ft.Container(
+            content=ft.SelectionArea(content=ft.Container(
                 width=580,
                 content=ft.Column(controls, spacing=8, scroll=ft.ScrollMode.AUTO, height=360,
                                   key='review-items'),
-            ),
+            )),
             actions=[
                 ft.OutlinedButton(cancel_label, on_click=lambda _: page.pop_dialog(),
                                   key='review-skip'),
@@ -504,11 +504,11 @@ class Runs:
         page.show_dialog(ft.AlertDialog(
             modal=True,
             title=ft.Text('Re-download all chats?'),
-            content=ft.Text(
+            content=ft.SelectionArea(content=ft.Text(
                 f'This fetches every conversation again and overwrites existing saved copies '
                 f'for {names}. Your saved folders are kept safe, and older copies are only '
                 'removed if automatic cleanup is enabled.'
-            ),
+            )),
             actions=[
                 ft.OutlinedButton('Cancel', on_click=lambda _: page.pop_dialog(),
                                   key='cancel-rebuild'),
