@@ -41,6 +41,7 @@ _ACTION_LABELS = {
     'fetch (rebuild)': 'Re-download',
     'move (archived)': 'Move to Archived',
     'move (deleted)': 'Move to Deleted',
+    'move (permanently_deleted)': 'Delete local copy',
     'move (active)': 'Restore to Active',
 }
 

@@ -11,6 +11,7 @@ from datetime import datetime
 from functools import partial
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, ClassVar
 from unittest.mock import patch
 
@@ -306,6 +307,8 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
                 check_on_startup=True,
                 start_at_login=True,
                 theme='dark',
+                archived_action='keep',
+                deleted_action='delete',
             )
         auto_mock.assert_called_once_with(True)
         self.assertEqual(config.archive_root(self.root), target)
@@ -315,8 +318,21 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(config.check_on_startup(self.root))
         self.assertTrue(config.start_at_login(self.root))
         self.assertEqual(config.theme(self.root), 'dark')
+        self.assertEqual(config.archived_action(self.root), 'keep')
+        self.assertEqual(config.deleted_action(self.root), 'delete')
         assert gui.ft is not None
         self.assertEqual(self.page.theme_mode, gui.ft.ThemeMode.DARK)
+
+        # Direct dropdown change updates config immediately and reloads cleanly
+        self.window.settings_view._change_archived_action(
+            SimpleNamespace(control=SimpleNamespace(value='delete')))
+        self.window.settings_view._change_deleted_action(
+            SimpleNamespace(control=SimpleNamespace(value='keep')))
+        self.assertEqual(config.archived_action(self.root), 'delete')
+        self.assertEqual(config.deleted_action(self.root), 'keep')
+        self.window.settings_view.load_values()
+        self.assertEqual(self.window.settings_view.archived_action_dropdown.value, 'delete')
+        self.assertEqual(self.window.settings_view.deleted_action_dropdown.value, 'keep')
 
     async def test_settings_find_existing_database_offers_one_click_use(self):
         other = discover.Found(self.root / 'other-chats', chats=42,
@@ -838,3 +854,11 @@ class TestGuiModuleExports(unittest.TestCase):
                                                 encoding='utf-8')
             with self.assertRaises(config.SettingsError):
                 config.load(root)
+
+    def test_review_items_labels_permanent_deletion(self):
+        items, warnings = gui_text.review_items([
+            ProgressEvent('chat_planned', 'chatgpt', 'Gone', 1, 1,
+                          'move (permanently_deleted)', detail='cid-1'),
+        ])
+        self.assertEqual(warnings, [])
+        self.assertEqual(items[0][1], 'Delete local copy')

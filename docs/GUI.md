@@ -45,6 +45,9 @@ Reclaim My Chats uses a left-sidebar desktop shell with four focused views
 - **Storage:** Choose the database folder or click **Find existing database on
   this computer** (`core/discover.py`) to reuse an existing database and saved
   logins with one click.
+- **Archived & deleted chats:** Choose separately what **Sync** does when a
+  source app archives or deletes a chat — move it to `_Archived` / `_Deleted`
+  (default), keep the backup in the active folder, or delete the local copy too.
 - **Browser & sign-in:** Shows detected Chrome/Edge/Playwright Chromium, offers
   **Download Chromium** when missing, custom browser path, sign-in wait timeout,
   and a collapsible **Advanced: Browser session folder** setting.

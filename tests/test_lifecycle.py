@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from reclaim import __main__ as cli
 from reclaim import gui
-from reclaim.core import autostart, browser, database, engine, lifecycle, retry, status, tidy, writer
+from reclaim.core import autostart, browser, config, database, engine, lifecycle, retry, status, tidy, writer
 from reclaim.core.manifest import SyncState, save_chat
 from reclaim.core.model import Chat, Turn
 from reclaim.core.writer import read_chat_json, write_chat, write_raw
@@ -115,6 +115,138 @@ class TestLifecycleAndSyncRecords(unittest.TestCase):
         self.assertEqual(len(moved), 1)
         self.assertTrue((self.out / '_Deleted' / 'Chat 1').exists())
         self.assertTrue((self.out / 'Chat 2').exists())
+
+    def test_lifecycle_action_config_defaults_validation_and_persistence(self):
+        self.assertEqual(config.archived_action(self.root), 'move')
+        self.assertEqual(config.deleted_action(self.root), 'move')
+        config.save(self.root, providers=['chatgpt'], archive=None,
+                    archived_action='keep', deleted_action='delete')
+        self.assertEqual(config.archived_action(self.root), 'keep')
+        self.assertEqual(config.deleted_action(self.root), 'delete')
+        config.update(self.root, archived_action='move', deleted_action='move')
+        raw = json.loads((self.root / config.CONFIG_NAME).read_text(encoding='utf-8'))
+        self.assertNotIn('archived_action', raw)
+        self.assertNotIn('deleted_action', raw)
+        with self.assertRaises(ValueError):
+            config.update(self.root, archived_action='erase')
+        (self.root / config.CONFIG_NAME).write_text(
+            '{"version": 2, "deleted_action": "invalid"}', encoding='utf-8')
+        with self.assertRaisesRegex(config.SettingsError, 'deleted_action'):
+            config.load(self.root)
+
+    def test_lifecycle_keep_and_delete_policies_and_nested_subfolders(self):
+        save_chat(_chat('keep1', 'Keep Active'), self.out, SyncState(self.out, 'chatgpt'), 'keep1', '1')
+        sync = SyncState(self.out, 'chatgpt')
+        save_chat(_chat('del_outer', 'OuterChat'), self.out, sync, 'del_outer', '1')
+        save_chat(_chat('del_inner', 'InnerChat', project='OuterChat'), self.out, sync, 'del_inner', '1')
+        self.assertTrue((self.out / 'OuterChat' / 'InnerChat' / 'chat.json').is_file())
+
+        asked: list[str] = []
+        keep_plan = lifecycle.plan_lifecycle(
+            self.out, 'chatgpt', [engine.ChatRef('keep1', 'Keep Active', '1')], sync,
+            archived_refs=[], complete=True,
+            confirm=lambda cid: (asked.append(cid), 'deleted')[1],
+            archived_action='keep', deleted_action='keep',
+        )
+        self.assertEqual(asked, [])
+        self.assertEqual(keep_plan.moves, [])
+
+        delete_plan = lifecycle.plan_lifecycle(
+            self.out, 'chatgpt',
+            [engine.ChatRef('keep1', 'Keep Active', '1'),
+             engine.ChatRef('del_inner', 'InnerChat', '1', project='OuterChat')],
+            sync, archived_refs=[], complete=True,
+            confirm=lambda cid: 'deleted' if cid == 'del_outer' else 'active',
+            archived_action='keep', deleted_action='delete',
+        )
+        self.assertEqual([(m.chat_id, m.to_state) for m in delete_plan.moves],
+                         [('del_outer', lifecycle.PERMANENTLY_DELETED)])
+        lifecycle.apply_moves(self.out, sync, delete_plan)
+        self.assertFalse((self.out / 'OuterChat' / 'chat.json').exists())
+        self.assertTrue((self.out / 'OuterChat' / 'InnerChat' / 'chat.json').is_file())
+        self.assertIsNone(SyncState(self.out, 'chatgpt').known('del_outer'))
+        events = [json.loads(line)
+                  for line in (self.out / lifecycle.EVENTS_LOG).read_text(encoding='utf-8').splitlines()]
+        self.assertEqual(events[-1]['state'], lifecycle.PERMANENTLY_DELETED)
+
+        # Brake protects against bulk permanent deletion unless explicitly approved
+        bulk_out = self.db / 'ChatGPTBulk'
+        bulk_out.mkdir()
+        bulk_sync = SyncState(bulk_out, 'chatgpt')
+        for i in range(6):
+            save_chat(_chat(f'b{i}', f'Bulk {i}'), bulk_out, bulk_sync, f'b{i}', '1')
+        braked = lifecycle.plan_lifecycle(
+            bulk_out, 'chatgpt', [engine.ChatRef('b0', 'Bulk 0', '1')], bulk_sync,
+            archived_refs=[], complete=True,
+            confirm=lambda _cid: 'deleted', deleted_action='delete',
+        )
+        self.assertTrue(braked.brake_triggered)
+        self.assertIn('Mass-change brake: 5 of 6', braked.brake_reason)
+        self.assertEqual(lifecycle.apply_moves(bulk_out, bulk_sync, braked), [])
+        self.assertTrue((bulk_out / 'Bulk 1' / 'chat.json').is_file())
+        lifecycle.apply_moves(bulk_out, bulk_sync, braked, approved_ids={'b1'})
+        self.assertFalse((bulk_out / 'Bulk 1').exists())
+        self.assertTrue((bulk_out / 'Bulk 2' / 'chat.json').is_file())
+
+    def test_engine_honors_archived_and_deleted_settings(self):
+        class _PolicyProv(engine.Provider):
+            name = 'codex'
+            folder = 'Codex'
+            pace = 0.0
+
+            def __init__(self, refs):
+                self._refs = refs
+                self.fetched: list[str] = []
+
+            def open(self, page):
+                return {'page': page, 'listing_complete': True}
+
+            def listing(self, s):
+                return list(self._refs)
+
+            def from_url(self, s, url):
+                return engine.ChatRef(id=url.rsplit('/', 1)[-1])
+
+            def fetch(self, s, ref):
+                self.fetched.append(ref.id)
+                return engine.Fetched(_chat(ref.id, ref.title), raw={'id': ref.id})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = root / 'chats'
+            database.init(db)
+            out = db / 'Codex'
+            out.mkdir()
+            sync = SyncState(out, 'codex')
+            save_chat(_chat('a_del', 'Archived Gone'), out, sync, 'a_del', '1')
+            save_chat(_chat('a_keep', 'Archived Keep'), out, sync, 'a_keep', '1')
+
+            with config.use_root(root):
+                config.save(root, providers=['codex'], archive=None, archived_action='keep')
+                prov = _PolicyProv([
+                    engine.ChatRef('a_keep', 'Archived Keep', '1', state='archived'),
+                    engine.ChatRef('a_new', 'Archived New', '1', state='archived'),
+                ])
+                args = engine.parse_args(prov, ['-o', str(out)])
+                self.assertEqual(engine.run_session(prov, None, args), 0)
+                self.assertEqual(prov.fetched, ['a_new'])
+                self.assertTrue((out / 'Archived New' / 'chat.json').is_file())
+                self.assertFalse((out / '_Archived').exists())
+
+                config.update(root, archived_action='delete')
+                events = []
+                prov2 = _PolicyProv([
+                    engine.ChatRef('a_del', 'Archived Gone', '1', state='archived'),
+                    engine.ChatRef('a_new', 'Archived New', '2', state='archived'),
+                ])
+                args2 = engine.parse_args(prov2, ['-o', str(out)])
+                self.assertEqual(engine.run_session(prov2, None, args2, sink=events.append), 0)
+                self.assertEqual(prov2.fetched, [])
+                self.assertFalse((out / 'Archived Gone').exists())
+                self.assertFalse((out / 'Archived New').exists())
+                self.assertTrue(any(
+                    e.kind == 'moved' and 'deleted 2 chats from database' in e.message
+                    for e in events))
 
 
 class TestArchivedThenDeleted(unittest.TestCase):

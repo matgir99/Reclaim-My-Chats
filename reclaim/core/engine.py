@@ -276,10 +276,12 @@ def _nothing(provider: Provider, args, sink: EventSink) -> int:
 
 def _move_summary(moves) -> tuple[str, str]:
     counts: dict[str, int] = {}
+    labels = {'permanently_deleted': 'delete permanently'}
     for move in moves:
-        counts[move.to_state] = counts.get(move.to_state, 0) + 1
+        label = labels.get(move.to_state) or str(move.to_state)
+        counts[label] = counts.get(label, 0) + 1
     parts = ', '.join(f'{n} {state}' for state, n in sorted(counts.items()))
-    titles = '\n'.join(f'  - {m.title} ({m.to_state})' for m in moves)
+    titles = '\n'.join(f'  - {m.title} ({labels.get(m.to_state) or m.to_state})' for m in moves)
     return f'would move: {len(moves)} ({parts})', titles
 
 
@@ -311,7 +313,7 @@ def _plural(count: int, one: str, many: str) -> str:
 
 
 def _report_moves(sink: EventSink, provider: str, applied: list[PlannedMove]) -> None:
-    """Say what a run filed away or restored; the moves themselves print nothing."""
+    """Say what a run filed away, restored, or deleted; the moves themselves print nothing."""
     if not applied:
         return
     counts = Counter(move.to_state for move in applied)
@@ -321,9 +323,13 @@ def _report_moves(sink: EventSink, provider: str, applied: list[PlannedMove]) ->
         parts = ', '.join(f'{counts[state]} as {state}' for state in ('archived', 'deleted')
                           if counts[state])
         pieces.append(f'filed {_plural(filed, "chat", "chats")} ({parts})')
+    if counts['permanently_deleted']:
+        pieces.append(
+            f'deleted {_plural(counts["permanently_deleted"], "chat", "chats")} from database')
     if counts['active']:
         pieces.append(f'restored {_plural(counts["active"], "chat", "chats")}')
-    verbs = {'archived': 'archived', 'deleted': 'deleted', 'active': 'restored'}
+    verbs = {'archived': 'archived', 'deleted': 'deleted',
+             'active': 'restored', 'permanently_deleted': 'deleted permanently'}
     titles = '\n'.join(f'  - {move.title} ({verbs[move.to_state]})' for move in applied)
     emit(sink, 'moved', provider, total=len(applied), message='; '.join(pieces), detail=titles)
 
@@ -363,16 +369,37 @@ def _archived_refs(provider: Provider, session) -> list[ChatRef] | None:
     return [r for r in refs if isinstance(r, ChatRef)] if isinstance(refs, list) else None
 
 
+def _apply_archived_ref_policy(refs: list[ChatRef], sync: SyncState | None,
+                               archived_action: str) -> list[ChatRef]:
+    out: list[ChatRef] = []
+    for ref in refs:
+        if ref.state != 'archived':
+            out.append(ref)
+            continue
+        if archived_action == 'delete':
+            continue
+        if sync is not None and _archived_and_saved(ref, sync):
+            continue
+        if archived_action == 'keep':
+            prev = sync.known(ref.id) if sync is not None else None
+            out.append(replace(ref, state=str((prev or {}).get('state') or 'active')))
+        else:
+            out.append(ref)
+    return out
+
+
 def _run_lifecycle(provider: Provider, session, refs: list[ChatRef], out_dir: Path,
                    args, sink: EventSink, *, dry_run: bool) -> tuple[list[ChatRef], bool]:
     """Plan and preview/apply provider lifecycle moves during unfiltered runs."""
+    on_archived = config.archived_action()
+    on_deleted = config.deleted_action()
     if (args.url or args.title or args.skip or args.limit or args.rebuild
             or not out_dir.exists()):
         return refs, False
     from . import lifecycle
     sync = SyncState(out_dir, provider.name, migrate=not dry_run)
     if not sync.records():
-        return refs, False
+        return _apply_archived_ref_policy(refs, None, on_archived), False
     archived = _archived_refs(provider, session)
     if should_stop():
         return refs, False
@@ -382,11 +409,13 @@ def _run_lifecycle(provider: Provider, session, refs: list[ChatRef], out_dir: Pa
         confirm=_confirm_callback(provider, session, sync.records()),
         stop=should_stop,
         provider_obj=provider, session=session,
+        archived_action=on_archived,
+        deleted_action=on_deleted,
     )
     if should_stop():
         return refs, False
     _emit_and_apply_lifecycle(lplan, out_dir, sync, args, provider, sink, dry_run=dry_run)
-    filtered = [r for r in refs if not _archived_and_saved(r, sync)]
+    filtered = _apply_archived_ref_policy(refs, sync, on_archived)
     return filtered, bool(lplan.moves or lplan.brake_triggered)
 
 

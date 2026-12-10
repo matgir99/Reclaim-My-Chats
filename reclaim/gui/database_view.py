@@ -172,8 +172,9 @@ class DatabaseView:
                 self.provider_filter,
             ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             ft.Text(
-                'When a chat is archived or deleted at a provider, Reclaim moves its local '
-                'folder aside instead of deleting it. Restore any chat or remove it permanently.',
+                'By default, when a chat is archived or deleted at a provider, Reclaim moves its '
+                'local folder aside instead of deleting it (configurable in Settings). Restore any '
+                'chat or remove it permanently.',
                 size=12, color=ft.Colors.ON_SURFACE_VARIANT,
             ),
             ft.Row([

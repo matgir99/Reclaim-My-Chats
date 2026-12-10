@@ -34,6 +34,27 @@ class SettingsView:
         )
         self.found_column = ft.Column([], spacing=6, visible=False, key='settings-found-list')
 
+        self.archived_action_dropdown = ft.Dropdown(
+            value='move', width=300, dense=True,
+            options=[
+                ft.DropdownOption(key='move', text='Keep backup in _Archived folder'),
+                ft.DropdownOption(key='keep', text='Keep backup in active folder'),
+                ft.DropdownOption(key='delete', text='Delete local copy too'),
+            ],
+            on_select=self._change_archived_action,
+            key='settings-archived-action',
+        )
+        self.deleted_action_dropdown = ft.Dropdown(
+            value='move', width=300, dense=True,
+            options=[
+                ft.DropdownOption(key='move', text='Keep backup in _Deleted folder'),
+                ft.DropdownOption(key='keep', text='Keep backup in active folder'),
+                ft.DropdownOption(key='delete', text='Delete local copy too'),
+            ],
+            on_select=self._change_deleted_action,
+            key='settings-deleted-action',
+        )
+
         self.browser_status = ft.Text(browser_status_text(window.root), size=13,
                                       key='settings-chrome-status', expand=True)
         self.download_chromium_btn = ft.FilledButton(
@@ -108,6 +129,33 @@ class SettingsView:
             self.found_column,
         ], spacing=10), key='settings-storage-card')
 
+        lifecycle_card = card(ft.Column([
+            ft.Text('Archived & deleted chats', size=15, weight=ft.FontWeight.W_600),
+            ft.Text(
+                'Choose what Sync does to your saved local backup when you archive or delete a '
+                'chat in a source app.',
+                size=12, color=ft.Colors.ON_SURFACE_VARIANT,
+            ),
+            ft.Row([
+                ft.Column([
+                    ft.Text('When a chat is archived in a source app', size=13,
+                            weight=ft.FontWeight.W_500),
+                    ft.Text('Applies on Sync when a source marks a saved chat as archived',
+                            size=12, color=ft.Colors.ON_SURFACE_VARIANT),
+                ], spacing=1, expand=True),
+                self.archived_action_dropdown,
+            ], vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=12),
+            ft.Row([
+                ft.Column([
+                    ft.Text('When a chat is deleted in a source app', size=13,
+                            weight=ft.FontWeight.W_500),
+                    ft.Text('Applies on Sync when a source confirms a saved chat was deleted',
+                            size=12, color=ft.Colors.ON_SURFACE_VARIANT),
+                ], spacing=1, expand=True),
+                self.deleted_action_dropdown,
+            ], vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=12),
+        ], spacing=10), key='settings-lifecycle-card')
+
         advanced_session = ft.ExpansionTile(
             title=ft.Text('Advanced: Browser session folder', size=13,
                           weight=ft.FontWeight.W_500),
@@ -143,7 +191,7 @@ class SettingsView:
             ], vertical_alignment=ft.CrossAxisAlignment.CENTER),
         ], spacing=10), key='settings-behavior-card')
 
-        body = ft.Column([storage_card, browser_card, behavior_card],
+        body = ft.Column([storage_card, lifecycle_card, browser_card, behavior_card],
                          spacing=14, scroll=ft.ScrollMode.AUTO, expand=True,
                          horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
         return ft.Column([header, body], spacing=14, expand=True,
@@ -163,6 +211,8 @@ class SettingsView:
         self.startup_check.value = config.check_on_startup(window.root)
         self.autostart_check.value = config.start_at_login(window.root)
         self.theme_picker.selected = [config.theme(window.root)]
+        self.archived_action_dropdown.value = config.archived_action(window.root)
+        self.deleted_action_dropdown.value = config.deleted_action(window.root)
         self.saved_note.value = ''
         self.refresh_browser_status()
 
@@ -177,6 +227,8 @@ class SettingsView:
     def set_busy(self, busy: bool) -> None:
         disabled = busy or self.window.settings_error is not None
         self.save_btn.disabled = disabled
+        self.archived_action_dropdown.disabled = disabled
+        self.deleted_action_dropdown.disabled = disabled
         self.download_chromium_btn.disabled = self.window.runs.running
 
     async def pick_folder(self, field: Any, title: str) -> None:
@@ -241,6 +293,24 @@ class SettingsView:
         self.found_column.controls = rows
         window.page.update()
 
+    def _save_lifecycle_action(self, *, archived_action: str | None = None,
+                               deleted_action: str | None = None) -> None:
+        try:
+            config.update(self.window.root, archived_action=archived_action,
+                          deleted_action=deleted_action)
+        except (OSError, ValueError) as exc:
+            self.window.error(str(exc))
+            return
+        self.window.settings_error = None
+        self.saved_note.value = 'Saved'
+        self.window.page.update()
+
+    def _change_archived_action(self, e) -> None:
+        self._save_lifecycle_action(archived_action=e.control.value or 'move')
+
+    def _change_deleted_action(self, e) -> None:
+        self._save_lifecycle_action(deleted_action=e.control.value or 'move')
+
     def _change_theme(self, e) -> None:
         chosen = next(iter(e.control.selected), 'system')
         apply_theme(self.window.page, chosen)
@@ -257,13 +327,17 @@ class SettingsView:
             check_on_startup=bool(self.startup_check.value),
             start_at_login=bool(self.autostart_check.value),
             theme=next(iter(self.theme_picker.selected), 'system'),
+            archived_action=self.archived_action_dropdown.value or 'move',
+            deleted_action=self.deleted_action_dropdown.value or 'move',
         )
 
     async def save_settings(self, *, archive: str, profile: str = '', chrome_path: str = '',
                             login_timeout: str | int = config.DEFAULT_LOGIN_TIMEOUT,
                             check_on_startup: bool | None = None,
                             start_at_login: bool | None = None,
-                            theme: str | None = None) -> None:
+                            theme: str | None = None,
+                            archived_action: str | None = None,
+                            deleted_action: str | None = None) -> None:
         window = self.window
         if not archive:
             window.error('Choose a database folder.')
@@ -288,6 +362,7 @@ class SettingsView:
                     window.root, archive=choice, profile=profile, chrome_path=chrome_path,
                     login_timeout=timeout, check_on_startup=check_on_startup,
                     start_at_login=start_at_login, theme=theme,
+                    archived_action=archived_action, deleted_action=deleted_action,
                 )
                 if start_at_login is not None:
                     with contextlib.suppress(OSError):

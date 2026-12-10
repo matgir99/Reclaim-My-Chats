@@ -16,6 +16,7 @@ from .manifest import SyncState
 
 ARCHIVED_DIR = '_Archived'
 DELETED_DIR = '_Deleted'
+PERMANENTLY_DELETED = 'permanently_deleted'
 EVENTS_LOG = '.reclaim_events.jsonl'
 BRAKE_SHARE = 0.10
 BRAKE_MAX = 20
@@ -170,6 +171,45 @@ def move_chat_folder(out_dir: Path, sync: SyncState, chat_id: str, to_state: str
     return target_dir
 
 
+def remove_chat_folder(out_dir: Path, sync: SyncState, chat_id: str,
+                       *, reason: str = '') -> Path | None:
+    """Permanently delete one saved chat folder (active, `_Archived`, or `_Deleted`)."""
+    record = sync.known(chat_id)
+    if record is None or not isinstance(record.get('md'), str):
+        return None
+    out_dir = Path(out_dir)
+    old_md = writer.locate_recorded(out_dir, record['md'], chat_id)
+    old_dir = old_md.parent
+    if not old_dir.is_dir() or not writer._inside(old_dir, out_dir):
+        return None
+    payload = writer.read_chat_json(old_dir)
+    if payload is not None and payload.get('id') not in (None, chat_id):
+        return None
+    old_rel = old_dir.resolve().relative_to(out_dir.resolve())
+    _remove_chat_files(old_dir)
+    writer.prune_empty_parents(out_dir, old_dir.parent)
+    sync.forget(chat_id)
+    _append_event(out_dir, chat_id, old_rel, old_rel, PERMANENTLY_DELETED, reason)
+    return old_dir
+
+
+def _planned_target(verdict: str, prev_state: str, *,
+                    archived_action: str, deleted_action: str) -> str | None:
+    if verdict == 'archived':
+        if archived_action == 'delete':
+            return PERMANENTLY_DELETED
+        if archived_action == 'move' and prev_state == 'active':
+            return 'archived'
+        return None
+    if verdict == 'deleted':
+        if deleted_action == 'delete':
+            return PERMANENTLY_DELETED
+        if deleted_action == 'move' and prev_state in ('active', 'archived'):
+            return 'deleted'
+        return None
+    return None
+
+
 def _ref_move(ref: ChatRef, prev: dict | None, to_state: str, reason: str) -> PlannedMove | None:
     if prev is None:
         return None
@@ -185,7 +225,8 @@ def _ref_move(ref: ChatRef, prev: dict | None, to_state: str, reason: str) -> Pl
 
 
 def _collect_ref_actions(refs: list[ChatRef], sync: SyncState,
-                         known: dict[str, dict]) -> tuple[list[ChatRef], list[PlannedMove], set[str]]:
+                         known: dict[str, dict], *,
+                         archived_action: str = 'move') -> tuple[list[ChatRef], list[PlannedMove], set[str]]:
     to_download: list[ChatRef] = []
     moves: list[PlannedMove] = []
     moved_ids: set[str] = set()
@@ -193,8 +234,10 @@ def _collect_ref_actions(refs: list[ChatRef], sync: SyncState,
         prev = known.get(ref.id)
         prev_state = str((prev or {}).get('state') or 'active')
         if ref.state == 'archived':
-            if (prev_state == 'active' and ref.id not in moved_ids
-                    and (move := _ref_move(ref, prev, 'archived', 'archived at provider'))):
+            target = _planned_target('archived', prev_state, archived_action=archived_action,
+                                     deleted_action='move')
+            if (target is not None and ref.id not in moved_ids
+                    and (move := _ref_move(ref, prev, target, 'archived at provider'))):
                 moves.append(move)
                 moved_ids.add(ref.id)
             continue
@@ -210,14 +253,18 @@ def _collect_ref_actions(refs: list[ChatRef], sync: SyncState,
 
 
 def _collect_archived_moves(archived_refs: list[ChatRef], known: dict[str, dict],
-                            moved_ids: set[str]) -> tuple[list[PlannedMove], set[str]]:
+                            moved_ids: set[str], *,
+                            archived_action: str = 'move') -> tuple[list[PlannedMove], set[str]]:
     moves: list[PlannedMove] = []
     seen_ids: set[str] = set()
     for ref in archived_refs:
         seen_ids.add(ref.id)
         prev = known.get(ref.id)
-        if (((prev or {}).get('state') or 'active') == 'active' and ref.id not in moved_ids
-                and (move := _ref_move(ref, prev, 'archived', 'archived at provider'))):
+        prev_state = str((prev or {}).get('state') or 'active')
+        target = _planned_target('archived', prev_state, archived_action=archived_action,
+                                 deleted_action='move')
+        if (target is not None and ref.id not in moved_ids
+                and (move := _ref_move(ref, prev, target, 'archived at provider'))):
             moves.append(move)
             moved_ids.add(ref.id)
     return moves, seen_ids
@@ -227,21 +274,25 @@ def _stopped(stop: Callable[[], bool] | None) -> bool:
     return bool(stop is not None and stop())
 
 
-def _absent_move(cid: str, prev: dict, state: str, verdict: str) -> PlannedMove | None:
-    """The move a confirmed verdict calls for: an active chat to `_Archived` or
-    `_Deleted`, an archived chat to `_Deleted`; None for anything else."""
-    if verdict == 'deleted' or (verdict == 'archived' and state == 'active'):
-        reason = ('confirmed missing at provider' if verdict == 'deleted'
-                  else 'confirmed archived at provider')
-        return PlannedMove(cid, str(prev.get('title') or cid), state, verdict, reason,
-                           str(prev.get('md') or ''))
-    return None
+def _absent_move(cid: str, prev: dict, state: str, verdict: str, *,
+                 archived_action: str = 'move', deleted_action: str = 'move') -> PlannedMove | None:
+    """The move a confirmed verdict calls for under the user's archived/deleted settings."""
+    target = _planned_target(verdict, state, archived_action=archived_action,
+                             deleted_action=deleted_action)
+    if target is None:
+        return None
+    reason = ('confirmed missing at provider' if verdict == 'deleted'
+              else 'confirmed archived at provider')
+    return PlannedMove(cid, str(prev.get('title') or cid), state, target, reason,
+                       str(prev.get('md') or ''))
 
 
 def _collect_absent_actions(known: dict[str, dict], seen_ids: set[str], moved_ids: set[str],
                             confirm: Callable[[str], str] | None, *,
                             stop: Callable[[], bool] | None = None,
-                            check_archived: bool = False) -> tuple[list[PlannedMove], list[str]]:
+                            check_archived: bool = False,
+                            archived_action: str = 'move',
+                            deleted_action: str = 'move') -> tuple[list[PlannedMove], list[str]]:
     """Ask the provider about each saved chat missing from its listings.
 
     Archived chats are asked about only when `check_archived` is set (the
@@ -257,12 +308,25 @@ def _collect_absent_actions(known: dict[str, dict], seen_ids: set[str], moved_id
         if _stopped(stop):
             break
         verdict = confirm(cid) if confirm is not None else 'unconfirmed'
-        move = _absent_move(cid, prev, state, verdict)
+        move = _absent_move(cid, prev, state, verdict, archived_action=archived_action,
+                            deleted_action=deleted_action)
         if move is not None:
             moves.append(move)
         else:
             unconfirmed.append(cid)
     return moves, unconfirmed
+
+
+def _brake_reason(moves: list[PlannedMove], downward: int, total_known: int) -> str:
+    has_delete = any(m.to_state == PERMANENTLY_DELETED for m in moves)
+    has_move = any(m.to_state in ('archived', 'deleted') for m in moves)
+    if has_delete and has_move:
+        verb = 'archive, move, or permanently delete'
+    elif has_delete:
+        verb = 'permanently delete'
+    else:
+        verb = 'move to archived/deleted'
+    return f'Mass-change brake: {downward} of {total_known} chats would {verb}; review required.'
 
 
 def plan_lifecycle(out_dir: Path, provider: str, refs: list[ChatRef], sync: SyncState, *,
@@ -271,29 +335,35 @@ def plan_lifecycle(out_dir: Path, provider: str, refs: list[ChatRef], sync: Sync
                    confirm: Callable[[str], str] | None = None,
                    stop: Callable[[], bool] | None = None,
                    provider_obj: Provider | None = None,
-                   session=None) -> LifecyclePlan:
+                   session=None,
+                   archived_action: str = 'move',
+                   deleted_action: str = 'move') -> LifecyclePlan:
     """Build a lifecycle plan (downloads + safe moves) without modifying disk."""
     del out_dir  # kept for symmetric API with apply_moves
     known = sync.records()
     is_complete = (complete if complete is not None
                    else is_listing_complete(provider_obj, session)
                    if provider_obj is not None else True)
-    to_download, moves, moved_ids = _collect_ref_actions(refs, sync, known)
-    archived_moves, archived_seen = _collect_archived_moves(list(archived_refs or ()), known, moved_ids)
+    to_download, moves, moved_ids = _collect_ref_actions(
+        refs, sync, known, archived_action=archived_action)
+    archived_moves, archived_seen = _collect_archived_moves(
+        list(archived_refs or ()), known, moved_ids, archived_action=archived_action)
     moves.extend(archived_moves)
     seen_ids = {ref.id for ref in refs} | archived_seen
     unconfirmed: list[str] = []
-    if is_complete and not _stopped(stop):
+    check_absent = not (deleted_action == 'keep'
+                        and (archived_action == 'keep' or archived_refs is not None))
+    if is_complete and check_absent and not _stopped(stop):
         absent_moves, unconfirmed = _collect_absent_actions(
             known, seen_ids, moved_ids, confirm, stop=stop,
-            check_archived=archived_refs is not None)
+            check_archived=archived_refs is not None,
+            archived_action=archived_action, deleted_action=deleted_action)
         moves.extend(absent_moves)
     total_known = len(known)
-    downward = sum(1 for m in moves if m.to_state in ('archived', 'deleted'))
+    downward = sum(1 for m in moves if m.to_state in ('archived', 'deleted', PERMANENTLY_DELETED))
     limit = min(BRAKE_MAX, max(1, int(total_known * BRAKE_SHARE)))
     brake = total_known >= 5 and downward > limit
-    reason = (f'Mass-change brake: {downward} of {total_known} chats would move to '
-              f'archived/deleted; review required.' if brake else '')
+    reason = _brake_reason(moves, downward, total_known) if brake else ''
     return LifecyclePlan(
         provider=provider, to_download=to_download, moves=moves,
         unconfirmed=unconfirmed, complete=is_complete,
@@ -307,7 +377,7 @@ def apply_moves(out_dir: Path, sync: SyncState, plan: LifecyclePlan, *,
                 applied: list[PlannedMove] | None = None) -> list[Path]:
     """Execute approved moves in `plan`; honors the mass-change brake unless approved.
 
-    Returns the new folders. When `applied` is given, each move that was
+    Returns the affected folders. When `applied` is given, each move that was
     carried out is appended to it, so the caller can report what happened."""
     if _stopped(stop) or (plan.brake_triggered and not force and approved_ids is None):
         return []
@@ -317,7 +387,10 @@ def apply_moves(out_dir: Path, sync: SyncState, plan: LifecyclePlan, *,
             break
         if approved_ids is not None and move.chat_id not in approved_ids:
             continue
-        target = move_chat_folder(out_dir, sync, move.chat_id, move.to_state, reason=move.reason)
+        if move.to_state == PERMANENTLY_DELETED:
+            target = remove_chat_folder(out_dir, sync, move.chat_id, reason=move.reason)
+        else:
+            target = move_chat_folder(out_dir, sync, move.chat_id, move.to_state, reason=move.reason)
         if target is not None:
             moved.append(target)
             if applied is not None:
