@@ -543,6 +543,60 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         self.window._stop_on_close()
         self.assertTrue(self.window.controller.stopped)
 
+    async def test_partial_preview_failure_keeps_error_pill_and_warns_in_dialog(self):
+        class _PartialPreview(_Controller):
+            def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None):
+                self.calls.append((list(providers), mode))
+                assert sink is not None
+                sink(ProgressEvent('run_started', total=len(providers), message=mode))
+                sink(ProgressEvent('provider_started', 'chatgpt', current=1, total=len(providers)))
+                if mode == 'dry-run' and not self.fail:
+                    sink(ProgressEvent('chat_planned', 'chatgpt', 'Chat A', 1, 1,
+                                       'fetch (new)', detail='id-a'))
+                sink(ProgressEvent('provider_completed', 'chatgpt', current=1,
+                                   total=len(providers), message='exit 0'))
+                sink(ProgressEvent('provider_started', 'googlegemini', current=2,
+                                   total=len(providers)))
+                sink(ProgressEvent('error', 'googlegemini', message='connection failed'))
+                sink(ProgressEvent('provider_completed', 'googlegemini', current=2,
+                                   total=len(providers), message='exit 2'))
+                sink(ProgressEvent('run_completed', current=len(providers),
+                                   total=len(providers), message='exit 2'))
+                return RunSummary((('chatgpt', 0), ('googlegemini', 2)))
+
+        # With planned changes on chatgpt: dialog explicitly warns about Google Gemini.
+        ctrl = _PartialPreview()
+        self.window.controller = ctrl
+        await self.window.runs.run(['chatgpt', 'googlegemini'], 'dry-run')
+        self.assertEqual(self.window.sync_view.rows['googlegemini'].pill_text.value, 'Error')
+        assert self.page.dialog is not None
+        self.assertIn('Google Gemini',
+                      by_key(self.page.dialog, 'review-failed-providers').value)
+        self.page.pop_dialog()
+
+        # With zero planned changes on chatgpt: never falsely report 'Up to date'.
+        ctrl.fail = True
+        await self.window.runs.run(['chatgpt', 'googlegemini'], 'dry-run')
+        self.assertNotIn('Up to date', self.window.current.value)
+        self.assertEqual(self.window.sync_view.rows['googlegemini'].pill_text.value, 'Error')
+
+    async def test_connection_test_preserves_connected_pill_after_refresh(self):
+        class _CheckOk(_Controller):
+            def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None):
+                assert sink is not None
+                sink(ProgressEvent('run_started', total=1, message=mode))
+                sink(ProgressEvent('provider_started', providers[0], current=1, total=1))
+                sink(ProgressEvent('checked', providers[0], message='logged in · 4 conversations listed'))
+                sink(ProgressEvent('provider_completed', providers[0], current=1, total=1,
+                                   message='exit 0'))
+                sink(ProgressEvent('run_completed', current=1, total=1, message='exit 0'))
+                return RunSummary(((providers[0], 0),))
+
+        self.window.controller = _CheckOk()
+        await self.window.runs.run(['claude'], 'check')
+        self.assertEqual(self.window.sync_view.rows['claude'].pill_text.value, 'Connected')
+        self.assertIn('Connection test:', self.window.sync_view.rows['claude'].status.value)
+
 
 class _RaisingController(_Controller):
     def __init__(self, exc):

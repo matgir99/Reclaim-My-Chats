@@ -384,9 +384,8 @@ class SyncView:
             row.set_active_style(active)
             row.refresh_kimi_label()
             current = str(row.status.value or '')
-            if keep and current.startswith(keep):
-                continue
-            if info is not None:
+            kept = bool(keep and current.startswith(keep))
+            if info is not None and not kept:
                 row.status.tooltip = status_details(info)
                 if active or info.present:
                     row.status.value = status_text(info)

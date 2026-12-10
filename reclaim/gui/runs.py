@@ -161,10 +161,14 @@ class Runs:
             self.captured_path = None
         self._provider_count = len(providers)
         ok_providers: list[str] = []
+        failed_providers: list[str] = []
+        stopped = False
         try:
             result = await self._execute(providers, mode, url=url, only_ids=only_ids,
                                          no_login_wait=no_login_wait)
             ok_providers = [name for name, code in result.codes if code == 0]
+            failed_providers = [name for name, code in result.codes if code != 0]
+            stopped = self.stopping or any(e.kind == 'stopped' for e in self.events)
             self.show_result(result, mode, silent_startup=silent_startup)
         except BusyOperationError as exc:
             window.error(str(exc))
@@ -190,10 +194,19 @@ class Runs:
             if mode == 'capture' or mode == 'check':
                 await window.diagnostics_view.refresh()
             window.page.update()
-        self._after_run(mode, ok_providers, silent_startup=silent_startup)
+        self._after_run(mode, ok_providers, failed_providers,
+                        stopped=stopped, silent_startup=silent_startup)
 
-    def _after_run(self, mode: str, ok_providers: list[str], *, silent_startup: bool) -> None:
+    def _after_run(self, mode: str, ok_providers: list[str],
+                   failed_providers: list[str] | None = None, *,
+                   stopped: bool = False, silent_startup: bool = False) -> None:
+        failed = list(failed_providers or ())
+        if mode in ('dry-run', 'update'):
+            for name in failed:
+                self.pending.pop(name, None)
         if not ok_providers:
+            if failed and mode == 'dry-run':
+                self.window.sync_view.update_badges(self.pending)
             return
         if mode == 'dry-run':
             counts = pending_counts([e for e in self.events if e.provider in ok_providers])
@@ -203,7 +216,8 @@ class Runs:
             if silent_startup:
                 self._apply_startup_summary(counts)
                 return
-            self._open_review(ok_providers, title='Changes found', brake_only=False)
+            self._open_review(ok_providers, title='Changes found', brake_only=False,
+                              failed_providers=failed, stopped=stopped)
         elif mode == 'update':
             for name in ok_providers:
                 self.pending.pop(name, None)
@@ -314,7 +328,8 @@ class Runs:
         elif kind in ('login_needed', 'listing', 'listed', 'captured', 'stopped'):
             self.current.value = f'{name}: {event.message}'
         elif kind in CHAT_PROGRESS and event.title:
-            self.current.value = f'{name}: {event.title}'
+            clean = ' '.join(event.title.splitlines()).strip()
+            self.current.value = f'{name}: {clean}'
         elif kind == 'notice' and self.downloading:
             self.current.value = f'Downloading Chromium: {event.message}'
 
@@ -357,19 +372,29 @@ class Runs:
         if mode in ('update', 'rebuild'):
             autostart.notify_desktop('Reclaim My Chats', summary)
 
-    def _open_review(self, providers: list[str], *, title: str, brake_only: bool) -> None:
+    def _open_review(self, providers: list[str], *, title: str, brake_only: bool,
+                     failed_providers: list[str] | None = None,
+                     stopped: bool = False) -> None:
+        failed = list(failed_providers or ())
         planned, warnings = review_items([e for e in self.events if e.provider in providers])
         if brake_only and not warnings:
             return
         if not planned:
-            if not brake_only:
+            if not brake_only and not failed and not stopped:
                 self.current.value = 'Up to date — no new or changed chats'
                 self.window.page.update()
             return
-        self._review_dialog(providers, planned, warnings, title=title, brake_only=brake_only)
+        failed_note = ''
+        if failed:
+            names = names_text([DISPLAY_NAMES.get(p, p) for p in failed])
+            failed_note = (f'Could not preview {names} (check source status or log for details). '
+                           'Apply updates only the checked sources above.')
+        self._review_dialog(providers, planned, warnings, title=title, brake_only=brake_only,
+                            failed_note=failed_note)
 
     def _review_dialog(self, providers: list[str], planned: list[tuple[ProgressEvent, str]],
-                       warnings: list[str], *, title: str, brake_only: bool) -> None:
+                       warnings: list[str], *, title: str, brake_only: bool,
+                       failed_note: str = '') -> None:
         assert ft is not None
         page = self.window.page
         checks: list[tuple[ProgressEvent, Any]] = []
@@ -400,7 +425,8 @@ class Runs:
                 cb,
                 brand_badge(ev.provider, size=24),
                 ft.Column([
-                    ft.Text(ev.title or '(untitled)', size=13, weight=ft.FontWeight.W_500),
+                    ft.Text(' '.join(ev.title.splitlines()).strip() or '(untitled)',
+                            size=13, weight=ft.FontWeight.W_500),
                     ft.Text(DISPLAY_NAMES.get(ev.provider, ev.provider), size=11,
                             color=ft.Colors.ON_SURFACE_VARIANT),
                 ], spacing=1, expand=True),
@@ -434,6 +460,14 @@ class Runs:
             )
             for i, msg in enumerate(warnings)
         ]
+        if failed_note:
+            controls.append(ft.Container(
+                content=ft.Text(failed_note, color=ft.Colors.ON_TERTIARY_CONTAINER,
+                                weight=ft.FontWeight.W_500, selectable=True,
+                                key='review-failed-providers'),
+                bgcolor=ft.Colors.TERTIARY_CONTAINER, padding=ft.Padding.all(10),
+                border_radius=ft.BorderRadius.all(8),
+            ))
         controls.append(select_all)
         controls.extend(rows)
         cancel_label = 'Keep in place' if brake_only else 'Close'
