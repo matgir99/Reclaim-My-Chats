@@ -421,22 +421,32 @@ class SyncView:
         total = sum(v for k, v in pending.items() if k in self.window.enabled)
         self.window.set_nav_badge('sync', str(total) if total else '')
 
-    def show_event(self, event: ProgressEvent) -> None:
+    def show_event(self, event: ProgressEvent, *, mode: str = '') -> None:
         row = self.rows.get(event.provider)
         if row is None:
             return
-        text = self._event_text(event, row)
+        text = self._event_text(event, row, mode=mode)
         if text is not None:
             row.status.value = text
-        badge = self._event_badge(event, row)
+        badge = self._event_badge(event, row, mode=mode)
         if badge is not None:
             row.set_pill(badge)
 
-    def _event_badge(self, event: ProgressEvent, row: _SourceRow) -> str | None:
+    def _event_badge(self, event: ProgressEvent, row: _SourceRow, *, mode: str = '') -> str | None:
         checked = 'Connected' if row.is_cloud else 'Checked'
+        active_badge = {
+            'dry-run': 'Checking',
+            'check': 'Checking',
+            'capture': 'Capturing',
+        }.get(mode, 'Syncing')
+        done_badge = {
+            'dry-run': 'Checked',
+            'check': checked,
+            'capture': 'Checked',
+        }.get(mode, 'Synced')
         label = {
-            'provider_started': 'Syncing',
-            'logged_in': 'Syncing',
+            'provider_started': active_badge,
+            'logged_in': active_badge,
             'login_needed': 'Needs login',
             'error': 'Error',
             'checked': checked,
@@ -446,13 +456,17 @@ class SyncView:
             return label
         if (event.kind == 'provider_completed' and event.message == 'exit 0'
                 and row.pill_text.value not in ('Connected', 'Checked', 'Stopped', 'Up to date')):
-            return 'Synced'
+            return done_badge
         return None
 
-    def _event_text(self, event: ProgressEvent, row: _SourceRow) -> str | None:
+    def _event_text(self, event: ProgressEvent, row: _SourceRow, *, mode: str = '') -> str | None:
         kind = event.kind
         if kind in ('provider_started', 'logged_in'):
-            return 'Syncing…'
+            return {
+                'dry-run': 'Checking for new chats…',
+                'check': 'Checking connection…',
+                'capture': 'Capturing…',
+            }.get(mode, 'Syncing…')
         if kind == 'login_needed':
             if 'requires a login' in event.message:
                 return f'Needs login: {event.message}'
@@ -465,7 +479,12 @@ class SyncView:
         if kind == 'provider_completed':
             current = str(row.status.value or '')
             if event.message == 'exit 0':
-                return None if current.startswith((*KEPT_STATUS, 'Stopped')) else 'Synced'
+                done = {
+                    'dry-run': 'Checked',
+                    'check': 'Checked',
+                    'capture': 'Captured',
+                }.get(mode, 'Synced')
+                return None if current.startswith((*KEPT_STATUS, 'Stopped')) else done
             if current.startswith(('Error:', 'Needs login:')):
                 return None
             return f'Error: failed ({event.message})'

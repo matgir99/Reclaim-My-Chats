@@ -834,6 +834,37 @@ class TestGuiLoginRequest(unittest.IsolatedAsyncioTestCase):
             win.runs.event(ProgressEvent('logged_in', 'chatgpt'))
             self.assertFalse(win.login_banner.visible)
 
+    async def test_row_labels_distinguish_dry_run_check_and_update(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            database.init(root / 'chats')
+            win = gui.ReclaimWindow(_Page(), root, _Controller())
+            await win.refresh_archive()
+            row = win.sync_view.rows['chatgpt']
+
+            win.runs.event(ProgressEvent('run_started', message='dry-run'))
+            win.runs.event(ProgressEvent('provider_started', 'chatgpt', current=1, total=1))
+            self.assertEqual(row.pill_text.value, 'Checking')
+            self.assertEqual(row.status.value, 'Checking for new chats…')
+            win.runs.event(ProgressEvent('provider_completed', 'chatgpt', current=1, total=1,
+                                         message='exit 0'))
+            self.assertEqual(row.pill_text.value, 'Checked')
+            self.assertEqual(row.status.value, 'Checked')
+
+            win.runs.event(ProgressEvent('run_started', message='check'))
+            win.runs.event(ProgressEvent('provider_started', 'chatgpt', current=1, total=1))
+            self.assertEqual(row.pill_text.value, 'Checking')
+            self.assertEqual(row.status.value, 'Checking connection…')
+
+            win.runs.event(ProgressEvent('run_started', message='update'))
+            win.runs.event(ProgressEvent('provider_started', 'chatgpt', current=1, total=1))
+            self.assertEqual(row.pill_text.value, 'Syncing')
+            self.assertEqual(row.status.value, 'Syncing…')
+            win.runs.event(ProgressEvent('provider_completed', 'chatgpt', current=1, total=1,
+                                         message='exit 0'))
+            self.assertEqual(row.pill_text.value, 'Synced')
+            self.assertEqual(row.status.value, 'Synced')
+
 
 class TestOptionalGui(unittest.TestCase):
     def test_cli_entry_explains_missing_extra(self):

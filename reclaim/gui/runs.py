@@ -86,6 +86,7 @@ class Runs:
         self.running = False
         self.stopping = False
         self.downloading = False
+        self.mode = ''
         self.events: list[ProgressEvent] = []
         self.live_results: list[doctor.Check] = []
         self.captured_path: Path | None = None
@@ -157,6 +158,7 @@ class Runs:
             return
         self.set_running(True)
         self._clear()
+        self.mode = mode
         if mode == 'capture':
             self.captured_path = None
         self._provider_count = len(providers)
@@ -278,10 +280,12 @@ class Runs:
         self.log_toggle.visible = True
 
     def event(self, event: ProgressEvent) -> None:
+        if event.kind == 'run_started' and event.message:
+            self.mode = event.message
         name = DISPLAY_NAMES.get(event.provider, event.provider)
         self._show_progress(event)
         self._show_status_line(event, name)
-        self.window.sync_view.show_event(event)
+        self.window.sync_view.show_event(event, mode=self.mode)
         self._show_login(event, name)
         if event.kind == 'warning':
             self._warnings += 1
@@ -524,6 +528,7 @@ class Runs:
         self.downloading = True
         self.set_running(True)
         self._clear()
+        self.mode = 'download-chromium'
         self.progress.value = 0
         self.current.value = 'Downloading Chromium…'
         window.page.update()

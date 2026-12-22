@@ -33,6 +33,8 @@ _STATUS_TONES: dict[str, str] = {
     'Connected': 'success',
     'Checked': 'success',
     'Syncing': 'active',
+    'Checking': 'active',
+    'Capturing': 'active',
     'Running': 'active',
     'Needs login': 'warning',
     'Stopped': 'warning',
