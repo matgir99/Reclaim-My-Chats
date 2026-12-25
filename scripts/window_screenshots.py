@@ -40,7 +40,7 @@ def _wait_for(url: str, seconds: float) -> None:
     end = time.time() + seconds
     while time.time() < end:
         try:
-            with urllib.request.urlopen(url, timeout=2):  # noqa: S310 - our own local server
+            with urllib.request.urlopen(url, timeout=2):
                 return
         except OSError:
             time.sleep(0.5)

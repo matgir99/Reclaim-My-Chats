@@ -18,6 +18,14 @@ if TYPE_CHECKING:
 
 KEPT_STATUS = ('Connection test:', 'Capture:', 'Needs login:', 'Error:', 'Up to date')
 
+_ACTIVE_BADGES = {'dry-run': 'Checking', 'check': 'Checking', 'capture': 'Capturing'}
+_ACTIVE_TEXTS = {
+    'dry-run': 'Checking for new chats…',
+    'check': 'Checking connection…',
+    'capture': 'Capturing…',
+}
+_DONE_TEXTS = {'dry-run': 'Checked', 'check': 'Checked', 'capture': 'Captured'}
+
 
 class _SourceRow:
     """One aligned source card on the Sync screen."""
@@ -434,15 +442,11 @@ class SyncView:
 
     def _event_badge(self, event: ProgressEvent, row: _SourceRow, *, mode: str = '') -> str | None:
         checked = 'Connected' if row.is_cloud else 'Checked'
-        active_badge = {
-            'dry-run': 'Checking',
-            'check': 'Checking',
-            'capture': 'Capturing',
-        }.get(mode, 'Syncing')
+        active_badge = _ACTIVE_BADGES.get(mode, 'Syncing')
         done_badge = {
             'dry-run': 'Checked',
             'check': checked,
-            'capture': 'Checked',
+            'capture': 'Captured',
         }.get(mode, 'Synced')
         label = {
             'provider_started': active_badge,
@@ -455,18 +459,22 @@ class SyncView:
         if label is not None:
             return label
         if (event.kind == 'provider_completed' and event.message == 'exit 0'
-                and row.pill_text.value not in ('Connected', 'Checked', 'Stopped', 'Up to date')):
+                and row.pill_text.value not in ('Connected', 'Checked', 'Captured',
+                                                'Stopped', 'Up to date')):
             return done_badge
         return None
+
+    def _completed_text(self, current: str, message: str, mode: str) -> str | None:
+        if message == 'exit 0':
+            return None if current.startswith((*KEPT_STATUS, 'Stopped')) else _DONE_TEXTS.get(mode, 'Synced')
+        if current.startswith(('Error:', 'Needs login:')):
+            return None
+        return f'Error: failed ({message})'
 
     def _event_text(self, event: ProgressEvent, row: _SourceRow, *, mode: str = '') -> str | None:
         kind = event.kind
         if kind in ('provider_started', 'logged_in'):
-            return {
-                'dry-run': 'Checking for new chats…',
-                'check': 'Checking connection…',
-                'capture': 'Capturing…',
-            }.get(mode, 'Syncing…')
+            return _ACTIVE_TEXTS.get(mode, 'Syncing…')
         if kind == 'login_needed':
             if 'requires a login' in event.message:
                 return f'Needs login: {event.message}'
@@ -477,17 +485,7 @@ class SyncView:
         if kind == 'stopped':
             return event.message or 'Stopped'
         if kind == 'provider_completed':
-            current = str(row.status.value or '')
-            if event.message == 'exit 0':
-                done = {
-                    'dry-run': 'Checked',
-                    'check': 'Checked',
-                    'capture': 'Captured',
-                }.get(mode, 'Synced')
-                return None if current.startswith((*KEPT_STATUS, 'Stopped')) else done
-            if current.startswith(('Error:', 'Needs login:')):
-                return None
-            return f'Error: failed ({event.message})'
+            return self._completed_text(str(row.status.value or ''), event.message, mode)
         return None
 
     def refresh_browser_banner(self) -> None:

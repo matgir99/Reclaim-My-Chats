@@ -660,7 +660,7 @@ class TestConfig(unittest.TestCase):
     def test_unknown_name_reported(self):
         from reclaim.core import config
         self._write('{"providers": ["chatgpt", "gemini"]}')
-        chosen, skipped, unknown = config.selected_providers(self.root, self.ALL)
+        chosen, _skipped, unknown = config.selected_providers(self.root, self.ALL)
         self.assertEqual(chosen, ['chatgpt'])
         self.assertEqual(unknown, ['gemini'])
 

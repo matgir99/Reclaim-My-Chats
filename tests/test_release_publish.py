@@ -363,3 +363,19 @@ class TestDesktopPackaging(unittest.TestCase):
         self.assertIn('-megabytes', hdiutil_cmd)
         idx = hdiutil_cmd.index('-megabytes')
         self.assertGreaterEqual(int(hdiutil_cmd[idx + 1]), 64)
+
+    def test_stamp_bundled_version_updates_egg_and_dist_info(self):
+        egg_dir = self.root / '_internal' / 'reclaimmychats.egg-info'
+        dist_dir = self.root / '_internal' / 'reclaimmychats-3.3.11.dist-info'
+        egg_dir.mkdir(parents=True)
+        dist_dir.mkdir(parents=True)
+        pkg_info = egg_dir / 'PKG-INFO'
+        metadata = dist_dir / 'METADATA'
+        sample = 'Metadata-Version: 2.1\nName: reclaimmychats\nVersion: 3.3.11\nSummary: test\n'
+        pkg_info.write_text(sample, encoding='utf-8')
+        metadata.write_text(sample, encoding='utf-8')
+
+        self.assertEqual(pack_desktop.stamp_bundled_version(self.root, '3.3.12'), 2)
+        expected = 'Metadata-Version: 2.1\nName: reclaimmychats\nVersion: 3.3.12\nSummary: test\n'
+        self.assertEqual(pkg_info.read_text(encoding='utf-8'), expected)
+        self.assertEqual(metadata.read_text(encoding='utf-8'), expected)

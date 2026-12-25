@@ -519,6 +519,7 @@ def _run_flet_pack(system: str, stage: Path, version: str, icon_path: Path) -> N
     launcher = [flet] if os.name == 'nt' else [sys.executable, flet]
     env = dict(os.environ)
     env['PYTHONPATH'] = os.pathsep.join(filter(None, [str(ROOT), env.get('PYTHONPATH')]))
+    env['SETUPTOOLS_SCM_PRETEND_VERSION_FOR_RECLAIMMYCHATS'] = version
     if system == 'linux':
         env.setdefault('FLET_LINUX_DISTRO', 'ubuntu22.04')
     cmd = [
@@ -533,6 +534,21 @@ def _run_flet_pack(system: str, stage: Path, version: str, icon_path: Path) -> N
     subprocess.run(cmd, cwd=ROOT, env=env, check=True)
 
 
+def stamp_bundled_version(bundle_root: Path, version: str) -> int:
+    """Stamp `Version: <version>` into bundled reclaimmychats metadata files."""
+    stamped = 0
+    patterns = ('reclaimmychats*.dist-info/METADATA', 'reclaimmychats*.egg-info/PKG-INFO')
+    for pattern in patterns:
+        for meta_file in bundle_root.rglob(pattern):
+            text = meta_file.read_text(encoding='utf-8')
+            updated, count = re.subn(r'^Version:\s*.*$', f'Version: {version}',
+                                     text, count=1, flags=re.MULTILINE)
+            if count:
+                meta_file.write_text(updated, encoding='utf-8')
+                stamped += 1
+    return stamped
+
+
 def _package_linux(stage: Path, icons: dict[str, Path], output: Path,
                    stem: str, version: str, arch: str) -> list[Path]:
     app_dir = stage / APP_NAME
@@ -543,6 +559,7 @@ def _package_linux(stage: Path, icons: dict[str, Path], output: Path,
     if not (app_dir / APP_NAME).is_file() or not desktop.is_file():
         raise RuntimeError(f'flet pack did not produce unpacked app under {app_dir}')
     unpack_bundled_flet_client(app_dir, 'linux')
+    stamp_bundled_version(app_dir, version)
     return [
         build_linux_tarball(app_dir, desktop, icon, output / f'{stem}.tar.gz'),
         build_linux_appimage(app_dir, desktop, icon, version, output / f'{stem}.AppImage'),
@@ -556,6 +573,7 @@ def _package_windows(stage: Path, icons: dict[str, Path], output: Path,
     if not (app_dir / f'{APP_NAME}.exe').is_file():
         raise RuntimeError(f'flet pack did not produce {app_dir / APP_NAME}.exe')
     unpack_bundled_flet_client(app_dir, 'windows')
+    stamp_bundled_version(app_dir, version)
     artifacts = [build_windows_zip(app_dir, output / f'{stem}.zip')]
     installer = build_windows_installer(
         app_dir, icons['ico'], version, output / f'{stem}-setup.exe', stage,
@@ -565,10 +583,11 @@ def _package_windows(stage: Path, icons: dict[str, Path], output: Path,
     return artifacts
 
 
-def _package_macos(stage: Path, output: Path, stem: str) -> list[Path]:
+def _package_macos(stage: Path, output: Path, stem: str, version: str) -> list[Path]:
     app = stage / f'{APP_NAME}.app'
     if not app.is_dir():
         raise RuntimeError(f'flet pack did not produce {app}')
+    stamp_bundled_version(app, version)
     zip_path = output / f'{stem}.zip'
     subprocess.run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent',
                     str(app), str(zip_path)], check=True)
@@ -601,7 +620,7 @@ def build(version: str, output: Path, arch: str | None = None) -> list[Path]:
             elif system == 'windows':
                 artifacts = _package_windows(stage, icons, output, stem, version)
             else:
-                artifacts = _package_macos(stage, output, stem)
+                artifacts = _package_macos(stage, output, stem, version)
 
             for artifact in artifacts:
                 if artifact.stat().st_size < 1_000_000:

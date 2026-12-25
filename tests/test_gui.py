@@ -865,6 +865,15 @@ class TestGuiLoginRequest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row.pill_text.value, 'Synced')
             self.assertEqual(row.status.value, 'Synced')
 
+            win.runs.event(ProgressEvent('run_started', message='capture'))
+            win.runs.event(ProgressEvent('provider_started', 'chatgpt', current=1, total=1))
+            self.assertEqual(row.pill_text.value, 'Capturing')
+            self.assertEqual(row.status.value, 'Capturing…')
+            win.runs.event(ProgressEvent('provider_completed', 'chatgpt', current=1, total=1,
+                                         message='exit 0'))
+            self.assertEqual(row.pill_text.value, 'Captured')
+            self.assertEqual(row.status.value, 'Captured')
+
 
 class TestOptionalGui(unittest.TestCase):
     def test_cli_entry_explains_missing_extra(self):

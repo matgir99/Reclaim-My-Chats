@@ -331,6 +331,42 @@ class SettingsView:
             deleted_action=self.deleted_action_dropdown.value or 'move',
         )
 
+    @staticmethod
+    def _parse_login_timeout(login_timeout: str | int) -> int | None:
+        try:
+            timeout = int(str(login_timeout).strip() or config.DEFAULT_LOGIN_TIMEOUT)
+        except ValueError:
+            return None
+        return timeout if timeout >= 30 else None
+
+    async def _commit_settings(self, *, choice: str | None, profile: str, chrome_path: str,
+                               timeout: int, check_on_startup: bool | None,
+                               start_at_login: bool | None, theme: str | None,
+                               archived_action: str | None,
+                               deleted_action: str | None) -> None:
+        window = self.window
+        try:
+            config.update(
+                window.root, archive=choice, profile=profile, chrome_path=chrome_path,
+                login_timeout=timeout, check_on_startup=check_on_startup,
+                start_at_login=start_at_login, theme=theme,
+                archived_action=archived_action, deleted_action=deleted_action,
+            )
+            if start_at_login is not None:
+                with contextlib.suppress(OSError):
+                    autostart.set_autostart(start_at_login)
+        except (OSError, ValueError) as exc:
+            window.error(str(exc))
+            return
+        window.settings_error = None
+        self.saved_note.value = 'Saved'
+        if theme is not None:
+            apply_theme(window.page, theme)
+        window.reload_providers()
+        await window.refresh_archive()
+        self.refresh_browser_status()
+        window.page.update()
+
     async def save_settings(self, *, archive: str, profile: str = '', chrome_path: str = '',
                             login_timeout: str | int = config.DEFAULT_LOGIN_TIMEOUT,
                             check_on_startup: bool | None = None,
@@ -342,11 +378,8 @@ class SettingsView:
         if not archive:
             window.error('Choose a database folder.')
             return
-        try:
-            timeout = int(str(login_timeout).strip() or config.DEFAULT_LOGIN_TIMEOUT)
-        except ValueError:
-            timeout = 0
-        if timeout < 30:
+        timeout = self._parse_login_timeout(login_timeout)
+        if timeout is None:
             window.error('Sign-in wait must be a whole number of at least 30 seconds.')
             return
         target = config.resolve_folder(window.root, archive)
@@ -357,27 +390,11 @@ class SettingsView:
             return
 
         async def commit() -> None:
-            try:
-                config.update(
-                    window.root, archive=choice, profile=profile, chrome_path=chrome_path,
-                    login_timeout=timeout, check_on_startup=check_on_startup,
-                    start_at_login=start_at_login, theme=theme,
-                    archived_action=archived_action, deleted_action=deleted_action,
-                )
-                if start_at_login is not None:
-                    with contextlib.suppress(OSError):
-                        autostart.set_autostart(start_at_login)
-            except (OSError, ValueError) as exc:
-                window.error(str(exc))
-                return
-            window.settings_error = None
-            self.saved_note.value = 'Saved'
-            if theme is not None:
-                apply_theme(window.page, theme)
-            window.reload_providers()
-            await window.refresh_archive()
-            self.refresh_browser_status()
-            window.page.update()
+            await self._commit_settings(
+                choice=choice, profile=profile, chrome_path=chrome_path, timeout=timeout,
+                check_on_startup=check_on_startup, start_at_login=start_at_login,
+                theme=theme, archived_action=archived_action, deleted_action=deleted_action,
+            )
 
         if state.kind in ('missing', 'empty') and choice is not None:
             window.confirm_create(target, then=commit)

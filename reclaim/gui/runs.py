@@ -148,13 +148,41 @@ class Runs:
         self.log.value = ''
         self.log_toggle.visible = False
 
+    def _handle_run_error(self, exc: Exception, mode: str) -> None:
+        window = self.window
+        if isinstance(exc, BusyOperationError):
+            window.error(str(exc))
+        elif isinstance(exc, locks.LockedError):
+            self.current.value = 'Ready to sync'
+            window.lock_dialog(exc)
+        elif isinstance(exc, database.DatabaseError):
+            self.current.value = 'Ready to sync'
+            window.show_database_problem(database.inspect(exc.path))
+        elif isinstance(exc, config.SettingsError):
+            self.current.value = 'Ready to sync'
+            window.settings_error = exc
+            window.show_settings_problem(exc)
+        else:
+            self.current.value = f'{ACTIONS.get(mode, "Run")} failed'
+            self.set_summary(str(exc))
+            self.append_log(f'Run failed: {exc}')
+            window.error(str(exc))
+
+    async def _finish_run_ui(self, mode: str) -> None:
+        window = self.window
+        self.set_running(False)
+        if mode != 'capture' and not window.blocked:
+            await window.refresh_archive(keep=window.sync_view.kept_prefixes())
+        if mode in ('capture', 'check'):
+            await window.diagnostics_view.refresh()
+        window.page.update()
+
     async def run(self, providers: list[str], mode: str, *, url: str = '',
                   only_ids: list[str] | None = None, no_login_wait: bool = False,
                   silent_startup: bool = False) -> None:
-        window = self.window
         problem = self.cannot_start(providers)
         if problem:
-            window.error(problem)
+            self.window.error(problem)
             return
         self.set_running(True)
         self._clear()
@@ -172,32 +200,31 @@ class Runs:
             failed_providers = [name for name, code in result.codes if code != 0]
             stopped = self.stopping or any(e.kind == 'stopped' for e in self.events)
             self.show_result(result, mode, silent_startup=silent_startup)
-        except BusyOperationError as exc:
-            window.error(str(exc))
-        except locks.LockedError as exc:
-            self.current.value = 'Ready to sync'
-            window.lock_dialog(exc)
-        except database.DatabaseError as exc:
-            self.current.value = 'Ready to sync'
-            window.show_database_problem(database.inspect(exc.path))
-        except config.SettingsError as exc:
-            self.current.value = 'Ready to sync'
-            window.settings_error = exc
-            window.show_settings_problem(exc)
         except Exception as exc:
-            self.current.value = f'{ACTIONS.get(mode, "Run")} failed'
-            self.set_summary(str(exc))
-            self.append_log(f'Run failed: {exc}')
-            window.error(str(exc))
+            self._handle_run_error(exc, mode)
         finally:
-            self.set_running(False)
-            if mode != 'capture' and not window.blocked:
-                await window.refresh_archive(keep=window.sync_view.kept_prefixes())
-            if mode == 'capture' or mode == 'check':
-                await window.diagnostics_view.refresh()
-            window.page.update()
+            await self._finish_run_ui(mode)
         self._after_run(mode, ok_providers, failed_providers,
                         stopped=stopped, silent_startup=silent_startup)
+
+    def _after_dry_run(self, ok_providers: list[str], failed: list[str], *,
+                       stopped: bool, silent_startup: bool) -> None:
+        counts = pending_counts([e for e in self.events if e.provider in ok_providers])
+        for name in ok_providers:
+            self.pending[name] = counts.get(name, 0)
+        self.window.sync_view.apply_pending(self.pending, ok_providers)
+        if silent_startup:
+            self._apply_startup_summary(counts)
+            return
+        self._open_review(ok_providers, title='Changes found', brake_only=False,
+                          failed_providers=failed, stopped=stopped)
+
+    def _after_update(self, ok_providers: list[str]) -> None:
+        for name in ok_providers:
+            self.pending.pop(name, None)
+        self.window.sync_view.update_badges(self.pending)
+        # Surface any moves held back by the mass-change safety brake immediately.
+        self._open_review(ok_providers, title='Review held moves', brake_only=True)
 
     def _after_run(self, mode: str, ok_providers: list[str],
                    failed_providers: list[str] | None = None, *,
@@ -211,21 +238,10 @@ class Runs:
                 self.window.sync_view.update_badges(self.pending)
             return
         if mode == 'dry-run':
-            counts = pending_counts([e for e in self.events if e.provider in ok_providers])
-            for name in ok_providers:
-                self.pending[name] = counts.get(name, 0)
-            self.window.sync_view.apply_pending(self.pending, ok_providers)
-            if silent_startup:
-                self._apply_startup_summary(counts)
-                return
-            self._open_review(ok_providers, title='Changes found', brake_only=False,
-                              failed_providers=failed, stopped=stopped)
+            self._after_dry_run(ok_providers, failed, stopped=stopped,
+                                silent_startup=silent_startup)
         elif mode == 'update':
-            for name in ok_providers:
-                self.pending.pop(name, None)
-            self.window.sync_view.update_badges(self.pending)
-            # Surface any moves held back by the mass-change safety brake immediately.
-            self._open_review(ok_providers, title='Review held moves', brake_only=True)
+            self._after_update(ok_providers)
 
     def _apply_startup_summary(self, counts: dict[str, int]) -> None:
         total = sum(counts.values())
@@ -396,13 +412,57 @@ class Runs:
         self._review_dialog(providers, planned, warnings, title=title, brake_only=brake_only,
                             failed_note=failed_note)
 
+    def _build_review_rows(self, planned: list[tuple[ProgressEvent, str]],
+                           on_change: Any) -> tuple[list[tuple[ProgressEvent, Any]], list[Any]]:
+        assert ft is not None
+        checks: list[tuple[ProgressEvent, Any]] = []
+        rows: list[Any] = []
+        for i, (ev, action) in enumerate(planned):
+            cb = ft.Checkbox(value=True, on_change=on_change, key=f'plan-chat-{i}')
+            checks.append((ev, cb))
+            pill, _ = status_pill(action)
+            rows.append(ft.Row([
+                cb,
+                brand_badge(ev.provider, size=24),
+                ft.Column([
+                    ft.Text(' '.join(ev.title.splitlines()).strip() or '(untitled)',
+                            size=13, weight=ft.FontWeight.W_500),
+                    ft.Text(DISPLAY_NAMES.get(ev.provider, ev.provider), size=11,
+                            color=ft.Colors.ON_SURFACE_VARIANT),
+                ], spacing=1, expand=True),
+                pill,
+            ], vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=8))
+        return checks, rows
+
+    @staticmethod
+    def _build_review_banners(warnings: list[str], failed_note: str) -> list[Any]:
+        assert ft is not None
+        banners: list[Any] = [
+            ft.Container(
+                content=ft.Text(msg, color=ft.Colors.ON_ERROR_CONTAINER,
+                                weight=ft.FontWeight.W_600, selectable=True,
+                                key=f'review-brake-{i}'),
+                bgcolor=ft.Colors.ERROR_CONTAINER, padding=ft.Padding.all(10),
+                border_radius=ft.BorderRadius.all(8),
+            )
+            for i, msg in enumerate(warnings)
+        ]
+        if failed_note:
+            banners.append(ft.Container(
+                content=ft.Text(failed_note, color=ft.Colors.ON_TERTIARY_CONTAINER,
+                                weight=ft.FontWeight.W_500, selectable=True,
+                                key='review-failed-providers'),
+                bgcolor=ft.Colors.TERTIARY_CONTAINER, padding=ft.Padding.all(10),
+                border_radius=ft.BorderRadius.all(8),
+            ))
+        return banners
+
     def _review_dialog(self, providers: list[str], planned: list[tuple[ProgressEvent, str]],
                        warnings: list[str], *, title: str, brake_only: bool,
                        failed_note: str = '') -> None:
         assert ft is not None
         page = self.window.page
         checks: list[tuple[ProgressEvent, Any]] = []
-        rows: list[Any] = []
         apply_selected_btn = ft.Button(f'Apply selected ({len(planned)})',
                                        key='review-apply-selected')
 
@@ -421,21 +481,7 @@ class Runs:
 
         select_all = ft.Checkbox(label=f'Select all ({len(planned)})', value=True,
                                  on_change=toggle_all, key='review-select-all')
-        for i, (ev, action) in enumerate(planned):
-            cb = ft.Checkbox(value=True, on_change=sync_counts, key=f'plan-chat-{i}')
-            checks.append((ev, cb))
-            pill, _ = status_pill(action)
-            rows.append(ft.Row([
-                cb,
-                brand_badge(ev.provider, size=24),
-                ft.Column([
-                    ft.Text(' '.join(ev.title.splitlines()).strip() or '(untitled)',
-                            size=13, weight=ft.FontWeight.W_500),
-                    ft.Text(DISPLAY_NAMES.get(ev.provider, ev.provider), size=11,
-                            color=ft.Colors.ON_SURFACE_VARIANT),
-                ], spacing=1, expand=True),
-                pill,
-            ], vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=8))
+        checks, rows = self._build_review_rows(planned, sync_counts)
 
         async def apply_selected(_=None) -> None:
             chosen = [(ev.provider, ev.detail or ev.title) for ev, cb in checks if cb.value]
@@ -454,26 +500,7 @@ class Runs:
                 await self.run(providers, 'update')
 
         apply_selected_btn.on_click = apply_selected
-        controls: list[Any] = [
-            ft.Container(
-                content=ft.Text(msg, color=ft.Colors.ON_ERROR_CONTAINER,
-                                weight=ft.FontWeight.W_600, selectable=True,
-                                key=f'review-brake-{i}'),
-                bgcolor=ft.Colors.ERROR_CONTAINER, padding=ft.Padding.all(10),
-                border_radius=ft.BorderRadius.all(8),
-            )
-            for i, msg in enumerate(warnings)
-        ]
-        if failed_note:
-            controls.append(ft.Container(
-                content=ft.Text(failed_note, color=ft.Colors.ON_TERTIARY_CONTAINER,
-                                weight=ft.FontWeight.W_500, selectable=True,
-                                key='review-failed-providers'),
-                bgcolor=ft.Colors.TERTIARY_CONTAINER, padding=ft.Padding.all(10),
-                border_radius=ft.BorderRadius.all(8),
-            ))
-        controls.append(select_all)
-        controls.extend(rows)
+        controls = [*self._build_review_banners(warnings, failed_note), select_all, *rows]
         cancel_label = 'Keep in place' if brake_only else 'Close'
         page.show_dialog(ft.AlertDialog(
             modal=True,
@@ -509,9 +536,8 @@ class Runs:
             modal=True,
             title=ft.Text('Re-download all chats?'),
             content=ft.SelectionArea(content=ft.Text(
-                f'This fetches every conversation again and overwrites existing saved copies '
-                f'for {names}. Your saved folders are kept safe, and older copies are only '
-                'removed if automatic cleanup is enabled.'
+                f'This downloads every conversation from {names} again and updates '
+                'your saved copies in the database.'
             )),
             actions=[
                 ft.OutlinedButton('Cancel', on_click=lambda _: page.pop_dialog(),

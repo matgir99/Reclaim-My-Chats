@@ -45,7 +45,7 @@ def is_newer(candidate: str, current: str) -> bool:
 
 def _fetch_release_json(url: str) -> dict:
     req = urllib.request.Request(url, headers={'Accept': 'application/vnd.github+json'})
-    with urllib.request.urlopen(req, timeout=3) as resp:  # noqa: S310 - HTTPS fixed GitHub API URL
+    with urllib.request.urlopen(req, timeout=3) as resp:
         data = json.loads(resp.read().decode('utf-8'))
     return data if isinstance(data, dict) else {}
 

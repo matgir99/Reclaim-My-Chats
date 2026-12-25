@@ -505,4 +505,4 @@ class ReclaimWindow:
         self.open(folder)
 
 
-__all__ = ['Controller', 'DISPLAY_NAMES', 'ReclaimWindow']
+__all__ = ['DISPLAY_NAMES', 'Controller', 'ReclaimWindow']
