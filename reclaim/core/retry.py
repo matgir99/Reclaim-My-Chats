@@ -54,19 +54,23 @@ class AuthError(RequestFailed):
     """The service refused the login (HTTP 401 or 403)."""
 
 
+def _clean_line(val) -> str:
+    if isinstance(val, str) and val.strip():
+        return ' '.join(val.splitlines()).strip()[:120]
+    return ''
+
+
 def _json_detail(data: dict) -> str:
     for key in ('detail', 'error_message', 'message', 'error_code'):
-        val = data.get(key)
-        if isinstance(val, str) and val.strip():
-            return ' '.join(val.splitlines()).strip()[:120]
+        if detail := _clean_line(data.get(key)):
+            return detail
     err = data.get('error')
-    if isinstance(err, str) and err.strip():
-        return ' '.join(err.splitlines()).strip()[:120]
+    if detail := _clean_line(err):
+        return detail
     if isinstance(err, dict):
         for key in ('message', 'code', 'type'):
-            val = err.get(key)
-            if isinstance(val, str) and val.strip():
-                return ' '.join(val.splitlines()).strip()[:120]
+            if detail := _clean_line(err.get(key)):
+                return detail
     return ''
 
 
@@ -125,6 +129,41 @@ def _backoff(attempt: int, retries: int) -> None:
         time.sleep(2 * attempt)
 
 
+def _rate_or_auth_wait(status, retry_after, auth: int, limited: int,
+                       auth_retries: int) -> tuple[str, int, int]:
+    """Wait and return ('auth'|'rate'|'exhausted'|'none', new_auth, new_limited)."""
+    if status in (401, 403) and auth < auth_retries:
+        time.sleep(2)
+        return 'auth', auth + 1, limited
+    if status == 429 and limited < len(RATE_LIMIT_WAITS):
+        time.sleep(rate_limit_wait(retry_after, limited))
+        return 'rate', auth, limited + 1
+    if status == 429:
+        return 'exhausted', auth, limited
+    return 'none', auth, limited
+
+
+def _check_error_status(response: dict, *, what: str) -> tuple[str, str]:
+    """Raise `AuthError` on 401/403, else return `(last_error, detail)`."""
+    status = response.get('status')
+    detail = response_detail(response.get('text', ''))
+    if status in (401, 403):
+        suffix = f' ({detail})' if detail else ''
+        raise AuthError(f'{what}: HTTP {status}, the login was refused. '
+                        f'Log in again and retry.{suffix}', status, detail=detail)
+    return f'HTTP {status}: {str(response.get("text", ""))[:120]}', detail
+
+
+def _try_call(call: Callable[[], dict], *, what: str, record: bool) -> tuple[dict | None, str]:
+    try:
+        response = call()
+    except Exception as exc:  # a request that failed inside the page
+        return None, str(exc)
+    if record:
+        _record(what, response)
+    return response, ''
+
+
 def send(call: Callable[[], dict], *, what: str, retries: int = 3,
          give_back: tuple[int, ...] = (), return_errors: bool = False,
          auth_retries: int = 0, record: bool = True) -> dict:
@@ -144,40 +183,27 @@ def send(call: Callable[[], dict], *, what: str, retries: int = 3,
     last_detail = ''
     attempt = limited = auth = 0
     while attempt < retries:
-        try:
-            response = call()
-        except Exception as exc:  # a request that failed inside the page
-            last, last_status, last_detail = str(exc), None, ''
+        response, exc_text = _try_call(call, what=what, record=record)
+        if response is None:
+            last, last_status, last_detail = exc_text, None, ''
             attempt += 1
             _backoff(attempt, retries)
             continue
-        if record:
-            _record(what, response)
         status = response.get('status')
         last_status = status if isinstance(status, int) else None
         if status == 200 or status in give_back:
             return response
-        if status in (401, 403) and auth < auth_retries:
-            auth += 1
-            time.sleep(2)
+        action, auth, limited = _rate_or_auth_wait(
+            status, response.get('retryAfter'), auth, limited, auth_retries)
+        if action in ('auth', 'rate'):
             continue
-        if status == 429 and limited < len(RATE_LIMIT_WAITS):
-            time.sleep(rate_limit_wait(response.get('retryAfter'), limited))
-            limited += 1
-            continue
-        if status == 429:  # every rate-limit wait is used up
+        if action == 'exhausted':  # every rate-limit wait is used up
             last, last_detail = 'HTTP 429: rate limited by the service; retry later', ''
             break
         final = status in (401, 403) or status not in TRANSIENT or attempt + 1 >= retries
         if final and return_errors:
             return response
-        detail = response_detail(response.get('text', ''))
-        if status in (401, 403):
-            suffix = f' ({detail})' if detail else ''
-            raise AuthError(f'{what}: HTTP {status}, the login was refused. '
-                            f'Log in again and retry.{suffix}', status, detail=detail)
-        last = f'HTTP {status}: {str(response.get("text", ""))[:120]}'
-        last_detail = detail
+        last, last_detail = _check_error_status(response, what=what)
         if final:
             break
         attempt += 1

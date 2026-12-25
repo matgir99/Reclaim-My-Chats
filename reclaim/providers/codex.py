@@ -37,6 +37,7 @@ from types import SimpleNamespace
 
 from ..core import engine
 from ..core.events import emit
+from ..core.filecache import FileCache
 from ..core.model import Chat
 from . import sqlite_files
 from .agent_transcript import (Transcript, code, file_name, first_line_title,
@@ -180,7 +181,38 @@ def _version(files: list[Path], row: dict) -> str:
     return f'{updated} · {len(files)} file(s) · {sizes} bytes'
 
 
-def list_threads(root: Path) -> list[Thread]:
+def _has_turns(files: list[Path], agent_path: str) -> bool:
+    """True as soon as any completed item in `files` produces a turn."""
+    transcript = ThreadTranscript()
+    state = {'complete': True}
+    for path in files:
+        for record in iter_records(path, state):
+            item = _item(record, agent_path)
+            if item is not None:
+                transcript.add(item)
+                if transcript.turns():
+                    return True
+    return False
+
+
+def _thread_has_turns(files: list[Path], agent_path: str,
+                      cache: FileCache | None) -> bool:
+    if cache is None:
+        return _has_turns(files, agent_path)
+    for path in files:
+        kept = cache.get(path, lambda p=path: {
+            'agent_path': agent_path, 'turns': _has_turns([p], agent_path),
+        })
+        if isinstance(kept, dict) and kept.get('agent_path') == agent_path:
+            has_turns = bool(kept.get('turns'))
+        else:
+            has_turns = _has_turns([path], agent_path)
+        if has_turns:
+            return True
+    return False
+
+
+def list_threads(root: Path, cache: FileCache | None = None) -> list[Thread]:
     """Every thread in Codex's folders, newest first."""
     index = _index(root)
     threads: list[Thread] = []
@@ -188,13 +220,18 @@ def list_threads(root: Path) -> list[Thread]:
         row = index.get(tid, {})
         meta = {} if row.get('cwd') else _first_meta(files[0])
         spawn = _subagent(row, meta)
+        agent_path = str(spawn.get('agent_path') or '')
+        if not _thread_has_turns(files, agent_path, cache):
+            continue
         cwd = str(row.get('cwd') or meta.get('cwd') or '')
         archived = bool(row.get('archived')) or any(p.parent.name == 'archived_sessions'
                                                     for p in files)
         threads.append(Thread(id=tid, files=files, title=_title(row, spawn), cwd=cwd,
                               project=project_name(cwd), updated_at=_version(files, row),
                               archived=archived, parent=str(spawn.get('parent_thread_id') or ''),
-                              agent_path=str(spawn.get('agent_path') or '')))
+                              agent_path=agent_path))
+    if cache is not None:
+        cache.save()
     titles = {t.id: t.title for t in threads}
     for thread in threads:
         thread.parent_title = titles.get(thread.parent, '')
@@ -470,7 +507,7 @@ class Codex(engine.Provider):
 
     def _threads(self, s) -> list[Thread]:
         if s.threads is None:
-            s.threads = list_threads(s.root)
+            s.threads = list_threads(s.root, FileCache('codex-threads'))
         return s.threads
 
     def listing_text(self) -> str:
@@ -494,10 +531,13 @@ class Codex(engine.Provider):
         match = _UUID.search(url.lower())
         if not match:
             raise ValueError('give a Codex thread id (or the path of its rollout file)')
+        wanted = match.group(0)
         for thread in self._threads(s):
-            if thread.id == match.group(0):
+            if thread.id == wanted:
                 return self._ref(thread)  # an archived thread stays archived
-        raise RuntimeError(f'Codex has no thread {match.group(0)} on this computer')
+        if wanted in _thread_files(s.root):
+            raise RuntimeError(f'Codex thread {wanted} has no messages to save')
+        raise RuntimeError(f'Codex has no thread {wanted} on this computer')
 
     def fetch(self, s, ref: engine.ChatRef) -> engine.Fetched:
         thread = ref.data if isinstance(ref.data, Thread) else self.from_url(s, ref.id).data

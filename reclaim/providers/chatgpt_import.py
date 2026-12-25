@@ -125,11 +125,7 @@ def _visible_message(node: dict) -> tuple[dict, str] | None:
     return msg, 'user' if role == 'user' else 'model'
 
 
-def _node_to_turn(node: dict) -> Turn | None:
-    visible = _visible_message(node)
-    if visible is None:
-        return None
-    msg, role = visible
+def _extract_export_parts(msg: dict) -> tuple[list[str], list[str]]:
     texts, images_notes = [], []
     for part in _content_parts(msg):
         if isinstance(part, str):
@@ -142,7 +138,15 @@ def _node_to_turn(node: dict) -> Turn | None:
                 images_notes.append('[image: not included in official export]')
             elif part.get('text'):
                 texts.append(part['text'])
+    return texts, images_notes
 
+
+def _node_to_turn(node: dict) -> Turn | None:
+    visible = _visible_message(node)
+    if visible is None:
+        return None
+    msg, role = visible
+    texts, images_notes = _extract_export_parts(msg)
     text = '\n\n'.join(t for t in texts if t and t.strip())
     content_type = (msg.get('content') or {}).get('content_type')
     if role == 'model' and content_type == 'text' and not (msg.get('metadata') or {}).get('is_canvas_block'):

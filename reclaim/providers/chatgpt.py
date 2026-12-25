@@ -297,8 +297,11 @@ def _download_signed(page, token: str, meta_url: str) -> tuple[bytes | None, dic
         return None, meta
     try:
         blob = page.request.get(meta['download_url'], timeout=120000)
-        if blob.status == 200 and blob.body():
-            return blob.body(), meta
+        if blob.status == 200:
+            body = blob.body()
+            if body:
+                return body, meta
+            return None, {**meta, 'error': 'empty file response'}
         return None, {**meta, 'error': f'HTTP {blob.status}', 'error_status': blob.status}
     except Exception as exc:
         problem = str(exc) or type(exc).__name__
@@ -344,6 +347,13 @@ def _warn_unavailable(title: str, unavailable: list[str]) -> None:
         f'so the chat was saved without {them}'))
 
 
+def _record_missing_file(what: str, info: dict, unavailable: list[str] | None) -> None:
+    if info.get('error_status') == 404 and unavailable is not None:
+        unavailable.append(what)
+    else:
+        engine.missed(PROVIDER, what)
+
+
 def _add_files(page, token: str, turn: Turn, node: dict, asset_ids: list[str],
                *, unavailable: list[str] | None = None) -> None:
     """Download the turn's files: images into turn.images, others as
@@ -358,11 +368,7 @@ def _add_files(page, token: str, turn: Turn, node: dict, asset_ids: list[str],
         if blob is None:
             turn.text += '\n\n*[attachment could not be downloaded]*'
             name = info.get('file_name') or uploads.get(fid, {}).get('name') or fid
-            what = f'attachment {name}{_why(info)}'
-            if info.get('error_status') == 404 and unavailable is not None:
-                unavailable.append(what)
-            else:
-                engine.missed(PROVIDER, what)
+            _record_missing_file(f'attachment {name}{_why(info)}', info, unavailable)
             continue
         mime = (info.get('mime_type') or '').split(';', 1)[0].strip().lower()
         if _is_image_download(blob, mime):
@@ -377,7 +383,8 @@ def _add_files(page, token: str, turn: Turn, node: dict, asset_ids: list[str],
             data=blob, description=name))
 
 
-def _add_sandbox_files(page, token: str, conv_id: str, turn: Turn, node: dict) -> None:
+def _add_sandbox_files(page, token: str, conv_id: str, turn: Turn, node: dict,
+                       *, unavailable: list[str] | None = None) -> None:
     """Download images and files code interpreter wrote to `sandbox:/mnt/data/...`."""
     matches = list(_SANDBOX_LINK_RE.finditer(turn.text))
     if not matches:
@@ -394,7 +401,7 @@ def _add_sandbox_files(page, token: str, conv_id: str, turn: Turn, node: dict) -
         fallback = sandbox_path.rsplit('/', 1)[-1] or 'generated_file'
         blob, info = _download_sandbox(page, token, conv_id, msg_id, sandbox_path)
         if blob is None:
-            engine.missed(PROVIDER, f'generated file {fallback}{_why(info)}')
+            _record_missing_file(f'generated file {fallback}{_why(info)}', info, unavailable)
             continue
         mime = (info.get('mime_type') or '').split(';', 1)[0].strip().lower()
         if is_img_link or _is_image_download(blob, mime):
@@ -417,7 +424,7 @@ def fetch_conversation(page, token: str, conv_id: str, title: str = '') -> tuple
         turn, asset_ids = _node_to_turn(node)
         if turn is not None:
             _add_files(page, token, turn, node, asset_ids, unavailable=unavailable)
-            _add_sandbox_files(page, token, conv_id, turn, node)
+            _add_sandbox_files(page, token, conv_id, turn, node, unavailable=unavailable)
             turns.append(turn)
     resolved_title = _clean_title(title) or _clean_title(data.get('title')) or '(untitled)'
     chat = Chat(id=conv_id, title=resolved_title,

@@ -18,6 +18,7 @@ from reclaim.core import database
 from reclaim.core.events import ProgressEvent
 from reclaim.core.service import ArchiveController
 from reclaim.providers import codex
+from reclaim.core.filecache import ENV_DIR as CACHE_ENV_DIR
 
 A = '01a10000-0000-7000-8000-00000000000a'      # the user's thread, in two files
 SEG = '01a10000-0000-7000-8000-0000000000a2'
@@ -141,6 +142,9 @@ class TestCodex(unittest.TestCase):
         env = patch.dict(os.environ, {codex.ENV_DIR: str(self.root)})
         env.start()
         self.addCleanup(env.stop)
+        cache_env = patch.dict(os.environ, {CACHE_ENV_DIR: str(self.home / 'cache')})
+        cache_env.start()
+        self.addCleanup(cache_env.stop)
         fill(self.root)
         self.app = self.home / 'app'
         self.app.mkdir()
@@ -313,6 +317,43 @@ class TestCodex(unittest.TestCase):
             self.assertEqual(codex.data_dir(), Path('/x/codex'))
         with patch.dict(os.environ, {codex.ENV_DIR: '', 'CODEX_HOME': ''}):
             self.assertEqual(codex.data_dir(), Path.home() / '.codex')
+
+    def test_a_thread_with_only_bookkeeping_is_skipped_until_messages_arrive(self):
+        empty_id = '01a10000-0000-7000-8000-00000000000e'
+        day = self.root / 'sessions' / '2026' / '11' / '02'
+        rollout = day / f'rollout-2026-11-02T09-00-00-{empty_id}.jsonl.zst'
+        guardian_source = {'subagent': {'other': 'guardian'}}
+        write(rollout, [
+            meta(empty_id, '/home/u/Home Build', guardian_source),
+            {'type': 'response_item', 'payload': {'type': 'compaction'}},
+            {'type': 'event_msg', 'payload': {'type': 'thread_settings_applied'}},
+        ], compress=True)
+        con = sqlite3.connect(self.root / 'state_5.sqlite')
+        con.execute('INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    (empty_id, '', '/home/u/Home Build', 'Guardian review', 'Guardian review',
+                     '', 0, json.dumps(guardian_source), 400))
+        con.commit()
+        con.close()
+
+        session = codex.SPEC.open(None)
+        refs = codex.SPEC.listing(session)
+        self.assertNotIn(empty_id, [r.id for r in refs])
+        code, events = self.update()
+        self.assertEqual(code, 0)
+        self.assertFalse([e for e in events if e.kind == 'error'])
+        with self.assertRaisesRegex(RuntimeError, 'has no messages to save'):
+            codex.SPEC.from_url(session, empty_id)
+
+        # Once messages arrive, FileCache invalidates and the thread is saved.
+        write(rollout, [
+            meta(empty_id, '/home/u/Home Build', guardian_source),
+            user_message(1, 'review diff'),
+            agent(2, 'Looks safe.'),
+        ], compress=True)
+        code, events = self.update()
+        self.assertEqual(code, 0)
+        self.assertIn(empty_id, [r.id for r in codex.SPEC.listing(codex.SPEC.open(None))])
+        self.assertIn('Looks safe.', self.md('Home Build', 'Guardian review'))
 
 
 if __name__ == '__main__':

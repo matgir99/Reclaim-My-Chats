@@ -172,6 +172,68 @@ class TestMissedFiles(unittest.TestCase):
                             skip_unchanged=True, save_raw=False)
             self.assertEqual([e.kind for e in events], ['chat_started', 'chat_skipped'])
 
+    def test_chatgpt_sandbox_http_404_warns_once_and_is_not_retried_next_update(self):
+        node = {'id': 'one', 'message': {
+            'id': 'msg-1',
+            'author': {'role': 'assistant'},
+            'content': {'content_type': 'text',
+                        'parts': ['[Download CSV](sandbox:/mnt/data/report.csv)']}}}
+        conversation = {'title': 'Report Chat', 'mapping': {'one': node}, 'current_node': 'one'}
+
+        def fake_get(_page, _token, url):
+            if '/interpreter/download' in url:
+                raise retry.RequestFailed('ChatGPT GET failed: HTTP 404', 404,
+                                           detail='File not found')
+            return conversation
+
+        events: list[ProgressEvent] = []
+        session = SimpleNamespace(page=object(), token='tok', project_names={})
+        refs = [engine.ChatRef(id='c2', title='Report Chat', updated_at='2026-01-01')]
+        with (TemporaryDirectory() as tmp,
+              patch.object(chatgpt, '_get', side_effect=fake_get),
+              patch.object(engine.time, 'sleep'),
+              routed(events.append)):
+            out_dir = Path(tmp)
+            engine.download(chatgpt.SPEC, session, refs, out_dir,
+                            skip_unchanged=True, save_raw=False)
+            first_warnings = [e.message for e in events if e.kind == 'warning']
+            self.assertEqual(len(first_warnings), 1)
+            self.assertIn('generated file report.csv', first_warnings[0])
+            self.assertIn('HTTP 404: File not found', first_warnings[0])
+            self.assertNotIn('1 of 3', first_warnings[0])
+
+            events.clear()
+            engine.download(chatgpt.SPEC, session, refs, out_dir,
+                            skip_unchanged=True, save_raw=False)
+            self.assertEqual([e.kind for e in events], ['chat_started', 'chat_skipped'])
+
+    def test_chatgpt_http_403_attachment_warning_during_download_omits_login_refused(self):
+        node = {'id': 'one', 'message': {
+            'author': {'role': 'user'}, 'content': {'content_type': 'text', 'parts': ['See file']},
+            'metadata': {'attachments': [{'id': 'file-denied', 'name': 'notes.pdf'}]}}}
+        conversation = {'title': 'Denied Chat', 'mapping': {'one': node}, 'current_node': 'one'}
+
+        def fake_get(_page, _token, url):
+            if '/backend-api/files/download/' in url:
+                raise retry.AuthError(
+                    'ChatGPT GET: HTTP 403, the login was refused. Log in again and retry.',
+                    403, detail='Asset access denied')
+            return conversation
+
+        events: list[ProgressEvent] = []
+        session = SimpleNamespace(page=object(), token='tok', project_names={})
+        refs = [engine.ChatRef(id='c3', title='Denied Chat', updated_at='2026-01-01')]
+        with (TemporaryDirectory() as tmp,
+              patch.object(chatgpt, '_get', side_effect=fake_get),
+              patch.object(engine.time, 'sleep'),
+              routed(events.append)):
+            engine.download(chatgpt.SPEC, session, refs, Path(tmp),
+                            skip_unchanged=True, save_raw=False)
+            warnings = [e.message for e in events if e.kind == 'warning']
+            self.assertEqual(len(warnings), 1)
+            self.assertIn('HTTP 403: Asset access denied', warnings[0])
+            self.assertNotIn('login was refused', warnings[0].lower())
+
 
 if __name__ == '__main__':
     unittest.main()
