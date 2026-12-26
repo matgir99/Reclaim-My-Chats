@@ -66,7 +66,7 @@ class Runs:
             padding=ft.Padding.symmetric(horizontal=14, vertical=8),
             key='activity-bar',
         )
-        self.login_text = ft.Text('', selectable=True, key='login-banner-text',
+        self.login_text = ft.Text('', key='login-banner-text',
                                   color=ft.Colors.ON_TERTIARY_CONTAINER, expand=True)
         self.bring_browser_button = ft.FilledButton(
             'Bring browser forward', icon=ft.Icons.OPEN_IN_NEW,
@@ -206,6 +206,15 @@ class Runs:
         except Exception as exc:
             self._handle_run_error(exc, mode)
         finally:
+            if mode == 'update':
+                for name in (*ok_providers, *failed_providers):
+                    self.pending.pop(name, None)
+                self.window.sync_view.update_badges(self.pending)
+            elif mode == 'dry-run' and failed_providers:
+                for name in failed_providers:
+                    self.pending.pop(name, None)
+                if not ok_providers:
+                    self.window.sync_view.update_badges(self.pending)
             await self._finish_run_ui(mode)
         self._after_run(mode, ok_providers, failed_providers,
                         stopped=stopped, silent_startup=silent_startup)
@@ -452,7 +461,7 @@ class Runs:
         banners: list[Any] = [
             ft.Container(
                 content=ft.Text(msg, color=ft.Colors.ON_ERROR_CONTAINER,
-                                weight=ft.FontWeight.W_600, selectable=True,
+                                weight=ft.FontWeight.W_600,
                                 key=f'review-brake-{i}'),
                 bgcolor=ft.Colors.ERROR_CONTAINER, padding=ft.Padding.all(10),
                 border_radius=ft.BorderRadius.all(8),
@@ -462,7 +471,7 @@ class Runs:
         if failed_note:
             banners.append(ft.Container(
                 content=ft.Text(failed_note, color=ft.Colors.ON_TERTIARY_CONTAINER,
-                                weight=ft.FontWeight.W_500, selectable=True,
+                                weight=ft.FontWeight.W_500,
                                 key='review-failed-providers'),
                 bgcolor=ft.Colors.TERTIARY_CONTAINER, padding=ft.Padding.all(10),
                 border_radius=ft.BorderRadius.all(8),

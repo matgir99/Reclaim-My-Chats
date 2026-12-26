@@ -37,7 +37,7 @@ class SettingsView:
         self.found_column = ft.Column([], spacing=6, visible=False, key='settings-found-list')
 
         self.archived_action_dropdown = ft.Dropdown(
-            value='move', width=300, dense=True,
+            value='move', width=260, dense=True,
             options=[
                 ft.DropdownOption(key='move', text='Keep backup in _Archived folder'),
                 ft.DropdownOption(key='keep', text='Keep backup in active folder'),
@@ -51,7 +51,7 @@ class SettingsView:
             size=11, color=ft.Colors.ERROR, visible=False, key='settings-archived-delete-note',
         )
         self.deleted_action_dropdown = ft.Dropdown(
-            value='move', width=300, dense=True,
+            value='move', width=260, dense=True,
             options=[
                 ft.DropdownOption(key='move', text='Keep backup in _Deleted folder'),
                 ft.DropdownOption(key='keep', text='Keep backup in active folder'),
@@ -244,12 +244,12 @@ class SettingsView:
         avail = self.window.browser_available()
         self.download_chromium_btn.visible = avail is None
 
-    def set_busy(self, busy: bool) -> None:
-        disabled = busy or self.window.settings_error is not None
+    def set_busy(self, running: bool) -> None:
+        disabled = running or self.window.settings_error is not None
         self.save_btn.disabled = disabled
         self.archived_action_dropdown.disabled = disabled
         self.deleted_action_dropdown.disabled = disabled
-        self.download_chromium_btn.disabled = self.window.runs.running
+        self.download_chromium_btn.disabled = running
 
     async def pick_folder(self, field: Any, title: str) -> None:
         assert ft is not None
@@ -309,7 +309,7 @@ class SettingsView:
             login = f' · session: {entry_profile}' if (entry_profile := item.profile) else ''
             rows.append(ft.Row([
                 ft.Text(f'{item.database} ({item.chats:,} chats{login})',
-                        size=12, selectable=True, expand=True, key=f'settings-found-text-{i}'),
+                        size=12, expand=True, key=f'settings-found-text-{i}'),
                 ft.OutlinedButton('Use this', on_click=use(item), key=f'settings-found-{i}'),
             ], vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=8))
         self.found_column.controls = rows

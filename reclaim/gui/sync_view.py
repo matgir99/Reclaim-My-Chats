@@ -176,7 +176,7 @@ class SyncView:
 
     def _build_banners(self) -> None:
         assert ft is not None
-        self.notice_text = ft.Text('', selectable=True, key='notice-text',
+        self.notice_text = ft.Text('', key='notice-text',
                                    color=ft.Colors.ON_ERROR_CONTAINER, expand=True)
         self.notice_actions = ft.Row([], spacing=8, tight=True, key='notice-actions')
         self.notice = ft.Container(
@@ -217,7 +217,7 @@ class SyncView:
             visible=False,
             key='browser-banner',
         )
-        self.release_notice_text = ft.Text('', selectable=True, key='release-notice-text',
+        self.release_notice_text = ft.Text('', key='release-notice-text',
                                            color=ft.Colors.ON_PRIMARY_CONTAINER, expand=True)
         self.release_open_btn = ft.TextButton('Open release', icon=ft.Icons.OPEN_IN_NEW,
                                               key='release-open-link')

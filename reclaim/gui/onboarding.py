@@ -200,7 +200,7 @@ class OnboardingView:
                 content=ft.Row([
                     ft.Text(f'{item.database} · {item.chats:,} chats{login}',
                             size=12, color=ft.Colors.ON_PRIMARY_CONTAINER,
-                            selectable=True, expand=True, key=f'setup-found-text-{i}'),
+                            expand=True, key=f'setup-found-text-{i}'),
                     ft.FilledButton('Use this', on_click=use(item), key=f'setup-found-{i}'),
                 ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             ))

@@ -1165,3 +1165,64 @@ class TestGuiModuleExports(unittest.TestCase):
                                  {'chatgpt': ['cg-1'], 'claude': ['cl-2']})
 
         asyncio.run(run())
+
+    def test_settings_save_allowed_when_database_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config.save(root, providers=['chatgpt'], archive=str(root / 'missing-db'))
+            win = gui.ReclaimWindow(_Page(), root, _Controller())
+            win.blocked = True
+            win.settings_error = None
+            win.selection_changed()
+            self.assertFalse(win.settings_view.save_btn.disabled)
+            self.assertFalse(win.settings_view.archived_action_dropdown.disabled)
+            self.assertTrue(win.sync_view.sync_all_btn.disabled)
+
+            win.runs.running = True
+            win.selection_changed()
+            self.assertTrue(win.settings_view.save_btn.disabled)
+
+            win.runs.running = False
+            win.settings_error = config.SettingsError(root / '.reclaim.json', 'bad json')
+            win.selection_changed()
+            self.assertTrue(win.settings_view.save_btn.disabled)
+
+    def test_update_clears_pending_pill_and_nav_badge_before_refresh(self):
+        import asyncio
+
+        class _DryThenUpdate(_Controller):
+            def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None,
+                    only_ids_by_provider=None):
+                assert sink is not None
+                sink(ProgressEvent('run_started', total=len(providers), message=mode))
+                for idx, prov in enumerate(providers, 1):
+                    sink(ProgressEvent('provider_started', prov, current=idx,
+                                       total=len(providers)))
+                    if mode == 'dry-run':
+                        sink(ProgressEvent('chat_planned', prov, 'New chat', 1, 1,
+                                           'fetch (new)', detail='cg-1'))
+                    sink(ProgressEvent('provider_completed', prov, current=idx,
+                                       total=len(providers), message='exit 0'))
+                sink(ProgressEvent('run_completed', current=len(providers),
+                                   total=len(providers), message='exit 0'))
+                return RunSummary(tuple((p, 0) for p in providers))
+
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                archive = root / 'chats'
+                database.init(archive)
+                config.save(root, providers=['chatgpt'], archive=str(archive))
+                win = gui.ReclaimWindow(_Page(), root, _DryThenUpdate())
+                await win.refresh_archive()
+                await win.runs.run(['chatgpt'], 'dry-run')
+                self.assertEqual(win.sync_view.rows['chatgpt'].pill_text.value, '1 new')
+                self.assertEqual(win._nav_items['sync'].badge_text.value, '1')
+                win.page.pop_dialog()
+
+                await win.runs.run(['chatgpt'], 'update')
+                self.assertNotIn('chatgpt', win.runs.pending)
+                self.assertEqual(win._nav_items['sync'].badge_text.value, '')
+                self.assertNotEqual(win.sync_view.rows['chatgpt'].pill_text.value, '1 new')
+
+        asyncio.run(run())

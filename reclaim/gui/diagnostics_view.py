@@ -60,14 +60,12 @@ class DiagnosticsView:
 
     def _build_layout(self) -> Any:
         assert ft is not None
-        header = ft.Row([
-            ft.Column([
-                ft.Text('Help & Diagnostics', size=24, weight=ft.FontWeight.BOLD),
-                ft.Text('Verify setup health, test provider logins, and gather bug reports',
-                        size=13, color=ft.Colors.ON_SURFACE_VARIANT),
-            ], spacing=2, expand=True),
-            ft.Row([self.logs_btn, self.copy_btn, self.test_btn], spacing=8, tight=True),
-        ], vertical_alignment=ft.CrossAxisAlignment.CENTER)
+        header = ft.Column([
+            ft.Text('Help & Diagnostics', size=24, weight=ft.FontWeight.BOLD),
+            ft.Text('Verify setup health, test provider logins, and gather bug reports',
+                    size=13, color=ft.Colors.ON_SURFACE_VARIANT),
+            ft.Row([self.test_btn, self.copy_btn, self.logs_btn], spacing=8, wrap=True),
+        ], spacing=6)
 
         health_card = card(ft.Column([
             ft.Text('System health', size=15, weight=ft.FontWeight.W_600),
@@ -124,11 +122,11 @@ class DiagnosticsView:
         pill_text.value = label_map.get(check.status, check.status.upper())
         area = DISPLAY_NAMES.get(check.area, check.area)
         lines: list[Any] = [
-            ft.Text(f'{area}: {check.detail}', size=13, selectable=True),
+            ft.Text(f'{area}: {check.detail}', size=13),
         ]
         if check.advice:
             lines.append(ft.Text(check.advice, size=12, italic=True,
-                                 color=ft.Colors.ON_SURFACE_VARIANT, selectable=True))
+                                 color=ft.Colors.ON_SURFACE_VARIANT))
         return ft.Row([
             ft.Container(content=pill_box, width=78, alignment=ft.Alignment(-1, 0)),
             ft.Column(lines, spacing=2, expand=True),
@@ -158,7 +156,7 @@ class DiagnosticsView:
             folder = runs.captured_path.parent
             self.capture_result.controls = [
                 ft.Text(f'Saved capture: {runs.captured_path}', size=12,
-                        selectable=True, expand=True, key='capture-saved'),
+                        expand=True, key='capture-saved'),
                 ft.OutlinedButton('Open folder', icon=ft.Icons.FOLDER_OPEN,
                                   on_click=lambda _: window.open(folder),
                                   key='capture-open-folder'),

@@ -62,7 +62,7 @@ class DatabaseView:
 
         self.archive_path = ft.Text(
             str(window.database_path() or ''), size=12,
-            color=ft.Colors.ON_SURFACE_VARIANT, selectable=True, key='archive-path',
+            color=ft.Colors.ON_SURFACE_VARIANT, key='archive-path',
         )
         self.total_chats = ft.Text('0', size=22, weight=ft.FontWeight.BOLD, key='db-total-chats')
         self.active_chats = ft.Text('0', size=16, weight=ft.FontWeight.W_600)
@@ -165,12 +165,11 @@ class DatabaseView:
         )
         self.entries_list = ft.Column([], spacing=6, key='archived-entries-list')
         return card(ft.Column([
+            ft.Text('Archived & deleted chats', size=15, weight=ft.FontWeight.W_600),
             ft.Row([
-                ft.Text('Archived & deleted chats', size=15, weight=ft.FontWeight.W_600,
-                        expand=True),
                 self.state_filter,
                 self.provider_filter,
-            ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            ], spacing=10, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             ft.Text(
                 'By default, when a chat is archived or deleted at a provider, Reclaim moves its '
                 'local folder aside instead of deleting it (configurable in Settings). Restore any '
@@ -379,7 +378,7 @@ class DatabaseView:
                     f'· {DISPLAY_NAMES.get(c.provider, c.provider)}: {c.title} — '
                     + ('kept (contains unique branch text)' if c.has_unique_turns
                        else f'{c.stale_dir.name} → {c.keep_dir.name}'),
-                    size=12, color=ft.Colors.ON_SURFACE_VARIANT, selectable=True,
+                    size=12, color=ft.Colors.ON_SURFACE_VARIANT,
                 )
                 for c in self._dupes[:25]
             ]

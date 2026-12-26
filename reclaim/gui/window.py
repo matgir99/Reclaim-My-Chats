@@ -13,7 +13,6 @@ A genuine first run (neither settings nor database yet) displays the guided
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -163,15 +162,14 @@ class ReclaimWindow:
         self.notice_actions = self.sync_view.notice_actions
 
         self._nav_items: dict[str, _NavItem] = {
-            'sync': _NavItem('sync', 'Sync', ft.Icons.SYNC,
-                             lambda _: self._nav_click('sync')),
+            'sync': _NavItem('sync', 'Sync', ft.Icons.SYNC, self._nav_handler('sync')),
             'database': _NavItem('database', 'Database', ft.Icons.STORAGE,
-                                 lambda _: self._nav_click('database')),
+                                 self._nav_handler('database')),
             'settings': _NavItem('settings', 'Settings', ft.Icons.SETTINGS,
-                                 lambda _: self._nav_click('settings')),
+                                 self._nav_handler('settings')),
             'diagnostics': _NavItem('diagnostics', 'Help & Diagnostics',
                                     ft.Icons.HEALTH_AND_SAFETY,
-                                    lambda _: self._nav_click('diagnostics')),
+                                    self._nav_handler('diagnostics')),
         }
         self._views: dict[str, Any] = {
             'sync': self.sync_view.root,
@@ -241,10 +239,11 @@ class ReclaimWindow:
             key='sidebar',
         )
 
-    def _nav_click(self, target: str) -> None:
-        self.navigate(target)
-        with contextlib.suppress(RuntimeError):
-            asyncio.get_running_loop().create_task(self._refresh_view(target))
+    def _nav_handler(self, target: str) -> Any:
+        async def handle(_=None) -> None:
+            self.navigate(target)
+            await self._refresh_view(target)
+        return handle
 
     def navigate(self, target: str) -> None:
         if target not in self._views:
@@ -542,7 +541,7 @@ class ReclaimWindow:
         busy = running or self.blocked
         self.sync_view.set_busy(busy, running)
         self.database_view.set_busy(busy)
-        self.settings_view.set_busy(busy)
+        self.settings_view.set_busy(running)
         self.diagnostics_view.set_busy(busy)
         self.onboarding.set_busy(running)
         self.page.update()
