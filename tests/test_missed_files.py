@@ -297,6 +297,26 @@ class TestMissedFiles(unittest.TestCase):
         self.assertNotIn('sandbox:/mnt/data/plot.png', chat.turns[0].text)
         self.assertIn('![example](sandbox:/mnt/data/code.png)', chat.turns[0].text)
 
+    def test_chatgpt_sandbox_strip_preserves_identical_link_and_spacing_in_fence(self):
+        fenced = '```markdown\nline1\n\n\n![chart](sandbox:/mnt/data/a.png)\n```'
+        text = f'Before:\n\n![chart](sandbox:/mnt/data/a.png)\n\n{fenced}'
+        node = {'id': 'one', 'message': {
+            'id': 'msg-3', 'author': {'role': 'assistant'},
+            'content': {'content_type': 'text', 'parts': [text]}}}
+        conversation = {'title': 'Fence Exact', 'mapping': {'one': node}, 'current_node': 'one'}
+
+        def fake_dl(_page, _token, _cid, _mid, path):
+            return PNG, {'status': 'success', 'mime_type': 'image/png',
+                         'file_name': path.rsplit('/', 1)[-1]}
+
+        with (patch.object(chatgpt, '_get', return_value=conversation),
+              patch.object(chatgpt, '_download_sandbox', side_effect=fake_dl)):
+            chat, _ = chatgpt.fetch_conversation(None, 'tok', 'c6')
+        self.assertEqual(len(chat.turns[0].images), 1)
+        self.assertIn(fenced, chat.turns[0].text)
+        self.assertEqual(chat.turns[0].text.count('![chart](sandbox:/mnt/data/a.png)'), 1)
+        self.assertTrue(chat.turns[0].text.startswith('Before:\n\n```markdown'))
+
     def test_claude_resolves_relative_preview_url(self):
         data = {'chat_messages': [{
             'uuid': 'm1', 'sender': 'human', 'text': 'Look', 'content': [],

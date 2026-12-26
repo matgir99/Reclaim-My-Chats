@@ -190,6 +190,36 @@ class TestRetry(unittest.TestCase):
         self.assertEqual(page.calls, 2)
         sleep.assert_called_once_with(1.0)
 
+    def test_fetch_binary_retries_playwright_errors_and_timeouts(self):
+        from playwright.sync_api import Error as PlaywrightError
+        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+        class _Resp:
+            def __init__(self, status_code):
+                self.status = status_code
+
+        class _FakePage:
+            def __init__(self, outcomes):
+                self.outcomes = list(outcomes)
+                self.request = self
+                self.calls = 0
+
+            def get(self, _url, timeout=0):
+                self.calls += 1
+                item = self.outcomes.pop(0)
+                if isinstance(item, BaseException):
+                    raise item
+                return _Resp(item)
+
+        for exc in (PlaywrightError('net::ERR_CONNECTION_RESET'),
+                    PlaywrightTimeoutError('Timeout 120000ms exceeded')):
+            page = _FakePage([exc, 200])
+            with patch.object(retry.time, 'sleep') as sleep:
+                resp = retry.fetch_binary(page, 'https://files.test/a')
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(page.calls, 2)
+            sleep.assert_called_once_with(1.0)
+
     def test_send_stops_when_cancellation_is_requested(self):
         import threading
         from reclaim.core import engine

@@ -157,13 +157,25 @@ def _backoff(attempt: int, retries: int) -> bool:
     return False
 
 
+def _binary_retry_errors() -> tuple[type[BaseException], ...]:
+    """Network/timeout exceptions that should trigger a binary download retry."""
+    errors: list[type[BaseException]] = [TimeoutError, OSError]
+    try:
+        from playwright.sync_api import Error as PlaywrightError
+    except ImportError:
+        return tuple(errors)
+    errors.append(PlaywrightError)
+    return tuple(errors)
+
+
 def fetch_binary(page, url: str, *, timeout: int = 120000, retries: int = 2):
     """Fetch binary bytes via `page.request.get`, retrying once on transient 5xx/errors."""
-    last_exc: Exception | None = None
+    last_exc: BaseException | None = None
+    retry_errors = _binary_retry_errors()
     for attempt in range(max(1, retries)):
         try:
             resp = page.request.get(url, timeout=timeout)
-        except (TimeoutError, OSError) as exc:
+        except retry_errors as exc:
             last_exc = exc
             if attempt + 1 < retries and not _wait(1.0):
                 continue

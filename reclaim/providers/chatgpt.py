@@ -398,10 +398,21 @@ def _in_spans(pos: int, spans: list[tuple[int, int]]) -> bool:
     return any(start <= pos < end for start, end in spans)
 
 
-def _strip_sandbox_image_links(text: str, raw_links: list[str]) -> str:
-    for raw_link in raw_links:
-        text = text.replace(raw_link, '')
-    return re.sub(r'\n{3,}', '\n\n', text).strip('\n')
+def _strip_sandbox_image_links(text: str, spans: list[tuple[int, int]]) -> str:
+    for start, end in sorted(spans, reverse=True):
+        before, after = text[:start], text[end:]
+        if not before.strip():
+            text = after.lstrip('\n')
+        elif not after.strip():
+            text = before.rstrip('\n')
+        else:
+            trail = len(before) - len(before.rstrip('\n'))
+            lead = len(after) - len(after.lstrip('\n'))
+            if trail + lead >= 3:
+                text = before.rstrip('\n') + '\n\n' + after.lstrip('\n')
+            else:
+                text = before + after
+    return text
 
 
 def _add_sandbox_files(page, token: str, conv_id: str, turn: Turn, node: dict,
@@ -417,7 +428,7 @@ def _add_sandbox_files(page, token: str, conv_id: str, turn: Turn, node: dict,
     by_path: dict[str, list[re.Match]] = {}
     for match in matches:
         by_path.setdefault(match.group(3), []).append(match)
-    to_strip: list[str] = []
+    to_strip: list[tuple[int, int]] = []
     for sandbox_path, group in by_path.items():
         fallback = sandbox_path.rsplit('/', 1)[-1] or 'generated_file'
         blob, info = _download_sandbox(page, token, conv_id, msg_id, sandbox_path)
@@ -425,10 +436,10 @@ def _add_sandbox_files(page, token: str, conv_id: str, turn: Turn, node: dict,
             _record_missing_file(f'generated file {fallback}{_why(info)}', info, unavailable)
             continue
         mime = (info.get('mime_type') or '').split(';', 1)[0].strip().lower()
-        img_links = [m.group(0) for m in group if m.group(1)]
-        if img_links:
+        img_spans = [m.span() for m in group if m.group(1)]
+        if img_spans:
             turn.images.append(blob)
-            to_strip.extend(img_links)
+            to_strip.extend(img_spans)
             continue
         name = info.get('file_name') or fallback
         kind = 'image' if (_is_image_download(blob, mime) or _IMG_EXT.search(name)) else 'document'
