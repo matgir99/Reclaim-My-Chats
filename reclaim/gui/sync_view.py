@@ -234,6 +234,26 @@ class SyncView:
             visible=False,
             key='release-notice',
         )
+        self.offer_text = ft.Text('', color=ft.Colors.ON_SECONDARY_CONTAINER,
+                                  key='offer-banner-text', expand=True)
+        self.offer_banner = ft.Container(
+            content=banner_row(
+                self.offer_text,
+                [
+                    ft.FilledButton('Add', on_click=lambda _: self.window.enable_offered(),
+                                    key='enable-offered'),
+                    ft.OutlinedButton('Not now', on_click=lambda _: self.window.dismiss_offered(),
+                                      key='dismiss-offered'),
+                ],
+                icon=ft.Icons.ADD_CIRCLE_OUTLINE,
+                icon_color=ft.Colors.ON_SECONDARY_CONTAINER,
+            ),
+            bgcolor=ft.Colors.SECONDARY_CONTAINER,
+            padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+            border_radius=ft.BorderRadius.all(10),
+            visible=False,
+            key='offer-banner',
+        )
 
     def _build_layout(self) -> Any:
         assert ft is not None
@@ -261,6 +281,7 @@ class SyncView:
             self.notice,
             self.browser_banner,
             self.window.runs.login_banner,
+            self.offer_banner,
             self.release_notice,
             cloud_header,
             cloud_list,
@@ -398,7 +419,7 @@ class SyncView:
         self.download_chromium_button.disabled = running
         for name, row in self.rows.items():
             row.switch.disabled = running or self.window.settings_error is not None
-            local_missing = not row.is_cloud and not present(name)
+            local_missing = not row.is_cloud and not self.window.provider_present(name)
             row.sync_btn.disabled = busy or local_missing
             row.menu.disabled = busy
 
@@ -458,10 +479,15 @@ class SyncView:
         }.get(event.kind)
         if label is not None:
             return label
-        if (event.kind == 'provider_completed' and event.message == 'exit 0'
-                and row.pill_text.value not in ('Connected', 'Checked', 'Captured',
-                                                'Stopped', 'Up to date')):
-            return done_badge
+        if event.kind == 'provider_completed':
+            if event.message == 'exit 0':
+                if row.pill_text.value not in ('Connected', 'Checked', 'Captured',
+                                                 'Stopped', 'Up to date'):
+                    return done_badge
+                return None
+            if row.pill_text.value in ('Error', 'Needs login', 'Stopped'):
+                return None
+            return 'Error'
         return None
 
     def _completed_text(self, current: str, message: str, mode: str) -> str | None:
@@ -490,19 +516,23 @@ class SyncView:
 
     def refresh_browser_banner(self) -> None:
         needed = any(uses_browser(name) for name in self.window.enabled)
-        try:
-            avail = browser.available(self.window.root)
-        except config.SettingsError:
-            avail = None
+        avail = self.window.browser_available()
         missing = needed and avail is None
         if missing:
-            sandboxed = browser.flatpak_browser()
-            found = (f'{sandboxed} is installed as a Flatpak, which this app cannot use.'
-                     if sandboxed else 'No Chrome or Chromium browser was found.')
-            self.browser_banner_text.value = (
-                f'{found} Cloud services need a browser — download Chromium or choose an '
-                'installed browser in Settings.'
-            )
+            explicit = browser.configured_chrome(self.window.root)
+            if explicit and not browser.chrome_exists(explicit):
+                self.browser_banner_text.value = (
+                    f'Configured browser was not found: {explicit}. '
+                    'Update or clear Custom Chrome path in Settings, or unset RECLAIM_CHROME_PATH.'
+                )
+            else:
+                sandboxed = browser.flatpak_browser()
+                found = (f'{sandboxed} is installed as a Flatpak, which this app cannot use.'
+                         if sandboxed else 'No Chrome or Chromium browser was found.')
+                self.browser_banner_text.value = (
+                    f'{found} Cloud services need a browser — download Chromium or choose an '
+                    'installed browser in Settings.'
+                )
         self.browser_banner.visible = missing
 
     async def _sync_all(self, _=None) -> None:

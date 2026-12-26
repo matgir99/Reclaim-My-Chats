@@ -370,18 +370,24 @@ def _archived_refs(provider: Provider, session) -> list[ChatRef] | None:
 
 
 def _apply_archived_ref_policy(refs: list[ChatRef], sync: SyncState | None,
-                               archived_action: str) -> list[ChatRef]:
+                               archived_action: str, *, rebuild: bool = False,
+                               braked_ids: set[str] | None = None) -> list[ChatRef]:
     out: list[ChatRef] = []
     for ref in refs:
         if ref.state != 'archived':
             out.append(ref)
             continue
+        prev = sync.known(ref.id) if sync is not None else None
+        if braked_ids and ref.id in braked_ids:
+            # Keep braked archived chats in their previous saved state instead of
+            # letting download() move them into _Archived behind the safety brake.
+            out.append(replace(ref, state=str((prev or {}).get('state') or 'active')))
+            continue
         if archived_action == 'delete':
             continue
-        if sync is not None and _archived_and_saved(ref, sync):
+        if not rebuild and sync is not None and _archived_and_saved(ref, sync):
             continue
         if archived_action == 'keep':
-            prev = sync.known(ref.id) if sync is not None else None
             out.append(replace(ref, state=str((prev or {}).get('state') or 'active')))
         else:
             out.append(ref)
@@ -393,8 +399,14 @@ def _run_lifecycle(provider: Provider, session, refs: list[ChatRef], out_dir: Pa
     """Plan and preview/apply provider lifecycle moves during unfiltered runs."""
     on_archived = config.archived_action()
     on_deleted = config.deleted_action()
-    if (args.url or args.title or args.skip or args.limit or args.rebuild
-            or not out_dir.exists()):
+    if args.url:
+        return refs, False
+    if not out_dir.exists():
+        return _apply_archived_ref_policy(refs, None, on_archived, rebuild=args.rebuild), False
+    if args.rebuild:
+        sync = SyncState(out_dir, provider.name, migrate=False)
+        return _apply_archived_ref_policy(refs, sync, on_archived, rebuild=True), False
+    if args.title or args.skip or args.limit:
         return refs, False
     from . import lifecycle
     sync = SyncState(out_dir, provider.name, migrate=not dry_run)
@@ -415,7 +427,11 @@ def _run_lifecycle(provider: Provider, session, refs: list[ChatRef], out_dir: Pa
     if should_stop():
         return refs, False
     _emit_and_apply_lifecycle(lplan, out_dir, sync, args, provider, sink, dry_run=dry_run)
-    filtered = _apply_archived_ref_policy(refs, sync, on_archived)
+    only = getattr(args, 'only_ids', None)
+    approved = set(only) if only else None
+    braked_ids = ({m.chat_id for m in lplan.moves}
+                  if (lplan.brake_triggered and not approved) else set())
+    filtered = _apply_archived_ref_policy(refs, sync, on_archived, braked_ids=braked_ids)
     return filtered, bool(lplan.moves or lplan.brake_triggered)
 
 

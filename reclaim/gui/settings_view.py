@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 from typing import TYPE_CHECKING, Any
 
-from ..core import autostart, browser, chromium, config, database, discover, logs
+from ..core import autostart, chromium, config, database, discover, logs
 from .text import browser_status_text
 from .theme import apply_theme, card, ft
 
@@ -20,9 +20,11 @@ class SettingsView:
     def __init__(self, window: ReclaimWindow):
         assert ft is not None
         self.window = window
+        self.dirty = False
 
         self.archive_field = ft.TextField(
-            label='Database folder', expand=True, key='settings-archive',
+            label='Database folder', expand=True, on_change=self._mark_dirty,
+            key='settings-archive',
         )
         self.browse_archive_btn = ft.OutlinedButton(
             'Browse', icon=ft.Icons.FOLDER_OPEN,
@@ -44,6 +46,10 @@ class SettingsView:
             on_select=self._change_archived_action,
             key='settings-archived-action',
         )
+        self.archived_delete_note = ft.Text(
+            'Newly archived chats will be permanently removed from your database on Sync.',
+            size=11, color=ft.Colors.ERROR, visible=False, key='settings-archived-delete-note',
+        )
         self.deleted_action_dropdown = ft.Dropdown(
             value='move', width=300, dense=True,
             options=[
@@ -53,6 +59,10 @@ class SettingsView:
             ],
             on_select=self._change_deleted_action,
             key='settings-deleted-action',
+        )
+        self.deleted_delete_note = ft.Text(
+            'Confirmed deleted chats will be permanently removed from your database on Sync.',
+            size=11, color=ft.Colors.ERROR, visible=False, key='settings-deleted-delete-note',
         )
 
         self.browser_status = ft.Text(browser_status_text(window.root), size=13,
@@ -64,16 +74,17 @@ class SettingsView:
         self.chrome_field = ft.TextField(
             label='Custom Chrome or Chromium path (optional)',
             hint_text='Leave blank for automatic detection',
-            expand=True, key='settings-chrome-path',
+            expand=True, on_change=self._mark_dirty, key='settings-chrome-path',
         )
         self.timeout_field = ft.TextField(
             label='Browser sign-in wait (seconds)',
-            hint_text='120', width=220, key='settings-login-timeout',
+            hint_text='120', width=220, on_change=self._mark_dirty,
+            key='settings-login-timeout',
         )
         self.profile_field = ft.TextField(
             label='Browser session folder (optional)',
             hint_text=f'Default: {window.root / ".playwright-profile"}',
-            expand=True, key='settings-profile',
+            expand=True, on_change=self._mark_dirty, key='settings-profile',
         )
         self.browse_profile_btn = ft.OutlinedButton(
             'Browse', icon=ft.Icons.FOLDER_OPEN,
@@ -82,11 +93,11 @@ class SettingsView:
 
         self.startup_check = ft.Switch(
             label='Check for new chats quietly on startup',
-            value=True, key='settings-check-on-startup',
+            value=True, on_change=self._mark_dirty, key='settings-check-on-startup',
         )
         self.autostart_check = ft.Switch(
             label='Start Reclaim My Chats when I sign in to this computer',
-            value=False, key='settings-start-at-login',
+            value=False, on_change=self._mark_dirty, key='settings-start-at-login',
         )
         self.theme_picker = ft.SegmentedButton(
             selected=['system'],
@@ -142,6 +153,7 @@ class SettingsView:
                             weight=ft.FontWeight.W_500),
                     ft.Text('Applies on Sync when a source marks a saved chat as archived',
                             size=12, color=ft.Colors.ON_SURFACE_VARIANT),
+                    self.archived_delete_note,
                 ], spacing=1, expand=True),
                 self.archived_action_dropdown,
             ], vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=12),
@@ -151,6 +163,7 @@ class SettingsView:
                             weight=ft.FontWeight.W_500),
                     ft.Text('Applies on Sync when a source confirms a saved chat was deleted',
                             size=12, color=ft.Colors.ON_SURFACE_VARIANT),
+                    self.deleted_delete_note,
                 ], spacing=1, expand=True),
                 self.deleted_action_dropdown,
             ], vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=12),
@@ -213,15 +226,22 @@ class SettingsView:
         self.theme_picker.selected = [config.theme(window.root)]
         self.archived_action_dropdown.value = config.archived_action(window.root)
         self.deleted_action_dropdown.value = config.deleted_action(window.root)
+        self._update_delete_notes()
+        self.dirty = False
         self.saved_note.value = ''
         self.refresh_browser_status()
 
+    def _mark_dirty(self, _=None) -> None:
+        self.dirty = True
+        self.saved_note.value = 'Unsaved changes'
+
+    def _update_delete_notes(self) -> None:
+        self.archived_delete_note.visible = self.archived_action_dropdown.value == 'delete'
+        self.deleted_delete_note.visible = self.deleted_action_dropdown.value == 'delete'
+
     def refresh_browser_status(self) -> None:
         self.browser_status.value = browser_status_text(self.window.root)
-        try:
-            avail = browser.available(self.window.root)
-        except config.SettingsError:
-            avail = None
+        avail = self.window.browser_available()
         self.download_chromium_btn.visible = avail is None
 
     def set_busy(self, busy: bool) -> None:
@@ -240,6 +260,8 @@ class SettingsView:
             return
         if picked:
             field.value = picked
+            if field in (self.archive_field, self.profile_field):
+                self._mark_dirty()
             self.window.page.update()
 
     async def _pick_archive(self, _=None) -> None:
@@ -280,7 +302,7 @@ class SettingsView:
                     self.archive_field.value = str(entry.database)
                     if entry.profile is not None:
                         self.profile_field.value = str(entry.profile)
-                    self.saved_note.value = 'Unsaved changes'
+                    self._mark_dirty()
                     window.page.update()
                 return handler
 
@@ -302,6 +324,7 @@ class SettingsView:
             self.window.error(str(exc))
             return
         self.window.settings_error = None
+        self._update_delete_notes()
         self.saved_note.value = 'Saved'
         self.window.page.update()
 
@@ -359,6 +382,8 @@ class SettingsView:
             window.error(str(exc))
             return
         window.settings_error = None
+        self.dirty = False
+        self._update_delete_notes()
         self.saved_note.value = 'Saved'
         if theme is not None:
             apply_theme(window.page, theme)

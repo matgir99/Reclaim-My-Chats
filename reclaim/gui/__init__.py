@@ -33,10 +33,14 @@ __all__ = ['DISPLAY_NAMES', 'Controller', 'ReclaimWindow', 'app', 'ft', 'main',
 
 
 async def app(page) -> None:
+    import asyncio
+
     window = ReclaimWindow(page)
     await window.refresh_archive()
-    await window.check_release_update()
-    await window.run_startup_check_if_enabled()
+    await asyncio.gather(
+        window.check_release_update(),
+        window.run_startup_check_if_enabled(),
+    )
 
 
 def _report_startup_error(message: str) -> None:

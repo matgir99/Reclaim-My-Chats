@@ -178,7 +178,9 @@ class Runs:
         window.page.update()
 
     async def run(self, providers: list[str], mode: str, *, url: str = '',
-                  only_ids: list[str] | None = None, no_login_wait: bool = False,
+                  only_ids: list[str] | None = None,
+                  only_ids_by_provider: dict[str, list[str]] | None = None,
+                  no_login_wait: bool = False,
                   silent_startup: bool = False) -> None:
         problem = self.cannot_start(providers)
         if problem:
@@ -195,6 +197,7 @@ class Runs:
         stopped = False
         try:
             result = await self._execute(providers, mode, url=url, only_ids=only_ids,
+                                         only_ids_by_provider=only_ids_by_provider,
                                          no_login_wait=no_login_wait)
             ok_providers = [name for name, code in result.codes if code == 0]
             failed_providers = [name for name, code in result.codes if code != 0]
@@ -254,6 +257,7 @@ class Runs:
 
     async def _execute(self, providers: list[str], mode: str, *, url: str = '',
                        only_ids: list[str] | None = None,
+                       only_ids_by_provider: dict[str, list[str]] | None = None,
                        no_login_wait: bool = False) -> RunSummary:
         controller = self.window.controller
 
@@ -262,6 +266,9 @@ class Runs:
             with wait:
                 if mode == 'capture':
                     return controller.capture(providers[0], url, sink)
+                if only_ids_by_provider is not None:
+                    return controller.run(providers, mode, sink,
+                                          only_ids_by_provider=only_ids_by_provider)
                 if only_ids is not None:
                     return controller.run(providers, mode, sink, only_ids=only_ids)
                 return controller.run(providers, mode, sink)
@@ -337,6 +344,11 @@ class Runs:
             share = percent(event.message)
             if share is not None:
                 self.progress.value = share
+            if self.window._onboarding_active:
+                self.window.onboarding.update_download_progress(
+                    float(self.progress.value or 0), f'Downloading Chromium: {event.message}',
+                    visible=True,
+                )
 
     def _show_status_line(self, event: ProgressEvent, name: str) -> None:
         kind = event.kind
@@ -457,6 +469,22 @@ class Runs:
             ))
         return banners
 
+    async def _run_review_items(self, items: list[tuple[ProgressEvent, Any]]) -> None:
+        by_provider: dict[str, list[str]] = {}
+        for ev, _ in items:
+            cid = ev.detail or ev.title
+            if cid:
+                by_provider.setdefault(ev.provider, []).append(cid)
+        if not by_provider:
+            return
+        chosen_providers = list(by_provider)
+        if len(chosen_providers) == 1:
+            await self.run(chosen_providers, 'update',
+                           only_ids=by_provider[chosen_providers[0]])
+        else:
+            await self.run(chosen_providers, 'update',
+                           only_ids_by_provider=by_provider)
+
     def _review_dialog(self, providers: list[str], planned: list[tuple[ProgressEvent, str]],
                        warnings: list[str], *, title: str, brake_only: bool,
                        failed_note: str = '') -> None:
@@ -484,20 +512,17 @@ class Runs:
         checks, rows = self._build_review_rows(planned, sync_counts)
 
         async def apply_selected(_=None) -> None:
-            chosen = [(ev.provider, ev.detail or ev.title) for ev, cb in checks if cb.value]
+            chosen = [(ev, cb) for ev, cb in checks if cb.value]
             if not chosen:
                 return
             page.pop_dialog()
-            chosen_providers = list(dict.fromkeys(p for p, _ in chosen))
-            await self.run(chosen_providers, 'update', only_ids=[cid for _, cid in chosen])
+            await self._run_review_items(chosen)
 
         async def apply_all(_=None) -> None:
+            if not checks:
+                return
             page.pop_dialog()
-            if warnings or brake_only:
-                await self.run(providers, 'update',
-                               only_ids=[ev.detail or ev.title for ev, _ in checks])
-            else:
-                await self.run(providers, 'update')
+            await self._run_review_items(checks)
 
         apply_selected_btn.on_click = apply_selected
         controls = [*self._build_review_banners(warnings, failed_note), select_all, *rows]
@@ -557,6 +582,8 @@ class Runs:
         self.mode = 'download-chromium'
         self.progress.value = 0
         self.current.value = 'Downloading Chromium…'
+        if window._onboarding_active:
+            window.onboarding.update_download_progress(0, 'Downloading Chromium…', visible=True)
         window.page.update()
         try:
             path = await self.stream(window.controller.install_browser)
@@ -571,6 +598,10 @@ class Runs:
                              else 'The Chromium download was stopped.')
         finally:
             self.downloading = False
+            if window._onboarding_active:
+                window.onboarding.update_download_progress(
+                    0, str(self.current.value or ''), visible=False,
+                )
             self.set_running(False)
             window.refresh_browser_banner()
             window.settings_view.refresh_browser_status()

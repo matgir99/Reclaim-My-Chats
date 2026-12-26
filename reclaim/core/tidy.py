@@ -178,8 +178,7 @@ def plain_raw_files(db: Path) -> list[Path]:
 
 
 def _gz_is_attachment(chat_dir: Path) -> bool:
-    return ((chat_dir / writer.RAW_GZ).exists()
-            and writer.raw_gz_is_attachment(writer.read_chat_json(chat_dir)))
+    return writer.raw_gz_is_attachment(writer.read_chat_json(chat_dir))
 
 
 def compress_raw_files(db: Path, files: list[Path] | None = None) -> tuple[int, int]:

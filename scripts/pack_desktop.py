@@ -357,8 +357,9 @@ def build_linux_deb(
             f'Maintainer: Reclaim My Chats <noreply@reclaimmychats.invalid>\n'
             f'Depends: libgtk-3-0, libglib2.0-0\n'
             f'Description: Save AI chat history to a local Markdown database\n'
-            f' Desktop application for saving conversations from ChatGPT,\n'
-            f' Claude, Google Gemini, Google AI Studio, DeepSeek, and Kimi.\n',
+            f' Desktop application for saving conversations from ChatGPT, Claude,\n'
+            f' Google Gemini, Google AI Studio, DeepSeek, Kimi, Google Antigravity,\n'
+            f' Claude Code, and Codex.\n',
             encoding='utf-8',
         )
         control.chmod(0o644)
@@ -511,7 +512,8 @@ def build_macos_dmg(app_bundle: Path, dmg_path: Path) -> Path:
     return dmg_path
 
 
-def _run_flet_pack(system: str, stage: Path, version: str, icon_path: Path) -> None:
+def _run_flet_pack(system: str, stage: Path, version: str, icon_path: Path,
+                   version_file: Path | None = None) -> None:
     sibling = Path(sys.executable).with_name('flet.exe' if os.name == 'nt' else 'flet')
     flet = str(sibling) if sibling.is_file() else shutil.which('flet')
     if flet is None:
@@ -530,6 +532,8 @@ def _run_flet_pack(system: str, stage: Path, version: str, icon_path: Path) -> N
     ]
     if system in ('linux', 'windows'):
         cmd.append('--onedir')
+    if version_file is not None:
+        cmd.append(f'--pyinstaller-build-args=--add-data={version_file}{os.pathsep}.')
     cmd.extend(f'--pyinstaller-build-args=--exclude-module={mod}' for mod in EXCLUDED_MODULES)
     subprocess.run(cmd, cwd=ROOT, env=env, check=True)
 
@@ -583,11 +587,10 @@ def _package_windows(stage: Path, icons: dict[str, Path], output: Path,
     return artifacts
 
 
-def _package_macos(stage: Path, output: Path, stem: str, version: str) -> list[Path]:
+def _package_macos(stage: Path, output: Path, stem: str) -> list[Path]:
     app = stage / f'{APP_NAME}.app'
     if not app.is_dir():
         raise RuntimeError(f'flet pack did not produce {app}')
-    stamp_bundled_version(app, version)
     zip_path = output / f'{stem}.zip'
     subprocess.run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent',
                     str(app), str(zip_path)], check=True)
@@ -609,9 +612,12 @@ def build(version: str, output: Path, arch: str | None = None) -> list[Path]:
 
     try:
         with tempfile.TemporaryDirectory(prefix='reclaim-icons-') as icon_tmp:
-            icons = write_icons(Path(icon_tmp))
+            tmp_dir = Path(icon_tmp)
+            icons = write_icons(tmp_dir)
+            version_file = tmp_dir / 'reclaim_version.txt'
+            version_file.write_text(f'{version}\n', encoding='utf-8')
             icon_format = {'linux': 'png', 'windows': 'ico', 'darwin': 'icns'}[system]
-            _run_flet_pack(system, stage, version, icons[icon_format])
+            _run_flet_pack(system, stage, version, icons[icon_format], version_file)
 
             output.mkdir(parents=True, exist_ok=True)
             stem = f'{ARCHIVE_NAME}-{version}-{label}-{target_arch}'
@@ -620,7 +626,7 @@ def build(version: str, output: Path, arch: str | None = None) -> list[Path]:
             elif system == 'windows':
                 artifacts = _package_windows(stage, icons, output, stem, version)
             else:
-                artifacts = _package_macos(stage, output, stem, version)
+                artifacts = _package_macos(stage, output, stem)
 
             for artifact in artifacts:
                 if artifact.stat().st_size < 1_000_000:

@@ -281,7 +281,17 @@ def login_timeout(root: Path | None = None) -> int:
     """Seconds to wait for a browser login; `RECLAIM_LOGIN_TIMEOUT` overrides it."""
     override = os.environ.get('RECLAIM_LOGIN_TIMEOUT', '').strip()
     if override:
-        return int(override)
+        try:
+            seconds = int(override)
+        except ValueError as exc:
+            raise ValueError(
+                'RECLAIM_LOGIN_TIMEOUT must be a whole number of at least 30 seconds'
+            ) from exc
+        if seconds < 30:
+            raise ValueError(
+                'RECLAIM_LOGIN_TIMEOUT must be a whole number of at least 30 seconds'
+            )
+        return seconds
     base = Path(root) if root is not None else default_root()
     configured = load(base).get('login_timeout')
     return int(configured) if isinstance(configured, int) else DEFAULT_LOGIN_TIMEOUT

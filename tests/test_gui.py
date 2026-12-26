@@ -105,14 +105,18 @@ class _Controller:
         self.calls = []
         self.capture_calls = []
         self.only_ids = None
+        self.only_ids_by_provider = None
         self.stopped = False
         self.brought_forward = False
         self.fail = fail
 
-    def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None):
+    def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None,
+            only_ids_by_provider=None):
         self.calls.append((list(providers), mode))
         if only_ids is not None:
             self.only_ids = list(only_ids)
+        if only_ids_by_provider is not None:
+            self.only_ids_by_provider = {k: list(v) for k, v in only_ids_by_provider.items()}
         assert sink is not None
         sink(ProgressEvent('run_started', total=len(providers), message=mode))
         sink(ProgressEvent('provider_started', providers[0], current=1, total=len(providers)))
@@ -436,10 +440,15 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
 
     async def test_preview_dialog_applies_subset_and_disables_apply_at_zero(self):
         class _PlannedController(_Controller):
-            def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None):
+            def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None,
+                    only_ids_by_provider=None):
                 self.calls.append((list(providers), mode))
                 if only_ids is not None:
                     self.only_ids = list(only_ids)
+                if only_ids_by_provider is not None:
+                    self.only_ids_by_provider = {
+                        k: list(v) for k, v in only_ids_by_provider.items()
+                    }
                 assert sink is not None
                 sink(ProgressEvent('run_started', total=len(providers), message=mode))
                 for idx, prov in enumerate(providers, 1):
@@ -477,10 +486,15 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
 
     async def test_normal_sync_surfaces_mass_change_brake_automatically(self):
         class _BrakedSyncController(_Controller):
-            def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None):
+            def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None,
+                    only_ids_by_provider=None):
                 self.calls.append((list(providers), mode))
                 if only_ids is not None:
                     self.only_ids = list(only_ids)
+                if only_ids_by_provider is not None:
+                    self.only_ids_by_provider = {
+                        k: list(v) for k, v in only_ids_by_provider.items()
+                    }
                 assert sink is not None
                 sink(ProgressEvent('run_started', total=1, message=mode))
                 sink(ProgressEvent('provider_started', 'chatgpt', current=1, total=1))
@@ -505,7 +519,8 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
 
     async def test_startup_check_updates_badges_quietly_without_modal(self):
         class _StartupController(_Controller):
-            def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None):
+            def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None,
+                    only_ids_by_provider=None):
                 self.calls.append((list(providers), mode))
                 self.waits_disabled = browser.login_wait_disabled()
                 assert sink is not None
@@ -603,7 +618,8 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
 
     async def test_partial_preview_failure_keeps_error_pill_and_warns_in_dialog(self):
         class _PartialPreview(_Controller):
-            def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None):
+            def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None,
+                    only_ids_by_provider=None):
                 self.calls.append((list(providers), mode))
                 assert sink is not None
                 sink(ProgressEvent('run_started', total=len(providers), message=mode))
@@ -640,7 +656,8 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
 
     async def test_connection_test_preserves_connected_pill_after_refresh(self):
         class _CheckOk(_Controller):
-            def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None):
+            def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None,
+                    only_ids_by_provider=None):
                 assert sink is not None
                 sink(ProgressEvent('run_started', total=1, message=mode))
                 sink(ProgressEvent('provider_started', providers[0], current=1, total=1))
@@ -661,15 +678,18 @@ class _RaisingController(_Controller):
         super().__init__()
         self.exc = exc
 
-    def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None):
+    def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None,
+            only_ids_by_provider=None):
         raise self.exc
 
 
 class _WarningController(_Controller):
-    def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None):
+    def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None,
+            only_ids_by_provider=None):
         assert sink is not None
         sink(ProgressEvent('warning', providers[0], 'Chat A', message='raw.json not written'))
-        return super().run(providers, mode, sink, log=log, only_ids=only_ids)
+        return super().run(providers, mode, sink, log=log, only_ids=only_ids,
+                           only_ids_by_provider=only_ids_by_provider)
 
 
 @unittest.skipUnless(gui.ft is not None, 'Flet GUI extra is not installed')
@@ -749,7 +769,8 @@ class TestGuiSafeguards(unittest.IsolatedAsyncioTestCase):
 
 
 class _CheckController(_Controller):
-    def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None):
+    def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None,
+            only_ids_by_provider=None):
         self.calls.append((list(providers), mode))
         assert sink is not None
         for idx, p in enumerate(providers, 1):
@@ -944,3 +965,192 @@ class TestGuiModuleExports(unittest.TestCase):
         ])
         self.assertEqual(warnings, [])
         self.assertEqual(items[0][1], 'Delete local copy')
+
+    def test_combined_review_pill_colors_keep_highest_severity(self):
+        from reclaim.gui import theme as gui_theme
+
+        with patch.object(gui_theme, 'ft') as fake_ft:
+            fake_ft.Colors.ERROR_CONTAINER = 'err-bg'
+            fake_ft.Colors.ON_ERROR_CONTAINER = 'err-fg'
+            fake_ft.Colors.TERTIARY_CONTAINER = 'warn-bg'
+            fake_ft.Colors.ON_TERTIARY_CONTAINER = 'warn-fg'
+            fake_ft.Colors.PRIMARY_CONTAINER = 'act-bg'
+            fake_ft.Colors.ON_PRIMARY_CONTAINER = 'act-fg'
+            self.assertEqual(gui_theme.pill_colors('Delete local copy · Updated'),
+                             ('err-bg', 'err-fg'))
+            self.assertEqual(gui_theme.pill_colors('Move to Archived · Updated'),
+                             ('warn-bg', 'warn-fg'))
+            self.assertEqual(gui_theme.pill_colors('New'), ('act-bg', 'act-fg'))
+
+    def test_browser_status_text_warns_on_missing_explicit_chrome(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing = str(root / 'missing-chrome')
+            config.save(root, providers=['chatgpt'], archive=None, chrome_path=missing)
+            text = gui_text.browser_status_text(root)
+            self.assertIn('Configured browser not found', text)
+            self.assertIn(missing, text)
+
+    def test_offer_banner_and_decided_skip_uninstalled_local_agents(self):
+        import asyncio
+
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                database.init(root / 'chats')
+                config.save(root, providers=['chatgpt'], archive=None)
+                page = _Page()
+                with patch.object(gui_window, 'present', side_effect=lambda p: p == 'codex'):
+                    win = gui.ReclaimWindow(page, root, _Controller())
+                    await win.refresh_archive()
+                    self.assertTrue(win.sync_view.offer_banner.visible)
+                    self.assertIn('Codex', win.sync_view.offer_text.value)
+                    win.dismiss_offered()
+                    self.assertFalse(win.sync_view.offer_banner.visible)
+                    self.assertIn('codex', config.load(root)['offered_providers'])
+                    # Uninstalled local agents are not marked declined by decided().
+                    win.decided(['chatgpt'])
+                    self.assertNotIn('claudecode', config.load(root)['offered_providers'])
+
+        asyncio.run(run())
+
+    def test_nonzero_provider_completed_sets_error_badge_and_settings_keeps_dirty(self):
+        import asyncio
+
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                database.init(root / 'chats')
+                win = gui.ReclaimWindow(_Page(), root, _Controller())
+                await win.refresh_archive()
+                row = win.sync_view.rows['chatgpt']
+                win.runs.event(ProgressEvent('run_started', message='update'))
+                win.runs.event(ProgressEvent('provider_started', 'chatgpt', current=1, total=1))
+                win.runs.event(ProgressEvent('provider_completed', 'chatgpt', current=1, total=1,
+                                             message='exit 1'))
+                self.assertEqual(row.pill_text.value, 'Error')
+
+                win.settings_view.chrome_field.value = '/custom/new'
+                win.settings_view._mark_dirty()
+                await win.refresh_archive()
+                self.assertEqual(win.settings_view.chrome_field.value, '/custom/new')
+
+        asyncio.run(run())
+
+    def test_onboarding_clears_stale_profile_and_disables_buttons_when_busy(self):
+        import asyncio
+        from reclaim.core import discover
+
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                other_db = root / 'other-db'
+                other_prof = root / 'other-prof'
+                database.init(other_db)
+                other_prof.mkdir()
+                page = _Page()
+                win = gui.ReclaimWindow(page, root, _Controller())
+                found = [discover.Found(database=other_db, chats=1, profile=other_prof)]
+                with patch.object(discover, 'find', return_value=found):
+                    await win.onboarding.prepare()
+                btn = by_key(win.onboarding.root, 'setup-found-0')
+                btn.on_click(None)
+                # User changes archive path manually -> stale profile must NOT be saved.
+                chosen_db = root / 'fresh-db'
+                win.onboarding.archive_field.value = str(chosen_db)
+                await win.onboarding._finish(sync_now=False)(None)
+                self.assertNotIn('profile', config.load(root))
+                win.onboarding.set_busy(True)
+                self.assertTrue(win.onboarding.download_chromium_btn.disabled)
+                self.assertTrue(win.onboarding.finish_btn.disabled)
+
+        asyncio.run(run())
+
+    def test_database_restore_surfaces_file_exists_and_refuses_while_running(self):
+        import asyncio
+        from reclaim.core import lifecycle
+
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                archive = root / 'chats'
+                database.init(archive)
+                config.save(root, providers=['chatgpt'], archive=str(archive))
+                page = _Page()
+                win = gui.ReclaimWindow(page, root, _Controller())
+                await win.refresh_archive()
+                entry = lifecycle.StateChatEntry(
+                    provider='chatgpt', chat_id='c1', title='Chat 1',
+                    state='archived', folder=archive / 'ChatGPT' / '_Archived' / 'Chat 1',
+                    md=archive / 'ChatGPT' / '_Archived' / 'Chat 1' / 'Chat 1.md',
+                )
+                cb = SimpleNamespace(value=True)
+                win.database_view._entry_checks = [(entry, cb)]
+
+                with patch.object(lifecycle, 'restore_state_chat',
+                                  side_effect=FileExistsError('destination already exists')):
+                    await win.database_view._restore_selected()
+                assert page.dialog is not None
+                self.assertIn('destination already exists', page.dialog.content.content.value)
+                page.pop_dialog()
+
+                win.database_view._entry_checks = [(entry, cb)]
+                win.runs.running = True
+                with patch.object(lifecycle, 'restore_state_chat') as restore_mock:
+                    await win.database_view._restore_selected()
+                restore_mock.assert_not_called()
+                assert page.dialog is not None
+                self.assertIn('already running', page.dialog.content.content.value)
+
+        asyncio.run(run())
+
+    def test_review_apply_all_only_runs_planned_providers_with_only_ids_by_provider(self):
+        import asyncio
+
+        class _MultiPlanned(_Controller):
+            def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None,
+                    only_ids_by_provider=None):
+                self.calls.append((list(providers), mode))
+                if only_ids is not None:
+                    self.only_ids = list(only_ids)
+                if only_ids_by_provider is not None:
+                    self.only_ids_by_provider = {
+                        k: list(v) for k, v in only_ids_by_provider.items()
+                    }
+                assert sink is not None
+                sink(ProgressEvent('run_started', total=len(providers), message=mode))
+                for idx, prov in enumerate(providers, 1):
+                    sink(ProgressEvent('provider_started', prov, current=idx,
+                                       total=len(providers)))
+                    if mode == 'dry-run':
+                        if prov == 'chatgpt':
+                            sink(ProgressEvent('chat_planned', prov, 'A', 1, 2,
+                                               'fetch (new)', detail='cg-1'))
+                        elif prov == 'claude':
+                            sink(ProgressEvent('chat_planned', prov, 'B', 2, 2,
+                                               'fetch (updated)', detail='cl-2'))
+                    sink(ProgressEvent('provider_completed', prov, current=idx,
+                                       total=len(providers), message='exit 0'))
+                sink(ProgressEvent('run_completed', current=len(providers),
+                                   total=len(providers), message='exit 0'))
+                return RunSummary(tuple((p, 0) for p in providers))
+
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                archive = root / 'chats'
+                database.init(archive)
+                config.save(root, providers=['chatgpt', 'claude', 'codex'], archive=str(archive))
+                page = _Page()
+                ctrl = _MultiPlanned()
+                win = gui.ReclaimWindow(page, root, ctrl)
+                await win.refresh_archive()
+                await win.runs.run(['chatgpt', 'claude', 'codex'], 'dry-run')
+                assert page.dialog is not None
+                self.assertEqual(page.dialog.key, 'review-plan-dialog')
+                await press(by_key(page.dialog, 'review-apply-all'))
+                self.assertEqual(ctrl.calls[-1], (['chatgpt', 'claude'], 'update'))
+                self.assertEqual(ctrl.only_ids_by_provider,
+                                 {'chatgpt': ['cg-1'], 'claude': ['cl-2']})
+
+        asyncio.run(run())

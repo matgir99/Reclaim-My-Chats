@@ -137,11 +137,8 @@ def inspect(path: Path) -> DatabaseState:
 
 
 def _app_version() -> str:
-    from importlib.metadata import PackageNotFoundError, version
-    try:
-        return version('reclaimmychats')
-    except PackageNotFoundError:
-        return 'dev'
+    from .releases import app_version
+    return app_version()
 
 
 def _write_marker(path: Path, **extra) -> None:

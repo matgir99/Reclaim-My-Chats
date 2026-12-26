@@ -222,6 +222,56 @@ class TestDoctor(unittest.TestCase):
             self.assertEqual(cli.main(['doctor']), 1)
         self.assertIn('Reclaim My Chats diagnostics', out.getvalue())
 
+    def test_missing_explicit_chrome_path_reports_problem_and_fails_launch(self):
+        missing = str(self.root / 'no-such-chrome')
+        config.save(self.root, providers=['chatgpt'], archive=None, chrome_path=missing)
+        checks = {c.area: c for c in doctor.run_checks(self.root)}
+        self.assertEqual(checks['Browser'].status, doctor.PROBLEM)
+        self.assertIn(missing, checks['Browser'].detail)
+        with self.assertRaisesRegex(doctor.browser.BrowserUnavailableError, 'not found'):
+            doctor.browser.launch(object(), profile_dir=self.root / 'prof', root=self.root)
+
+    def test_invalid_login_timeout_env_raises_value_error(self):
+        with patch.dict(os.environ, {'RECLAIM_LOGIN_TIMEOUT': 'abc'}):
+            with self.assertRaisesRegex(ValueError, 'RECLAIM_LOGIN_TIMEOUT'):
+                config.login_timeout(self.root)
+        with patch.dict(os.environ, {'RECLAIM_LOGIN_TIMEOUT': '5'}):
+            with self.assertRaisesRegex(ValueError, 'RECLAIM_LOGIN_TIMEOUT'):
+                config.login_timeout(self.root)
+
+    def test_tidy_ignores_undownloaded_raw_gz_attachment(self):
+        from reclaim.core import tidy
+
+        db = self.root / 'chats'
+        database.init(db)
+        chat_dir = db / 'ChatGPT' / 'With Gz Att'
+        chat_dir.mkdir(parents=True)
+        (chat_dir / 'raw.json').write_text('{}', encoding='utf-8')
+        (chat_dir / 'chat.json').write_text(json.dumps({
+            'id': 'g1', 'title': 'With Gz Att',
+            'turns': [{'role': 'user', 'text': 'hi', 'images': [],
+                       'attachments': [{'filename': 'raw.json.gz', 'saved': False}]}],
+        }), encoding='utf-8')
+        self.assertEqual(tidy.plain_raw_files(db), [])
+
+    def test_haevn_md_export_includes_project_subfolders(self):
+        import zipfile
+        from reclaim.exporters import haevn_md
+
+        db = self.root / 'chats'
+        chat_dir = db / 'ChatGPT' / 'My Project' / 'Project Chat'
+        chat_dir.mkdir(parents=True)
+        (chat_dir / 'chat.json').write_text(json.dumps({
+            'id': 'p1', 'title': 'Project Chat', 'provider': 'chatgpt',
+            'source_url': 'https://chatgpt.com/c/p1',
+            'turns': [{'role': 'user', 'text': 'Hello project', 'images': [], 'attachments': []}],
+        }), encoding='utf-8')
+        out_zip = self.root / 'export.zip'
+        stats = haevn_md.export_zip(db, out_zip)
+        self.assertEqual(stats['chats'], 1)
+        with zipfile.ZipFile(out_zip) as zf:
+            self.assertIn('ChatGPT/My Project/Project Chat.md', zf.namelist())
+
 
 if __name__ == '__main__':
     unittest.main()

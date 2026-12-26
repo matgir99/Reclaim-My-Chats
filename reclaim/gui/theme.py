@@ -46,27 +46,15 @@ _STATUS_TONES: dict[str, str] = {
     'Move to Deleted': 'error',
     'Move to Archived': 'warning',
     'Restore to Active': 'success',
+    'New': 'active',
+    'Updated': 'active',
+    'Restored': 'success',
+    'Re-download': 'active',
+    'Download': 'active',
     'Never synced': 'neutral',
     'Off': 'muted',
     'Not detected': 'muted',
 }
-
-
-def provider_icon(provider: str) -> Any:
-    """Distinct Material icon per provider category."""
-    if ft is None:
-        return None
-    return {
-        'chatgpt': ft.Icons.AUTO_AWESOME,
-        'claude': ft.Icons.PSYCHOLOGY_ALT,
-        'googlegemini': ft.Icons.AUTO_FIX_HIGH,
-        'googleaistudio': ft.Icons.SCIENCE,
-        'deepseek': ft.Icons.TRAVEL_EXPLORE,
-        'kimi': ft.Icons.FORUM,
-        'antigravity': ft.Icons.ROCKET_LAUNCH,
-        'claudecode': ft.Icons.TERMINAL,
-        'codex': ft.Icons.CODE,
-    }.get(provider, ft.Icons.CHAT_BUBBLE_OUTLINE)
 
 
 def brand_badge(name: str, size: int = 30, *, key: str | None = None) -> Any:
@@ -113,12 +101,22 @@ def apply_theme(page: Any, mode: str = 'system') -> None:
     }.get(mode, ft.ThemeMode.SYSTEM)
 
 
+def _label_tone(label: str) -> str:
+    if label.endswith(('new', 'pending')):
+        return 'active'
+    if label in _STATUS_TONES:
+        return _STATUS_TONES[label]
+    if ' · ' in label:
+        priority = {'error': 4, 'warning': 3, 'active': 2, 'success': 1, 'neutral': 0, 'muted': 0}
+        return max((_STATUS_TONES.get(part, 'neutral') for part in label.split(' · ')),
+                   key=lambda t: priority.get(t, 0), default='neutral')
+    return 'neutral'
+
+
 def pill_colors(label: str) -> tuple[Any, Any]:
     """(background, foreground) colors for a semantic status pill."""
     assert ft is not None
-    if label.endswith(('new', 'pending')):
-        return ft.Colors.PRIMARY_CONTAINER, ft.Colors.ON_PRIMARY_CONTAINER
-    tone = _STATUS_TONES.get(label, 'neutral')
+    tone = _label_tone(label)
     if tone == 'success':
         return ft.Colors.SECONDARY_CONTAINER, ft.Colors.ON_SECONDARY_CONTAINER
     if tone == 'active':

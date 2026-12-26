@@ -17,16 +17,16 @@ import contextlib
 from pathlib import Path
 from typing import Any, Protocol
 
-from ..core import config, database, locks, logs, releases, status
+from ..core import browser, config, database, locks, logs, releases, status
 from ..core.events import EventSink
-from ..core.service import ALL_PROVIDERS, ArchiveController, RunSummary
+from ..core.service import ALL_PROVIDERS, ArchiveController, RunSummary, present, uses_browser
 from .database_view import DatabaseView
 from .diagnostics_view import DiagnosticsView
 from .onboarding import OnboardingView
 from .runs import Runs
 from .settings_view import SettingsView
 from .sync_view import SyncView
-from .text import DISPLAY_NAMES, configured_providers
+from .text import DISPLAY_NAMES, configured_providers, names_text
 from .theme import apply_theme, brand_badge, ft, open_directory
 
 
@@ -36,7 +36,8 @@ class Controller(Protocol):
 
     def run(self, providers: list[str], mode: str = 'update',
             sink: EventSink | None = None, *, log: bool = False,
-            only_ids: list[str] | None = None) -> RunSummary: ...
+            only_ids: list[str] | None = None,
+            only_ids_by_provider: dict[str, list[str]] | None = None) -> RunSummary: ...
 
     def capture(self, provider: str, url: str, sink: EventSink | None = None,
                 destination: Path | None = None) -> RunSummary: ...
@@ -113,6 +114,10 @@ class ReclaimWindow:
         self.blocked = False
         self.active_view = 'sync'
         self._onboarding_active = False
+        self._offered: list[str] = []
+        self._browser_avail: str | None = None
+        self._browser_probed = False
+        self._present_map: dict[str, bool] = {}
         self.runs = Runs(self)
         self.sync_view = SyncView(self)
         self.database_view = DatabaseView(self)
@@ -248,7 +253,7 @@ class ReclaimWindow:
         for name, view in self._views.items():
             view.visible = name == target
             self._nav_items[name].set_selected(name == target)
-        if target == 'settings':
+        if target == 'settings' and not self.settings_view.dirty:
             self.settings_view.load_values()
         self.page.update()
 
@@ -258,7 +263,8 @@ class ReclaimWindow:
         elif target == 'diagnostics':
             await self.diagnostics_view.refresh()
         elif target == 'settings':
-            self.settings_view.load_values()
+            if not self.settings_view.dirty:
+                self.settings_view.load_values()
             self.page.update()
 
     def set_nav_badge(self, target: str, text: str) -> None:
@@ -288,6 +294,64 @@ class ReclaimWindow:
             self.settings_error = exc
             return None
 
+    def _probe_environment(self) -> tuple[str | None, dict[str, bool]]:
+        try:
+            explicit = browser.configured_chrome(self.root)
+            if explicit and not browser.chrome_exists(explicit):
+                avail = None
+            else:
+                avail = browser.available(self.root)
+        except config.SettingsError:
+            avail = None
+        return avail, {name: present(name) for name in ALL_PROVIDERS}
+
+    def browser_available(self) -> str | None:
+        if not self._browser_probed:
+            self._browser_avail, self._present_map = self._probe_environment()
+            self._browser_probed = True
+        return self._browser_avail
+
+    def provider_present(self, name: str) -> bool:
+        if name not in self._present_map:
+            self._present_map[name] = present(name)
+        return self._present_map[name]
+
+    def _refresh_offer_banner(self) -> None:
+        try:
+            self._offered = config.not_offered(self.root, ALL_PROVIDERS, self.provider_present)
+        except config.SettingsError:
+            self._offered = []
+        if self._offered:
+            names = names_text([DISPLAY_NAMES[p] for p in self._offered])
+            here = ' (found on this computer)' if not any(map(uses_browser, self._offered)) else ''
+            self.sync_view.offer_text.value = (
+                f'Not in your active sources yet: {names}{here}. Add to Sync all?'
+            )
+        self.sync_view.offer_banner.visible = bool(self._offered)
+
+    def enable_offered(self) -> None:
+        if not self._offered:
+            return
+        try:
+            config.record_offer(self.root, self._offered, enable=True)
+        except (OSError, ValueError) as exc:
+            self.error(f'Could not save active sources: {exc}')
+            return
+        self.reload_providers()
+        self._refresh_offer_banner()
+        self.page.update()
+
+    def dismiss_offered(self) -> None:
+        if not self._offered:
+            return
+        try:
+            config.record_offer(self.root, self._offered, enable=False)
+        except (OSError, ValueError) as exc:
+            self.error(f'Could not save active sources: {exc}')
+            return
+        self._refresh_offer_banner()
+        self.page.update()
+
     async def refresh_archive(self, *, keep: tuple[str, ...] = ()) -> None:
         archive = self.database_path()
         if archive is None or self.settings_error is not None:
@@ -299,6 +363,8 @@ class ReclaimWindow:
         try:
             state = await asyncio.to_thread(database.inspect, archive)
             infos = await asyncio.to_thread(status.scan, archive, checks_root=self.root)
+            self._browser_avail, self._present_map = await asyncio.to_thread(self._probe_environment)
+            self._browser_probed = True
         except Exception as exc:
             self.error(f'Could not read database status: {exc}')
             return
@@ -307,12 +373,14 @@ class ReclaimWindow:
             self._hide_notice()
         else:
             self.show_database_problem(state)
-        self.refresh_browser_banner()
+        self.refresh_browser_banner(probe=False)
+        self._refresh_offer_banner()
         total = sum(i.chats + i.archived_chats + i.deleted_chats for i in infos)
         self.sidebar_total.value = f'{total:,} {"chat" if total == 1 else "chats"} saved'
         self.sync_view.refresh(infos, self.enabled, keep)
         self.database_view.update_overview(archive, infos)
-        self.settings_view.load_values()
+        if not self.settings_view.dirty:
+            self.settings_view.load_values()
         if config.needs_first_run_setup(self.root) and not self.blocked:
             await self.show_onboarding()
             return
@@ -400,7 +468,8 @@ class ReclaimWindow:
         self.selection_changed()
 
     def decided(self, enabled: list[str]) -> None:
-        left_out = [p for p in ALL_PROVIDERS if p not in enabled]
+        left_out = [p for p in ALL_PROVIDERS if p not in enabled
+                    and (uses_browser(p) or self.provider_present(p))]
         if left_out:
             config.record_offer(self.root, left_out, enable=False)
 
@@ -475,9 +544,12 @@ class ReclaimWindow:
         self.database_view.set_busy(busy)
         self.settings_view.set_busy(busy)
         self.diagnostics_view.set_busy(busy)
+        self.onboarding.set_busy(running)
         self.page.update()
 
-    def refresh_browser_banner(self) -> None:
+    def refresh_browser_banner(self, *, probe: bool = True) -> None:
+        if probe:
+            self._browser_probed = False
         self.sync_view.refresh_browser_banner()
         self.settings_view.refresh_browser_status()
 

@@ -411,23 +411,39 @@ class DatabaseView:
     def _chosen_entries(self) -> list[lifecycle.StateChatEntry]:
         return [entry for entry, cb in self._entry_checks if cb.value]
 
-    async def _run_locked(self, work, *args):
+    async def _run_locked(self, work, *args, status_text: str = ''):
+        window, runs = self.window, self.window.runs
+        if runs.running or window.controller.busy:
+            window.error('Another sync operation is already running.')
+            return None
+        runs.set_running(True)
+        if status_text:
+            runs.current.value = status_text
+        window.page.update()
         try:
             return await asyncio.to_thread(work, *args)
         except locks.LockedError as exc:
-            self.window.lock_dialog(exc)
+            window.lock_dialog(exc)
             return None
+        except (OSError, ValueError) as exc:
+            window.error(str(exc))
+            return None
+        finally:
+            if status_text:
+                runs.current.value = 'Ready to sync'
+            runs.set_running(False)
 
     async def _restore_selected(self, _=None) -> None:
         archive = self.window.database_path()
         selected = self._chosen_entries()
         if archive is None or not selected:
             return
-        count = await self._run_locked(_restore, archive, selected)
+        count = await self._run_locked(_restore, archive, selected,
+                                       status_text=f'Restoring {len(selected)} chat(s)…')
         if count is not None:
             self.window.runs.set_summary(f'Restored {count} chat(s) back to active folders.')
-            await self.window.refresh_archive()
-            await self.refresh()
+        await self.window.refresh_archive()
+        await self.refresh()
 
     def _ask_delete_selected(self, _=None) -> None:
         assert ft is not None
@@ -439,11 +455,12 @@ class DatabaseView:
 
         async def confirm(_=None) -> None:
             window.page.pop_dialog()
-            count = await self._run_locked(_delete, archive, selected)
+            count = await self._run_locked(_delete, archive, selected,
+                                           status_text=f'Deleting {len(selected)} chat(s)…')
             if count is not None:
                 window.runs.set_summary(f'Permanently deleted {count} chat folder(s).')
-                await window.refresh_archive()
-                await self.refresh()
+            await window.refresh_archive()
+            await self.refresh()
 
         window.page.show_dialog(ft.AlertDialog(
             modal=True,
@@ -465,15 +482,12 @@ class DatabaseView:
         archive = self.window.database_path()
         if archive is None:
             return
-        try:
-            retired = await self._run_locked(_retire, archive)
-        except OSError as exc:
-            self.window.error(f'Could not clean up duplicates: {exc}')
-            return
+        retired = await self._run_locked(_retire, archive,
+                                         status_text='Cleaning up duplicate folders…')
         if retired is not None:
             self.window.runs.set_summary(f'Cleaned up {len(retired)} older duplicate folder(s).')
-            await self.window.refresh_archive()
-            await self.refresh()
+        await self.window.refresh_archive()
+        await self.refresh()
 
     def _toggle_compress_raw(self, e) -> None:
         try:
@@ -489,17 +503,10 @@ class DatabaseView:
         if archive is None or not self._raw_files or runs.running:
             return
         files = list(self._raw_files)
-        runs.set_running(True)
-        runs.current.value = f'Compressing {len(files):,} raw response files…'
-        window.page.update()
-        try:
-            result = await self._run_locked(_compress, archive, files)
-        except OSError as exc:
-            window.error(f'Could not compress files: {exc}')
-            return
-        finally:
-            runs.current.value = 'Ready to sync'
-            runs.set_running(False)
+        result = await self._run_locked(
+            _compress, archive, files,
+            status_text=f'Compressing {len(files):,} raw response files…',
+        )
         if result is not None:
             count, saved = result
             runs.set_summary(

@@ -121,12 +121,8 @@ def _first_existing(paths: list[str]) -> str | None:
     return None
 
 
-def find_chrome(root: Path | None = None) -> str | None:
-    """Locate a system Chrome/Chromium binary, or None to use Playwright's bundled one.
-
-    Order: RECLAIM_CHROME_PATH env var -> saved settings -> known OS paths -> PATH lookup
-    -> Windows Microsoft Edge fallback.
-    """
+def configured_chrome(root: Path | None = None) -> str | None:
+    """Explicit browser path from `RECLAIM_CHROME_PATH` or saved settings."""
     env = os.environ.get('RECLAIM_CHROME_PATH', '').strip()
     if env:
         return env
@@ -134,6 +130,23 @@ def find_chrome(root: Path | None = None) -> str | None:
         configured = config.chrome_path(root)
         if configured:
             return configured
+    return None
+
+
+def chrome_exists(path: str) -> bool:
+    """True when `path` exists as a file or resolves on `PATH`."""
+    return Path(path).is_file() or bool(shutil.which(path))
+
+
+def find_chrome(root: Path | None = None) -> str | None:
+    """Locate a system Chrome/Chromium binary, or None to use Playwright's bundled one.
+
+    Order: RECLAIM_CHROME_PATH env var -> saved settings -> known OS paths -> PATH lookup
+    -> Windows Microsoft Edge fallback.
+    """
+    explicit = configured_chrome(root)
+    if explicit:
+        return explicit
     candidates = [
         '/usr/bin/google-chrome-stable',
         '/usr/bin/google-chrome',
@@ -259,6 +272,12 @@ def launch(p, headless: bool = False, profile_dir: Path | None = None, *,
     """Launch the shared persistent profile. Returns (ctx, page)."""
     profile = Path(profile_dir) if profile_dir is not None else config.profile_root(root)
     profile.mkdir(parents=True, exist_ok=True, mode=0o700)
+    explicit = configured_chrome(root)
+    if explicit and not chrome_exists(explicit):
+        raise BrowserUnavailableError(
+            f'Configured browser was not found: {explicit}. Update or clear Custom Chrome '
+            'path in Settings, or unset RECLAIM_CHROME_PATH.'
+        )
     exe = find_chrome(root)
     if exe:
         emit(None, 'notice', message=f'Using system browser: {exe}')

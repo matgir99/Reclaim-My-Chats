@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 
 RELEASES_API = 'https://api.github.com/repos/matgir99/Reclaim-My-Chats/releases/latest'
 RELEASES_PAGE = 'https://github.com/matgir99/Reclaim-My-Chats/releases'
@@ -20,7 +22,17 @@ class ReleaseInfo:
 
 
 def app_version() -> str:
-    """Installed distribution version, or `'dev'` in an editable/uninstalled checkout."""
+    """Installed distribution version, bundled frozen stamp, or `'dev'`."""
+    if getattr(sys, 'frozen', False):
+        meipass = getattr(sys, '_MEIPASS', None)
+        if meipass:
+            stamp = Path(meipass) / 'reclaim_version.txt'
+            try:
+                text = stamp.read_text(encoding='utf-8').strip()
+            except OSError:
+                text = ''
+            if text:
+                return text
     try:
         return version('reclaimmychats')
     except PackageNotFoundError:

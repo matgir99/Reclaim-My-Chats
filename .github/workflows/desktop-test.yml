@@ -59,7 +59,7 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            xvfb-run -a python scripts/smoke_desktop.py dist/release/*
+            xvfb-run -a python scripts/smoke_desktop.py --version 0.0.0 dist/release/*
           else
-            python scripts/smoke_desktop.py dist/release/*
+            python scripts/smoke_desktop.py --version 0.0.0 dist/release/*
           fi

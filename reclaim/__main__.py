@@ -217,11 +217,9 @@ def _module_main(module: str, argv: list[str]) -> int:
 
 
 def _version(_rest: list[str]) -> int:
-    from importlib.metadata import PackageNotFoundError, version
-    try:
-        print(f'reclaim {version("reclaimmychats")}')
-    except PackageNotFoundError:
-        print('reclaim (dev, not installed)')
+    from .core.releases import app_version
+    ver = app_version()
+    print('reclaim (dev, not installed)' if ver == 'dev' else f'reclaim {ver}')
     return 0
 
 

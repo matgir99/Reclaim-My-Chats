@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..core import browser, chromium, config, database, discover, logs
@@ -21,7 +22,7 @@ class OnboardingView:
     def __init__(self, window: ReclaimWindow):
         assert ft is not None
         self.window = window
-        self._profile_path = ''
+        self._chosen_discovery: tuple[Path, str] | None = None
 
         self.found_column = ft.Column([], spacing=6, visible=False, key='setup-found-list')
         self.archive_field = ft.TextField(
@@ -39,6 +40,10 @@ class OnboardingView:
             f'Download Chromium ({chromium.SIZE})', icon=ft.Icons.DOWNLOAD,
             on_click=self._download_chromium, visible=False, key='setup-download-chromium',
         )
+        self.download_progress = ft.ProgressBar(value=0, visible=False,
+                                                key='setup-download-progress')
+        self.download_note = ft.Text('', size=12, color=ft.Colors.ON_SURFACE_VARIANT,
+                                     visible=False, key='setup-download-note')
         self.provider_switches: dict[str, Any] = {
             name: ft.Switch(
                 label=DISPLAY_NAMES[name],
@@ -90,6 +95,8 @@ class OnboardingView:
             ft.Text('2. Browser for cloud services', size=15, weight=ft.FontWeight.W_600),
             ft.Row([self.browser_status, self.download_chromium_btn], spacing=10,
                    vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            self.download_progress,
+            self.download_note,
         ], spacing=8))
 
         sources_card = card(ft.Column([
@@ -131,6 +138,18 @@ class OnboardingView:
             key='view-onboarding',
         )
 
+    def set_busy(self, running: bool) -> None:
+        self.download_chromium_btn.disabled = running
+        self.finish_btn.disabled = running
+        self.finish_sync_btn.disabled = running
+        self.browse_btn.disabled = running
+
+    def update_download_progress(self, progress: float, note: str, *, visible: bool) -> None:
+        self.download_progress.value = progress
+        self.download_progress.visible = visible
+        self.download_note.value = note
+        self.download_note.visible = visible and bool(note)
+
     def refresh_browser_status(self) -> None:
         self.browser_status.value = browser_status_text(self.window.root)
         try:
@@ -143,6 +162,7 @@ class OnboardingView:
         """Scan for existing databases on this computer to offer one-click reuse."""
         assert ft is not None
         window = self.window
+        self._chosen_discovery = None
         self.archive_field.value = str(window.database_path() or config.default_archive(window.root))
         self.refresh_browser_status()
         for name, sw in self.provider_switches.items():
@@ -165,7 +185,10 @@ class OnboardingView:
             def use(entry: discover.Found):
                 def handler(_=None) -> None:
                     self.archive_field.value = str(entry.database)
-                    self._profile_path = str(entry.profile) if entry.profile else ''
+                    profile = str(entry.profile) if entry.profile else ''
+                    self._chosen_discovery = (
+                        config.resolve_folder(window.root, str(entry.database)), profile,
+                    )
                     window.page.update()
                 return handler
 
@@ -195,8 +218,13 @@ class OnboardingView:
     def _finish(self, *, sync_now: bool):
         async def handler(_=None) -> None:
             chosen = [n for n in DISPLAY_ORDER if self.provider_switches[n].value]
-            await self.apply(chosen, (self.archive_field.value or '').strip(),
-                             self._profile_path, sync_now=sync_now)
+            archive = (self.archive_field.value or '').strip()
+            profile = ''
+            if self._chosen_discovery is not None and archive:
+                chosen_db, chosen_profile = self._chosen_discovery
+                if config.resolve_folder(self.window.root, archive) == chosen_db:
+                    profile = chosen_profile
+            await self.apply(chosen, archive, profile, sync_now=sync_now)
         return handler
 
     async def apply(self, enabled: list[str], archive: str, profile: str = '', *,

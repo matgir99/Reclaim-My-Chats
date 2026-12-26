@@ -383,7 +383,7 @@ def plan_fetch(chats: list[dict], updated_map: dict | None, sync: SyncState,
         st = _classify_chat(c, updated_map, sync)
         if st == 'new':
             n_new += 1
-        elif st in ('changed', 'restored'):
+        elif st != 'unchanged':
             n_changed += 1
         else:
             n_unchanged += 1

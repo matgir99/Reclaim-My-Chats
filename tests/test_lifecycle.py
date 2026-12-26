@@ -1294,3 +1294,153 @@ class TestAllProviderConfirmAndSubsetAndAutostart(unittest.TestCase):
             self.assertEqual(prov2.fetched, [])
             self.assertFalse((out / '_Archived').exists())
             self.assertTrue(any(e.kind == 'stopped' for e in events2))
+
+    def test_archived_action_applies_on_fresh_db_rebuild_and_protects_existing_archived(self):
+        class _ArchProv(engine.Provider):
+            name = 'codex'
+            folder = 'Codex'
+            pace = 0.0
+            uses_browser = False
+
+            def open(self, page):
+                return object()
+
+            def listing(self, s):
+                return [
+                    engine.ChatRef('active-1', 'Active One', '1'),
+                    engine.ChatRef('arch-1', 'Archived One', '1', state='archived'),
+                ]
+
+            def archived_listing(self, s):
+                return [engine.ChatRef('arch-1', 'Archived One', '1', state='archived')]
+
+            def from_url(self, s, url):
+                return engine.ChatRef(id=url)
+
+            def fetch(self, s, ref):
+                return engine.Fetched(_chat(ref.id, ref.title), raw={'id': ref.id})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = root / 'chats'
+            database.init(db)
+            out = db / 'Codex'
+            prov = _ArchProv()
+
+            # Fresh DB (out does not exist yet) with archived_action='keep'.
+            config.save(root, providers=['codex'], archive=None, archived_action='keep')
+            with config.use_root(root):
+                engine.run_session(prov, None, engine.parse_args(prov, ['-o', str(out)]), sink=lambda _: None)
+            self.assertFalse((out / '_Archived').exists())
+            self.assertTrue((out / 'Archived One').is_dir())
+
+            # Rebuild with archived_action='delete' skips archived threads.
+            config.update(root, archived_action='delete')
+            with config.use_root(root):
+                engine.run_session(prov, None, engine.parse_args(prov, ['--rebuild', '-o', str(out)]),
+                                   sink=lambda _: None)
+            self.assertFalse((out / '_Archived').exists())
+
+            # Pre-existing _Archived backup is NOT retroactively deleted by archived_action='delete'.
+            sync = SyncState(out, 'codex')
+            save_chat(_chat('old-arch', 'Old Archived'), out, sync, 'old-arch', '1', state='archived')
+            old_ref = engine.ChatRef('old-arch', 'Old Archived', '1', state='archived')
+            lplan = lifecycle.plan_lifecycle(
+                out, 'codex', [old_ref], sync, archived_refs=[old_ref],
+                complete=True, archived_action='delete', deleted_action='move',
+            )
+            self.assertEqual(lplan.moves, [])
+
+    def test_plan_fetch_counts_archived_under_fetch_not_unchanged(self):
+        from reclaim.core.manifest import plan_fetch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            sync = SyncState(out, 'chatgpt')
+            save_chat(_chat('c1', 'Chat One'), out, sync, 'c1', '1', state='active')
+            plan = plan_fetch(
+                [{'id': 'c1', 'title': 'Chat One', 'state': 'archived'}],
+                {'c1': '2'}, sync, skip_unchanged=True,
+            )
+            self.assertEqual(plan['fetch'], 1)
+            self.assertEqual(plan['unchanged'], 0)
+            self.assertEqual(plan['skip'], 0)
+            self.assertEqual(plan['titles'], ['Chat One'])
+
+    def test_state_delete_and_restore_preserve_active_sync_record_and_computer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'chats'
+            database.init(db)
+            pdir = db / 'Codex'
+            sync = SyncState(pdir, 'codex')
+            # Save an archived chat with computer metadata and no sync record -> restore preserves computer.
+            arch_stats = save_chat(_chat('c-comp', 'Comp Chat'), pdir, sync, 'c-comp', '1',
+                                   state='archived', computer='workstation-a')
+            sync.forget('c-comp')
+            arch_entry = lifecycle.StateChatEntry(
+                provider='codex', chat_id='c-comp', title='Comp Chat',
+                state='archived', folder=arch_stats['dir'], md=arch_stats['md'],
+            )
+            lifecycle.restore_state_chat(db, arch_entry)
+            rec_comp = SyncState(pdir, 'codex').known('c-comp')
+            assert rec_comp is not None
+            self.assertEqual(rec_comp['computer'], 'workstation-a')
+
+            # Active copy + stale _Deleted duplicate sharing chat_id: deleting stale copy keeps active record.
+            active_stats = save_chat(_chat('dup-id', 'Dup Chat'), pdir, sync, 'dup-id', '2', state='active')
+            stale_dir = pdir / '_Deleted' / 'Dup Chat'
+            stale_dir.mkdir(parents=True)
+            stale_md = stale_dir / 'Dup Chat.md'
+            stale_md.write_text('# Dup Chat\n', encoding='utf-8')
+            (stale_dir / 'chat.json').write_text(json.dumps({
+                'id': 'dup-id', 'title': 'Dup Chat', 'state': 'deleted', 'markdown': stale_md.name,
+            }), encoding='utf-8')
+            stale_entry = lifecycle.StateChatEntry(
+                provider='codex', chat_id='dup-id', title='Dup Chat',
+                state='deleted', folder=stale_dir, md=stale_md,
+            )
+            self.assertTrue(lifecycle.delete_state_chat_permanently(db, stale_entry))
+            rec = SyncState(pdir, 'codex').known('dup-id')
+            self.assertIsNotNone(rec)
+            self.assertTrue(active_stats['md'].exists())
+
+    def test_braked_edited_archived_chat_is_not_moved_during_download(self):
+        class _BrakedArchProv(engine.Provider):
+            name = 'chatgpt'
+            folder = 'ChatGPT'
+            pace = 0.0
+            uses_browser = False
+
+            def open(self, page):
+                return object()
+
+            def listing(self, s):
+                return [
+                    engine.ChatRef(f'c{i}', f'Chat {i}', '2', state='archived')
+                    for i in range(6)
+                ]
+
+            def archived_listing(self, s):
+                return self.listing(s)
+
+            def from_url(self, s, url):
+                return engine.ChatRef(id=url)
+
+            def fetch(self, s, ref):
+                return engine.Fetched(_chat(ref.id, ref.title), raw={'id': ref.id})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = root / 'chats'
+            database.init(db)
+            out = db / 'ChatGPT'
+            sync = SyncState(out, 'chatgpt')
+            for i in range(6):
+                save_chat(_chat(f'c{i}', f'Chat {i}'), out, sync, f'c{i}', '1', state='active')
+            prov = _BrakedArchProv()
+            events = []
+            with config.use_root(root):
+                engine.run_session(prov, None, engine.parse_args(prov, ['-o', str(out)]),
+                                   sink=events.append)
+            self.assertTrue(any('Mass-change brake' in e.message for e in events if e.kind == 'warning'))
+            self.assertFalse((out / '_Archived').exists())

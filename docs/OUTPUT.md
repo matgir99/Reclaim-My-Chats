@@ -64,13 +64,14 @@ window, once that computer no longer runs the app.
 ## Chat folders
 
 A chat folder contains its Markdown, `chat.json`, an optional
-media-stripped `raw.json`, and the chat's images and attachments. With the
-`compress_raw` setting the response is saved as `raw.json.gz` instead: the
+media-stripped `raw.json`, and the chat's images and attachments. By default
+(`compress_raw: true`), the response is saved as `raw.json.gz` instead: the
 same JSON, gzip-compressed (about a sixth of the size; any gzip tool opens
 it). A folder holds one or the other; saving the chat again with the setting
 changed replaces one by the other, and `reclaim tidy --compress-raw --apply`
-(or turning the setting on in the window) compresses the ones saved before,
-checking each compressed copy before the original is removed. An attachment
+(or **Compress existing files** in **Database → Storage & cleanup**)
+compresses the ones saved before, checking each compressed copy before the
+original is removed. An attachment
 uploaded as `raw.json.gz` is saved as `raw.json_1.gz`; one that an earlier
 version saved as `raw.json.gz` keeps that name, and its chat's response stays
 an uncompressed `raw.json`. ChatGPT

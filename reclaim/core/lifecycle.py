@@ -12,7 +12,7 @@ from pathlib import Path
 from . import database, writer
 from .engine import ChatRef, Provider, is_listing_complete
 from .fsutil import atomic_write_text, windows_retry_op
-from .manifest import SyncState
+from .manifest import KEEP, SyncState
 
 ARCHIVED_DIR = '_Archived'
 DELETED_DIR = '_Deleted'
@@ -196,7 +196,7 @@ def remove_chat_folder(out_dir: Path, sync: SyncState, chat_id: str,
 def _planned_target(verdict: str, prev_state: str, *,
                     archived_action: str, deleted_action: str) -> str | None:
     if verdict == 'archived':
-        if archived_action == 'delete':
+        if archived_action == 'delete' and prev_state == 'active':
             return PERMANENTLY_DELETED
         if archived_action == 'move' and prev_state == 'active':
             return 'archived'
@@ -442,14 +442,42 @@ def list_state_chats(db: Path) -> list[StateChatEntry]:
     return entries
 
 
+def _recorded_matches_folder(pdir: Path, record: dict | None, chat_id: str, folder: Path) -> bool:
+    if record is None or not isinstance(record.get('md'), str):
+        return False
+    return writer.locate_recorded(pdir, record['md'], chat_id).parent.resolve() == folder.resolve()
+
+
+def _relocate_untracked_state_chat(pdir: Path, entry: StateChatEntry) -> Path | None:
+    """Restore a duplicate `_Archived`/`_Deleted` copy without touching the active sync record."""
+    if not entry.folder.is_dir() or not writer._inside(entry.folder, pdir):
+        return None
+    old_rel = entry.folder.resolve().relative_to(pdir.resolve())
+    target_dir = pdir / _active_relative_dir(pdir, entry.folder)
+    if entry.folder.resolve() != target_dir.resolve():
+        target_dir.parent.mkdir(parents=True, exist_ok=True)
+        if target_dir.exists():
+            target_dir = _existing_target(entry.folder, target_dir, entry.chat_id)
+        _relocate_chat_folder(entry.folder, target_dir)
+        writer.prune_empty_parents(pdir, entry.folder.parent)
+    _update_chat_json_state(target_dir, 'active')
+    new_rel = target_dir.resolve().relative_to(pdir.resolve())
+    _append_event(pdir, entry.chat_id, old_rel, new_rel, 'active', 'restored by user')
+    return target_dir
+
+
 def restore_state_chat(db: Path, entry: StateChatEntry) -> Path | None:
     """Restore an `_Archived` or `_Deleted` chat back into active folders."""
     pdir = Path(db) / database.PROVIDER_DIRS[entry.provider]
     sync = SyncState(pdir, entry.provider)
-    if sync.known(entry.chat_id) is None:
+    rec = sync.known(entry.chat_id)
+    if rec is None:
         payload = writer.read_chat_json(entry.folder) or {}
         sync.mark(entry.chat_id, payload.get('provider_updated_at'), str(entry.md),
-                  title=entry.title, project=payload.get('project'), state=entry.state)
+                  title=entry.title, project=payload.get('project'), state=entry.state,
+                  computer=payload.get('computer') or KEEP)
+    elif not _recorded_matches_folder(pdir, rec, entry.chat_id, entry.folder):
+        return _relocate_untracked_state_chat(pdir, entry)
     return move_chat_folder(pdir, sync, entry.chat_id, 'active', reason='restored by user')
 
 
@@ -480,7 +508,11 @@ def delete_state_chat_permanently(db: Path, entry: StateChatEntry) -> bool:
         return False
     _remove_chat_files(entry.folder)
     writer.prune_empty_parents(pdir, entry.folder.parent)
-    SyncState(pdir, entry.provider).forget(entry.chat_id)
+    sync = SyncState(pdir, entry.provider)
+    rec = sync.known(entry.chat_id)
+    if rec is None or not isinstance(rec.get('md'), str) or _recorded_matches_folder(
+            pdir, rec, entry.chat_id, entry.folder):
+        sync.forget(entry.chat_id)
     _append_event(pdir, entry.chat_id, rel, rel, 'permanently_deleted',
                   'deleted permanently by user')
     return True

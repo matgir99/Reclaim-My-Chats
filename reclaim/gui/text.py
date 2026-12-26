@@ -38,7 +38,8 @@ _ACTION_LABELS = {
     'fetch (updated)': 'Updated',
     'fetch (restored)': 'Restored',
     'fetch (changed)': 'Updated',
-    'fetch (rebuild)': 'Re-download',
+    'fetch (archived)': 'Archived',
+    'fetch (fresh)': 'Re-download',
     'move (archived)': 'Move to Archived',
     'move (deleted)': 'Move to Deleted',
     'move (permanently_deleted)': 'Delete local copy',
@@ -79,11 +80,6 @@ def inactive_text(name: str) -> str:
     if not uses_browser(name) and not present(name):
         return 'Not detected on this computer'
     return 'Off · toggle on to include in Sync all'
-
-
-def disabled_text(name: str) -> str:
-    """Backwards-compatible alias for inactive source text."""
-    return inactive_text(name)
 
 
 def when(text: str | None, now: datetime | None = None) -> str:
@@ -227,6 +223,10 @@ def pending_counts(events: list[ProgressEvent]) -> dict[str, int]:
 
 def browser_status_text(root: Path) -> str:
     """Detected browser summary for Settings and Onboarding."""
+    explicit = browser.configured_chrome(root)
+    if explicit and not browser.chrome_exists(explicit):
+        return (f'Configured browser not found: {explicit}. Update or clear Custom Chrome '
+                'path below, or unset RECLAIM_CHROME_PATH.')
     try:
         chrome = browser.find_chrome(root)
     except config.SettingsError:

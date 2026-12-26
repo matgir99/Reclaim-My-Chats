@@ -379,3 +379,12 @@ class TestDesktopPackaging(unittest.TestCase):
         expected = 'Metadata-Version: 2.1\nName: reclaimmychats\nVersion: 3.3.12\nSummary: test\n'
         self.assertEqual(pkg_info.read_text(encoding='utf-8'), expected)
         self.assertEqual(metadata.read_text(encoding='utf-8'), expected)
+
+    def test_releases_app_version_reads_frozen_stamp_file(self):
+        from reclaim.core import releases
+
+        stamp = self.root / 'reclaim_version.txt'
+        stamp.write_text('3.3.12\n', encoding='utf-8')
+        with (patch.object(sys, 'frozen', True, create=True),
+              patch.object(sys, '_MEIPASS', str(self.root), create=True)):
+            self.assertEqual(releases.app_version(), '3.3.12')

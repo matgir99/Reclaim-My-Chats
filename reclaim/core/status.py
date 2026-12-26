@@ -48,10 +48,6 @@ def _read_json(path: Path) -> dict:
         return {}
 
 
-def _count_chat_folders(pdir: Path) -> int:
-    return sum(1 for p in pdir.rglob('chat.json') if p.is_file())
-
-
 def _bucket_state(payload: dict, rel_parts: tuple[str, ...]) -> str:
     if '_Archived' in rel_parts:
         return 'archived'
@@ -69,11 +65,12 @@ def _archive_totals(pdir: Path) -> dict[str, int]:
     are the source of truth for what the database holds. A chat saved in
     two folders (an older copy left by a rename) counts once.
     """
-    images = docs = chars = 0
+    images = docs = chars = folders = 0
     buckets: dict[str, set[str]] = {'active': set(), 'archived': set(), 'deleted': set()}
     for cj in pdir.rglob('chat.json'):
         if not cj.is_file():
             continue
+        folders += 1
         payload = _read_json(cj)
         cid = str(payload.get('id') or cj.parent)
         buckets[_bucket_state(payload, cj.relative_to(pdir).parts)].add(cid)
@@ -91,7 +88,8 @@ def _archive_totals(pdir: Path) -> dict[str, int]:
                     images += 1
                 else:
                     docs += 1
-    return {'images': images, 'docs': docs, 'chars': chars, 'chats': len(buckets['active']),
+    return {'images': images, 'docs': docs, 'chars': chars, 'folders': folders,
+            'chats': len(buckets['active']),
             'archived': len(buckets['archived']), 'deleted': len(buckets['deleted'])}
 
 
@@ -140,8 +138,8 @@ def describe(provider: str, dirname: str, root: Path, *,
                 sync_path = alt  # pre-rename sync record; migration happens on run
     sync = _read_json(sync_path)
     info.synced_chats = len(sync)
-    info.chat_folders = _count_chat_folders(pdir)
     totals = _archive_totals(pdir)
+    info.chat_folders = totals['folders']
     info.archive_images = totals['images']
     info.archive_docs = totals['docs']
     info.archive_chars = totals['chars']
