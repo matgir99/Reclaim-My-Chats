@@ -363,6 +363,32 @@ class TestDoctor(unittest.TestCase):
         details = ' '.join(c.detail for c in checks if c.area == 'Login data')
         self.assertIn('synced by MEGA', details)
 
+    def test_cli_run_resolves_local_agents_subdir_and_locks_database_root(self):
+        from reclaim.core import service
+        from reclaim.providers import codex
+
+        db = self.root / 'chats'
+        database.init(db)
+        config.save(self.root, providers=['codex'], archive=str(db),
+                    local_agents_subdir='Work computer')
+        expected = db / 'Work computer' / 'Codex'
+        with config.use_root(self.root):
+            args = codex.SPEC.parse_args([])
+            self.assertEqual(Path(args.output_dir), expected)
+
+        ctrl = service.ArchiveController(self.root)
+        seen: dict = {}
+
+        def fake_exec(chosen, parsed, mode, sink, roots, *, readonly):
+            seen['out'] = Path(parsed['codex'].output_dir)
+            seen['roots'] = set(roots)
+            return service.RunSummary((('codex', 0),))
+
+        with patch.object(ctrl, '_execute', side_effect=fake_exec):
+            ctrl.run_cli(['codex'], ['--dry-run'], headers=False)
+        self.assertEqual(seen['out'], expected)
+        self.assertEqual(seen['roots'], {db})
+
 
 if __name__ == '__main__':
     unittest.main()

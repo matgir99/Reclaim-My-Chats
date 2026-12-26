@@ -252,9 +252,16 @@ class ArchiveController:
         if not self._lock.acquire(blocking=False):
             raise BusyOperationError(_BUSY)
         try:
-            parsed = {name: provider(name).parse_args(list(argv))
-                      for name in providers}
-            roots = {Path(args.output_dir).parent for args in parsed.values()}
+            with config.use_root(self.root):
+                archive = config.archive_root(self.root)
+                local_sub = config.local_agents_subdir(self.root)
+                parsed = {name: provider(name).parse_args(list(argv))
+                          for name in providers}
+            roots: set[Path] = set()
+            for name, args in parsed.items():
+                out = Path(args.output_dir)
+                expected = database.provider_dir(archive, name, local_subdir=local_sub)
+                roots.add(archive if out == expected else out.parent)
             readonly = all(_readonly(args) for args in parsed.values())
             # Bound to the terminal now: the log file only gets the events once.
             terminal = TerminalRenderer(sys.stdout, headers=headers,

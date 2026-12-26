@@ -25,7 +25,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import config
+from . import config, database
 from .events import EventSink, emit, resolve, routed
 from .manifest import (KEEP, SyncState, finish_run, report_dry_run, save_chat, stats_text,
                        this_computer)
@@ -211,8 +211,11 @@ def build_parser(provider: Provider) -> argparse.ArgumentParser:
                     help='do not save media-stripped raw.json per chat')
     ap.add_argument('--only-id', action='append', dest='only_ids',
                     help='fetch only this chat id (repeatable)')
-    ap.add_argument('-o', '--output-dir',
-                    default=str(config.archive_root() / provider.folder))
+    default_out = (database.provider_dir(config.archive_root(), provider.name,
+                                         local_subdir=config.local_agents_subdir())
+                   if provider.name in database.PROVIDER_DIRS
+                   else config.archive_root() / provider.folder)
+    ap.add_argument('-o', '--output-dir', default=str(default_out))
     return ap
 
 
