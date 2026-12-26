@@ -36,7 +36,7 @@ async def test_toggle_source_sync_all_and_preview(flet_app: ftt.FletTestApp):
     assert (await tester.find_by_text('Up to date — no new or changed chats')).count == 6
 
 
-async def test_navigate_database_settings_and_diagnostics(flet_app: ftt.FletTestApp):
+async def test_navigate_database(flet_app: ftt.FletTestApp):
     tester = flet_app.tester
     await tester.pump_and_settle()
     await tester.tap(await tester.find_by_key('nav-database'))
@@ -45,12 +45,20 @@ async def test_navigate_database_settings_and_diagnostics(flet_app: ftt.FletTest
     assert (await tester.find_by_key('archive-path')).count == 1
     assert (await tester.find_by_key('database-section-tabs')).count == 1
 
+
+async def test_navigate_settings(flet_app: ftt.FletTestApp):
+    tester = flet_app.tester
+    await tester.pump_and_settle()
     await tester.tap(await tester.find_by_key('nav-settings'))
     await tester.pump_and_settle()
     assert (await tester.find_by_key('settings-archive')).count == 1
     assert (await tester.find_by_key('settings-theme')).count == 1
     assert (await tester.find_by_key('save-settings')).count == 1
 
+
+async def test_navigate_diagnostics(flet_app: ftt.FletTestApp):
+    tester = flet_app.tester
+    await tester.pump_and_settle()
     await tester.tap(await tester.find_by_key('nav-diagnostics'))
     await asyncio.sleep(0.2)
     await tester.pump_and_settle()
