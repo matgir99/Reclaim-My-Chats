@@ -26,9 +26,11 @@ Verified against Playwright's `async_api` Chromium driver in the repository envi
 - Launch `playwright.async_api.async_playwright()` and the single shared persistent `BrowserContext` on **one dedicated background `asyncio` event-loop thread** owned by `service._Browser`.
 - Keep lazy startup under an initialization lock when the first cloud provider requests a tab; cache any startup exception so local file providers still complete cleanly when Chrome/Chromium is unavailable.
 - Allocate one dedicated browser tab (`page`) per active cloud provider. Keep a sentinel/anchor tab open until `_Browser.__exit__` so closing an individual finished provider tab never closes the persistent browser context early.
-- Expose thread-safe synchronous proxies (`PageProxy`, `ContextProxy`, `CDPSessionProxy`, `APIRequestProxy`, `ResponseProxy`) that forward calls onto the browser event loop via `asyncio.run_coroutine_threadsafe(coro, loop).result()`.
+- Expose thread-safe synchronous proxies (`PageProxy`, `ContextProxy`, `CDPSessionProxy`, `APIRequestProxy`, `RequestProxy`, `ResponseProxy`, `EventInfoProxy`, `ElementHandleProxy`, `JSHandleProxy`) that forward calls onto the browser event loop via `asyncio.run_coroutine_threadsafe(coro, loop).result()`.
   - Implement all 15 `page.*` members used across `reclaim/`:
     `bring_to_front`, `close`, `content`, `context`, `evaluate`, `evaluate_handle`, `expect_response`, `goto`, `is_closed`, `on`, `reload`, `remove_listener`, `request`, `url`, `wait_for_selector`, `wait_for_url`.
+  - Wrap `Request` and `Response` event arguments in `RequestProxy` / `ResponseProxy` **before** dispatching callbacks onto the helper `ThreadPoolExecutor` so handlers such as `on('response')` calling `response.body()` run safely off the event-loop thread.
+  - Return `EventInfoProxy` from `PageProxy.expect_response(...)`, return `ElementHandleProxy` / `JSHandleProxy` from `PageProxy.evaluate_handle(...)` (supporting `.screenshot()` and `.dispose()`), and unwrap `PageProxy` to its underlying async `Page` inside `ContextProxy.new_cdp_session(page)`.
   - **Why proxies:** Every provider module and all existing synchronous unit and `browser_protocols.py` tests continue using their synchronous `page` API with minimal churn, while worker threads drive multiple tabs and concurrent `fetch()` calls truly in parallel.
 
 ### Critical Deadlock Prevention
@@ -47,8 +49,9 @@ Verified against Playwright's `async_api` Chromium driver in the repository envi
 - **Fast path (already authenticated):** Tabs probe their session concurrently off-screen without taking the lock.
 - **Interactive sign-in path:** Guard `ask_for_login` / human wait loops inside `wait_for_login` and `interactive_login` with a module-level `_login_gate = threading.Lock()`:
   - Only one provider brings the Chrome window forward and emits `login_needed` at a time.
-  - When a queued provider acquires `_login_gate`, it immediately re-runs its session `probe()` before showing the browser window or emitting `login_needed` (for example, signing into Google once in AI Studio satisfies Google Gemini without a second prompt).
-  - Track active login count so `set_window_bounds(..., state='minimized')` minimizes the browser window only when no other provider is actively waiting to sign in.
+  - When a queued provider acquires `_login_gate`, invoke an optional `reopen` / target-URL reload hook before re-running its session `probe()` so queued Google tabs parked on `accounts.google.com/ServiceLogin` reload `APP_URL`/`LIBRARY_URL` before deciding whether to prompt (for example, signing into Google once in AI Studio satisfies Google Gemini without a second prompt).
+  - Defer focus-stealing background `context.new_page()` calls while an interactive sign-in is active so new provider tabs do not pull focus away from the user's login tab.
+  - Replace the single-page `_active_page` / `_active_owner` globals with a lock-protected active-login-page reference, and track active login count so `set_window_bounds(..., state='minimized')` minimizes the browser window only when no other provider is actively waiting to sign in.
 
 ### Readiness Polling
 
@@ -76,12 +79,15 @@ Verified against Playwright's `async_api` Chromium driver in the repository envi
 - `events.routed` (`_route`)
 - `engine.stoppable` (`_stop`)
 - `browser.no_login_wait` (`_no_wait`)
-- `contextvars.copy_context()` (preserves `engine._MISSED` and any nested `ContextVar`)
+- `retry._recorder` and `logs` thread-locals (for capture and structured logging inside worker threads)
+- `contextvars.copy_context()` — isolate a fresh missed-file list per worker rather than sharing a mutable `engine._MISSED` list reference across concurrent tasks.
 
 ### Event Sink & Shared File Synchronization
 
 - Wrap the top-level `EventSink` passed into `service._run_providers` with a `locked_sink` (`threading.Lock`) so concurrent threads emitting `ProgressEvent` items never interleave UI updates, terminal output, or `LogRenderer` lines.
 - Protect `manifest.record_check` read-modify-writes to `.reclaim_checks.json` with a module-level `_checks_lock = threading.Lock()` so finishing concurrent providers cannot clobber each other's timestamps.
+- `locks._held` and `logs._handler` are already guarded by module-level locks; keep those guards intact when running providers concurrently.
+- Snapshot per-run `config` settings (for example `kimi_region` instead of calling `config.load()` inside `kimi.base_url()` on every request) so worker threads never re-read `.reclaim.json` per HTTP call.
 
 ---
 
@@ -101,13 +107,14 @@ Verified against Playwright's `async_api` Chromium driver in the repository envi
 
 - Add a lightweight optional context-local rate-limit hook in `retry.send()`:
   - When any worker receives HTTP `429`, notify the provider's `AdaptiveLimiter`.
-  - The limiter sets a shared cooldown until `time.monotonic() + rate_limit_wait(...)` so sibling workers pause immediately instead of sending more requests into a rate limit.
+  - The limiter sets a shared cooldown until `time.monotonic() + rate_limit_wait(...)` so sibling workers pause immediately instead of sending more requests into a rate limit, and keeps `retry.send()` waits stop-aware without stacking duplicate sleeps on top of the limiter's cooldown.
   - Permanently reduce that provider's concurrency limit to `1` and double its minimum start spacing (`pace`) for the remainder of the run.
 
 ### Per-Provider Pipelined Background Save Queue
 
 - Inside `engine.download`, separate network fetching (`provider.fetch`) from database persistence (`manifest.save_chat`) using a dedicated 1-worker `ThreadPoolExecutor` per provider:
   - Fetch workers return downloaded `(ref, got, missing)` results into the save queue without holding up the next HTTP fetch.
+  - Guard `SyncState` mutations and reads with a `threading.RLock`, and compute `_missed_version` strictly on the save worker so fetch threads never race with `SyncState.mark` / `sync.save`.
   - The single save worker per provider runs `save_chat` (`writer.write_chat`, optional gzip compression of `raw.json.gz`, and `SyncState.mark` / `sync.save`) strictly sequentially.
   - **Why 1 save worker per provider:** Folder collision resolution (`writer._chat_folder`), `writer.retire_previous`, and `.last_sync_<provider>.json` atomic updates stay 100% deterministic and race-free while overlapping CPU/disk compression with network latency.
   - Drain queued writes cleanly on normal completion or user Stop before calling `sync.save()` and `finish_run`.
@@ -119,10 +126,12 @@ Verified against Playwright's `async_api` Chromium driver in the repository envi
 **Files:** `reclaim/providers/chatgpt.py`, `reclaim/providers/googleaistudio.py`, `reclaim/providers/claude.py`, `reclaim/providers/deepseek.py`, `reclaim/providers/kimi.py`, `reclaim/providers/googlegemini.py`
 
 - **Parallel attachment/media fetches (`up to 4` per chat):**
-  - Materialize attachment/image bytes concurrently using bounded worker futures, preserving exact original turn and attachment index ordering and recording `engine.missed(...)` failures deterministically.
+  - Materialize attachment/image bytes concurrently using bounded worker futures, preserving exact original turn and attachment index ordering.
+  - Give each media worker its own missed-file list (merged deterministically after joining futures, never sharing a mutable `engine._MISSED` list via `contextvars.copy_context()`), and propagate `retry._recorder` and `logs` thread-locals into media workers.
   - Applies to `chatgpt._add_files`, `googleaistudio.DriveClient` (`metadata` + `fetch`), `claude.fetch_conversation`, `deepseek.materialize_attachments`, and `kimi._materialize_images`.
 - **ChatGPT Project listing concurrency:**
   - Fetch `list_project_conversations` for up to `3` ChatGPT Projects concurrently inside `chatgpt.list_all_conversations`, then apply deterministic project-first deduplication so chats inside projects keep their project folder metadata.
+  - Guard `chatgpt` `s.project_names` updates with a lock (or populate strictly after joining project-listing futures) so concurrent workers cannot race on the dict.
   - In `chatgpt._GET_JS`, cache an in-flight `window.__reclaimAccountPromise` instead of racing multiple `/backend-api/accounts/check/...` calls when concurrent workers share the tab on first request.
 - **Provider state safety:**
   - Protect `googleaistudio.DriveClient.token()` refresh with a `threading.Lock()` so parallel Drive attachment fetches never issue duplicate `GenerateAccessToken` RPCs or clobber `_token`.
@@ -140,6 +149,7 @@ Verified against Playwright's `async_api` Chromium driver in the repository envi
 - Replace sequential `_provider_index` progress math in `Runs._show_progress` with a per-provider completion map (`dict[str, float]` mapping each active provider from `0.0` through `completed / total` to `1.0`).
 - Report overall progress as `sum(provider_progress.values()) / provider_count`, monotonically clamped so out-of-order chats and overlapping providers always advance the progress bar smoothly.
 - Track per-provider active status/latest chat lines in `Runs._show_status_line` rather than overwriting with stale sequential assumptions.
+- Coalesce/throttle `page.update()` calls inside `Runs.event()` to at most `15–20 Hz` (flushing immediately on terminal/state-transition events such as `login_needed`, `error`, `provider_completed`, and `run_completed`) so high-throughput parallel events never flood the Flet UI loop.
 
 ### Provider-Scoped Login Banner
 
@@ -157,11 +167,11 @@ Verified against Playwright's `async_api` Chromium driver in the repository envi
 ## Verification Checklist
 
 1. **Automated Unit & Protocol Tests:**
-   - Multi-tab async `BrowserContext` proxy concurrency test verifying overlapping `fetch()` / `request.get()` execution and event-listener non-deadlock (`tests/browser_protocols.py`).
-   - Serialized `_login_gate` tests confirming queued providers re-probe before prompting and minimize only when the last login completes.
-   - `AdaptiveLimiter` tests verifying `429` cooldown propagation, concurrency reduction to `1`, and doubled `pace`.
-   - Thread-context propagation tests covering `config.use_root`, `events.routed`, `engine.stoppable`, `browser.no_login_wait`, and `engine._MISSED`.
-   - Stress tests confirming race-free duplicate chat-title folder naming, `.reclaim_checks.json` concurrent updates, and GUI monotonic progress / scoped login banner behavior.
+   - Multi-tab async `BrowserContext` proxy concurrency test verifying overlapping `fetch()` / `request.get()` execution, `RequestProxy` / `ResponseProxy` (`response.body()`), `EventInfoProxy`, `ElementHandleProxy` / `JSHandleProxy`, `ContextProxy.new_cdp_session(page)` unwrapping, and event-listener non-deadlock (`tests/browser_protocols.py`).
+   - Serialized `_login_gate` tests confirming queued providers run their `reopen`/reload hook before re-probing, defer background `new_page()` focus during sign-in, and minimize only when the last login completes.
+   - `AdaptiveLimiter` tests verifying `429` cooldown propagation without compounded `retry.send()` waits, concurrency reduction to `1`, doubled `pace`, and stop-aware cancellation.
+   - Thread-context propagation tests covering `config.use_root`, `events.routed`, `engine.stoppable`, `browser.no_login_wait`, `retry._recorder`, `logs` thread-locals, and isolated per-worker `engine._MISSED` lists.
+   - Stress tests confirming `SyncState` `RLock` safety, race-free duplicate chat-title folder naming, `.reclaim_checks.json` concurrent updates, and GUI monotonic progress / scoped login banner / throttled `page.update()` behavior.
 2. **Repository Quality Gates:**
    - `.venv/Scripts/python.exe -W error::ResourceWarning -m unittest discover -s tests -q`
    - `.venv/Scripts/python.exe -m unittest discover -s tests -p browser_protocols.py`
