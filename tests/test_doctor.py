@@ -296,6 +296,73 @@ class TestDoctor(unittest.TestCase):
         with zipfile.ZipFile(out_zip) as zf:
             self.assertIn('ChatGPT/My Project/Project Chat.md', zf.namelist())
 
+    def test_local_agents_subdir_config_paths_status_lifecycle_tidy_discover_and_mega(self):
+        from reclaim.core import discover, lifecycle, status, tidy
+
+        # Validation rejects absolute paths, drive colons, empty segments, and dot segments.
+        for bad in ('/abs', r'\abs', 'C:drive', '../escape', 'a/../b', 'a//b', '.'):
+            with self.assertRaises(ValueError, msg=bad):
+                config.save(self.root, providers=['codex'], archive=None, local_agents_subdir=bad)
+        config.save(self.root, providers=['chatgpt', 'codex'], archive=None,
+                    local_agents_subdir='Work computer')
+        self.assertEqual(config.local_agents_subdir(self.root), 'Work computer')
+        with patch.dict(os.environ, {'RECLAIM_LOCAL_AGENTS_SUBDIR': 'Laptop'}):
+            self.assertEqual(config.local_agents_subdir(self.root), 'Laptop')
+
+        db = self.root / 'chats'
+        database.init(db)
+        cloud_dir = database.provider_dir(db, 'chatgpt', local_subdir='Work computer')
+        local_dir = database.provider_dir(db, 'codex', local_subdir='Work computer')
+        self.assertEqual(cloud_dir, db / 'ChatGPT')
+        self.assertEqual(local_dir, db / 'Work computer' / 'Codex')
+
+        # Save one active cloud chat and one deleted local chat under the computer subfolder.
+        write_chat(Chat(id='cg-1', title='Cloud', source_url='', provider='chatgpt',
+                        turns=[Turn('user', 'hi')]), cloud_dir)
+        del_dir = local_dir / '_Deleted' / 'Old Thread'
+        del_dir.mkdir(parents=True)
+        (del_dir / 'Old Thread.md').write_text('# Old Thread\n', encoding='utf-8')
+        (del_dir / 'raw.json').write_text('{}', encoding='utf-8')
+        (del_dir / 'chat.json').write_text(json.dumps({
+            'id': 'cx-1', 'title': 'Old Thread', 'state': 'deleted',
+            'markdown': 'Old Thread.md', 'turns': [{'role': 'user', 'text': 'q', 'images': []}],
+        }), encoding='utf-8')
+        (local_dir / '.last_sync_codex.json').write_text(json.dumps({
+            'cx-1': {'md': '_Deleted/Old Thread/Old Thread.md', 'state': 'deleted'},
+        }), encoding='utf-8')
+        (cloud_dir / '.last_sync_chatgpt.json').write_text(json.dumps({
+            'cg-1': {'md': 'Cloud/Cloud.md', 'state': 'active'},
+        }), encoding='utf-8')
+
+        self.assertEqual(database.inspect(db).kind, 'ready')
+        self.assertEqual(discover._chats(db), 2)
+        infos = {i.provider: i for i in status.scan(db, checks_root=self.root)}
+        self.assertEqual(infos['chatgpt'].chats, 1)
+        self.assertEqual(infos['codex'].deleted_chats, 1)
+        self.assertEqual(Path(infos['codex'].dir), local_dir)
+
+        raw_files = tidy.plain_raw_files(db, local_subdir='Work computer')
+        self.assertEqual(raw_files, [del_dir / 'raw.json'])
+
+        entries = lifecycle.list_state_chats(db, local_subdir='Work computer')
+        self.assertEqual([(e.provider, e.chat_id) for e in entries], [('codex', 'cx-1')])
+        restored = lifecycle.restore_state_chat(db, entries[0], local_subdir='Work computer')
+        assert restored is not None
+        self.assertTrue(restored.is_relative_to(local_dir))
+
+        # Blank clears the setting cleanly.
+        config.update(self.root, local_agents_subdir='   ')
+        self.assertIsNone(config.local_agents_subdir(self.root))
+        self.assertNotIn('local_agents_subdir', config.load(self.root))
+
+        # Doctor recognizes MEGA synced login data folders.
+        mega_prof = self.root / 'MEGA' / 'profile'
+        mega_prof.mkdir(parents=True)
+        config.update(self.root, profile=str(mega_prof))
+        checks = doctor.run_checks(self.root)
+        details = ' '.join(c.detail for c in checks if c.area == 'Login data')
+        self.assertIn('synced by MEGA', details)
+
 
 if __name__ == '__main__':
     unittest.main()

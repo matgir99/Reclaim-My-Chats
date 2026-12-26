@@ -26,6 +26,11 @@ class SettingsView:
             label='Database folder', expand=True, on_change=self._mark_dirty,
             key='settings-archive',
         )
+        self.local_subdir_field = ft.TextField(
+            label='Local coding agents subfolder (optional)',
+            hint_text='e.g. Work computer — stores Antigravity, Claude Code & Codex separately',
+            expand=True, on_change=self._mark_dirty, key='settings-local-subdir',
+        )
         self.browse_archive_btn = ft.OutlinedButton(
             'Browse', icon=ft.Icons.FOLDER_OPEN,
             on_click=self._pick_archive, key='settings-browse-archive',
@@ -136,6 +141,7 @@ class SettingsView:
         storage_card = card(ft.Column([
             ft.Text('Storage', size=15, weight=ft.FontWeight.W_600),
             ft.Row([self.archive_field, self.browse_archive_btn], spacing=8),
+            ft.Row([self.local_subdir_field]),
             ft.Row([self.find_existing_btn]),
             self.found_column,
         ], spacing=10), key='settings-storage-card')
@@ -212,6 +218,7 @@ class SettingsView:
         except config.SettingsError:
             return
         self.archive_field.value = str(window.database_path() or config.default_archive(window.root))
+        self.local_subdir_field.value = str(raw.get('local_agents_subdir') or '')
         self.profile_field.value = str(raw.get('profile') or '')
         self.chrome_field.value = str(raw.get('chrome_path') or '')
         self.timeout_field.value = str(raw.get('login_timeout') or config.DEFAULT_LOGIN_TIMEOUT)
@@ -338,6 +345,7 @@ class SettingsView:
     async def _save(self, _=None) -> None:
         await self.save_settings(
             archive=(self.archive_field.value or '').strip(),
+            local_agents_subdir=(self.local_subdir_field.value or '').strip(),
             profile=(self.profile_field.value or '').strip(),
             chrome_path=(self.chrome_field.value or '').strip(),
             login_timeout=(self.timeout_field.value or '').strip(),
@@ -356,7 +364,8 @@ class SettingsView:
             return None
         return timeout if timeout >= 30 else None
 
-    async def _commit_settings(self, *, choice: str | None, profile: str, chrome_path: str,
+    async def _commit_settings(self, *, choice: str | None, local_agents_subdir: str | None,
+                               profile: str, chrome_path: str,
                                login_timeout: int, check_on_startup: bool | None,
                                start_at_login: bool | None, theme: str | None,
                                archived_action: str | None,
@@ -364,7 +373,8 @@ class SettingsView:
         window = self.window
         try:
             config.update(
-                window.root, archive=choice, profile=profile, chrome_path=chrome_path,
+                window.root, archive=choice, local_agents_subdir=local_agents_subdir,
+                profile=profile, chrome_path=chrome_path,
                 login_timeout=login_timeout, check_on_startup=check_on_startup,
                 start_at_login=start_at_login, theme=theme,
                 archived_action=archived_action, deleted_action=deleted_action,
@@ -386,7 +396,9 @@ class SettingsView:
         self.refresh_browser_status()
         window.page.update()
 
-    async def save_settings(self, *, archive: str, profile: str = '', chrome_path: str = '',
+    async def save_settings(self, *, archive: str,
+                            local_agents_subdir: str | None = None,
+                            profile: str = '', chrome_path: str = '',
                             login_timeout: str | int = config.DEFAULT_LOGIN_TIMEOUT,
                             check_on_startup: bool | None = None,
                             start_at_login: bool | None = None,
@@ -396,6 +408,10 @@ class SettingsView:
         window = self.window
         if not archive:
             window.error('Choose a database folder.')
+            return
+        if local_agents_subdir is not None and (
+                err := config._validate_local_subdir(local_agents_subdir)):
+            window.error(f'Local coding agents subfolder {err}.')
             return
         timeout = self._parse_login_timeout(login_timeout)
         if timeout is None:
@@ -410,7 +426,8 @@ class SettingsView:
 
         async def commit() -> None:
             await self._commit_settings(
-                choice=choice, profile=profile, chrome_path=chrome_path, login_timeout=timeout,
+                choice=choice, local_agents_subdir=local_agents_subdir,
+                profile=profile, chrome_path=chrome_path, login_timeout=timeout,
                 check_on_startup=check_on_startup, start_at_login=start_at_login,
                 theme=theme, archived_action=archived_action, deleted_action=deleted_action,
             )

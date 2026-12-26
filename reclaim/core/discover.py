@@ -89,17 +89,27 @@ def _usable(db: Path) -> bool:
         return False
 
 
+def _sync_record_count(path: Path) -> int:
+    try:
+        records = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return 0
+    return len(records) if isinstance(records, dict) else 0
+
+
 def _chats(db: Path) -> int:
     """The chats a database holds, from its sync records (one small file per
     provider; the chat folders are not read)."""
     count = 0
     for provider, folder in database.PROVIDER_DIRS.items():
-        try:
-            records = json.loads((db / folder / f'.last_sync_{provider}.json')
-                                 .read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            continue
-        count += len(records) if isinstance(records, dict) else 0
+        count += _sync_record_count(db / folder / f'.last_sync_{provider}.json')
+    if db.is_dir():
+        for entry in db.iterdir():
+            if not entry.is_dir() or entry.name.startswith('.') or entry.name in ('_Archived', '_Deleted'):
+                continue
+            for provider in database.LOCAL_PROVIDERS:
+                folder = database.PROVIDER_DIRS[provider]
+                count += _sync_record_count(entry / folder / f'.last_sync_{provider}.json')
     return count
 
 

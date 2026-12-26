@@ -196,12 +196,13 @@ class ArchiveController:
             flags = {'update': [], 'rebuild': ['--rebuild'],
                      'dry-run': ['--dry-run'], 'check': ['--dry-run']}[mode]
             archive = config.archive_root(self.root)
+            local_sub = config.local_agents_subdir(self.root)
             parsed = {}
             for name in chosen:
                 ids = (only_ids_by_provider.get(name, ())
                        if only_ids_by_provider is not None else (only_ids or ()))
                 only_flags = [arg for cid in ids for arg in ('--only-id', cid)]
-                out_dir = archive / PROVIDER_DIRS[name]
+                out_dir = database.provider_dir(archive, name, local_subdir=local_sub)
                 parsed[name] = provider(name).parse_args(
                     [*flags, *only_flags, '-o', str(out_dir), *(['--log'] if log else [])])
             return self._execute(chosen, parsed, mode, sink, {archive},
@@ -348,8 +349,9 @@ class ArchiveController:
             reset_page = isinstance(exc, browser.ProviderNavigationError)
             emit(sink, 'error', name, message=str(exc), detail=traceback.format_exc())
         if mode != 'dry-run' and not _readonly(args):
-            out = Path(getattr(args, 'output_dir',
-                               config.archive_root(self.root) / PROVIDER_DIRS[name]))
+            out = Path(getattr(args, 'output_dir', database.provider_dir(
+                config.archive_root(self.root), name,
+                local_subdir=config.local_agents_subdir(self.root))))
             try:
                 write_attempt(out, started, code, error)
             except OSError as save_error:

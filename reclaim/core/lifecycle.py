@@ -416,12 +416,26 @@ class StateChatEntry:
     md: Path
 
 
-def list_state_chats(db: Path) -> list[StateChatEntry]:
+def _provider_dir_for_entry(db: Path, entry: StateChatEntry,
+                            local_subdir: str | None = None) -> Path:
+    db = Path(db)
+    expected = database.provider_dir(db, entry.provider, local_subdir=local_subdir)
+    if local_subdir or writer._inside(entry.folder, expected):
+        return expected
+    dirname = database.PROVIDER_DIRS[entry.provider]
+    for parent in entry.folder.resolve().parents:
+        if parent == db.resolve():
+            break
+        if parent.name == dirname:
+            return parent
+    return expected
+
+
+def list_state_chats(db: Path, *, local_subdir: str | None = None) -> list[StateChatEntry]:
     """List every saved chat under `_Archived` or `_Deleted` across providers."""
     db = Path(db)
     entries: list[StateChatEntry] = []
-    for provider, dirname in database.PROVIDER_DIRS.items():
-        pdir = db / dirname
+    for provider, pdir in database.iter_provider_dirs(db, local_subdir=local_subdir):
         if not pdir.is_dir():
             continue
         for state, subdir in (('archived', ARCHIVED_DIR), ('deleted', DELETED_DIR)):
@@ -466,9 +480,10 @@ def _relocate_untracked_state_chat(pdir: Path, entry: StateChatEntry) -> Path | 
     return target_dir
 
 
-def restore_state_chat(db: Path, entry: StateChatEntry) -> Path | None:
+def restore_state_chat(db: Path, entry: StateChatEntry, *,
+                       local_subdir: str | None = None) -> Path | None:
     """Restore an `_Archived` or `_Deleted` chat back into active folders."""
-    pdir = Path(db) / database.PROVIDER_DIRS[entry.provider]
+    pdir = _provider_dir_for_entry(db, entry, local_subdir)
     sync = SyncState(pdir, entry.provider)
     rec = sync.known(entry.chat_id)
     if rec is None:
@@ -495,12 +510,13 @@ def _remove_chat_files(folder: Path) -> None:
         folder.rmdir()
 
 
-def delete_state_chat_permanently(db: Path, entry: StateChatEntry) -> bool:
+def delete_state_chat_permanently(db: Path, entry: StateChatEntry, *,
+                                  local_subdir: str | None = None) -> bool:
     """Permanently delete a confirmed `_Archived` or `_Deleted` chat.
 
     Removes the chat's own files and its folder. Chats and folders inside that
     folder are left untouched."""
-    pdir = Path(db) / database.PROVIDER_DIRS[entry.provider]
+    pdir = _provider_dir_for_entry(db, entry, local_subdir)
     if not entry.folder.is_dir() or not writer._inside(entry.folder, pdir):
         return False
     rel = entry.folder.resolve().relative_to(pdir.resolve())

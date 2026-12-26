@@ -137,7 +137,10 @@ computer where they ran, so Reclaim My Chats saves the ones on the computer it
 runs on. To save those of several computers, run it on each of them with the
 same database (for example a synced folder). Each conversation records the
 computer it was read from, so a run on one computer never files another
-computer's conversations as deleted.
+computer's conversations as deleted. You can also set `"local_agents_subdir"`
+(e.g. `"Work computer"`) in `.reclaim.json` or **Settings** so each computer's
+local coding-agent chats live under its own subfolder while cloud provider
+folders remain shared at the root; see [docs/OUTPUT.md](docs/OUTPUT.md#multi-computer-synced-folders-mega-syncthing-cloud-drives).
 
 Not saved yet: Codex tasks run in the cloud (chatgpt.com/codex) and Claude
 Code sessions on the web (claude.ai/code), which those services keep in your

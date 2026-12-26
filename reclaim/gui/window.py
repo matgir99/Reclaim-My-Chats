@@ -359,7 +359,9 @@ class ReclaimWindow:
             return
         try:
             state = await asyncio.to_thread(database.inspect, archive)
-            infos = await asyncio.to_thread(status.scan, archive, checks_root=self.root)
+            local_sub = config.local_agents_subdir(self.root)
+            infos = await asyncio.to_thread(status.scan, archive, checks_root=self.root,
+                                            local_subdir=local_sub)
             self._browser_avail, self._present_map = await asyncio.to_thread(self._probe_environment)
             self._browser_probed = True
         except Exception as exc:

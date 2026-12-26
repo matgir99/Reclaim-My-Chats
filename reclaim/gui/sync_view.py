@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING, Any
 
-from ..core import browser, chromium, config, status
-from ..core.database import PROVIDER_DIRS
+from ..core import browser, chromium, config, database, status
 from ..core.events import ProgressEvent
 from ..core.service import present, uses_browser
 from .text import (CLOUD_PROVIDERS, DISPLAY_NAMES, DISPLAY_ORDER, LOCAL_PROVIDERS, inactive_text,
@@ -315,7 +315,10 @@ class SyncView:
         archive = self.window.database_path()
         if archive is None:
             return
-        folder = archive / PROVIDER_DIRS[name]
+        local_sub = None
+        with contextlib.suppress(config.SettingsError, ValueError):
+            local_sub = config.local_agents_subdir(self.window.root)
+        folder = database.provider_dir(archive, name, local_subdir=local_sub)
         self.window.open(folder if folder.is_dir() else archive)
 
     def toggle_kimi_region(self) -> None:

@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -41,6 +42,22 @@ PROVIDER_DIRS = {
     'claudecode': 'Claude Code',
     'codex': 'Codex',
 }
+# Local coding agent providers stored under `local_agents_subdir` when configured.
+LOCAL_PROVIDERS = frozenset(('antigravity', 'claudecode', 'codex'))
+
+
+def provider_dir(db: Path, provider: str, *, local_subdir: str | None = None) -> Path:
+    """Resolve a provider's folder inside `db`, honoring `local_subdir` for local agents."""
+    sub = local_subdir.strip() if isinstance(local_subdir, str) else ''
+    if sub and provider in LOCAL_PROVIDERS:
+        return Path(db) / sub / PROVIDER_DIRS[provider]
+    return Path(db) / PROVIDER_DIRS[provider]
+
+
+def iter_provider_dirs(db: Path, *, local_subdir: str | None = None) -> Iterator[tuple[str, Path]]:
+    """Yield `(provider, folder)` pairs in display order."""
+    for provider in PROVIDER_DIRS:
+        yield provider, provider_dir(db, provider, local_subdir=local_subdir)
 # Files that do not make a folder "non-empty": sync tools, file managers, locks.
 _IGNORABLE = {'.stfolder', '.stignore', '.DS_Store', 'desktop.ini', 'Thumbs.db',
               '.directory', '.localized', '.reclaim.lock'}
@@ -110,11 +127,18 @@ def _holds_our_files(folder: Path) -> bool:
 
 def _has_records(path: Path) -> bool:
     """True when `path` holds this app's output: native provider folders,
-    Kept imports (Gemini, Grok, Ollama…) or folders chosen with `-o`."""
+    per-computer local agent subfolders, Kept imports, or folders chosen with `-o`."""
     if any((path / record).exists() for record in _RECORD_FILES):
         return True  # `reclaim import kept` keeps its manifest in the database folder
-    return any(entry.is_dir() and not entry.name.startswith('.') and _holds_our_files(entry)
-               for entry in path.iterdir())
+    for entry in path.iterdir():
+        if not entry.is_dir() or entry.name.startswith('.'):
+            continue
+        if _holds_our_files(entry):
+            return True
+        if any(child.is_dir() and not child.name.startswith('.') and _holds_our_files(child)
+               for child in entry.iterdir()):
+            return True
+    return False
 
 
 def inspect(path: Path) -> DatabaseState:

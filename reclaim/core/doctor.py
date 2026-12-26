@@ -21,7 +21,8 @@ from .events import EventSink, ProgressEvent
 from .render import TerminalRenderer, fanout
 
 OK, INFO, WARNING, PROBLEM = 'ok', 'info', 'warning', 'problem'
-_SYNCED_NAMES = {'Dropbox', 'OneDrive', 'Google Drive', 'iCloud Drive', 'Nextcloud', 'pCloud Drive'}
+_SYNCED_NAMES = {'Dropbox', 'OneDrive', 'Google Drive', 'iCloud Drive',
+                 'Nextcloud', 'pCloud Drive', 'MEGA'}
 
 
 @dataclass(frozen=True)
@@ -69,7 +70,7 @@ def _database_checks(root: Path) -> list[Check]:
         return [Check('Database', PROBLEM, state.message(),
                       'Connect the drive or synced folder, or choose another folder in '
                       'Settings (reclaim init creates a new database).')]
-    infos = status.scan(path)
+    infos = status.scan(path, local_subdir=config.local_agents_subdir(root))
     total = sum(i.chats + i.archived_chats + i.deleted_chats for i in infos)
     stored = [f'{n:,} {state_name}' for n, state_name in
               ((sum(i.archived_chats for i in infos), 'archived'),

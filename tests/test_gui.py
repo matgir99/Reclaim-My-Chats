@@ -1272,3 +1272,34 @@ class TestGuiModuleExports(unittest.TestCase):
                 header.on_click(None)
                 self.assertFalse(body.visible)
                 self.assertEqual(chevron.icon, gui.ft.Icons.EXPAND_MORE)
+
+    def test_settings_local_agents_subdir_save_load_and_validation(self):
+        import asyncio
+
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                archive = root / 'chats'
+                database.init(archive)
+                config.save(root, providers=['chatgpt', 'codex'], archive=str(archive))
+                page = _Page()
+                win = gui.ReclaimWindow(page, root, _Controller())
+                win.settings_view.load_values()
+                self.assertEqual(win.settings_view.local_subdir_field.value, '')
+
+                await win.settings_view.save_settings(
+                    archive=str(archive),
+                    local_agents_subdir='Work computer',
+                )
+                self.assertEqual(config.local_agents_subdir(root), 'Work computer')
+                win.settings_view.load_values()
+                self.assertEqual(win.settings_view.local_subdir_field.value, 'Work computer')
+
+                await win.settings_view.save_settings(
+                    archive=str(archive),
+                    local_agents_subdir='../bad',
+                )
+                assert page.dialog is not None
+                self.assertIn('local_agents_subdir', page.dialog.content.content.value)
+
+        asyncio.run(run())
