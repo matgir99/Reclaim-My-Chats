@@ -370,6 +370,21 @@ class TestCodex(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'has no messages to save'):
             codex.read_chat(thread)
 
+    def test_unreadable_rollout_is_isolated_during_listing(self):
+        real_has_turns = codex._has_turns
+
+        def flaky(files, agent_path):
+            if any(B in f.name for f in files):
+                raise PermissionError('denied')
+            return real_has_turns(files, agent_path)
+
+        cache = codex.FileCache('test-codex-unreadable', version=2)
+        with patch.object(cache, 'save'), patch.object(codex, '_has_turns', side_effect=flaky):
+            ids = {t.id for t in codex.list_threads(self.root, cache=cache)}
+        self.assertIn(B, ids)
+        self.assertIn(A, ids)
+        self.assertFalse(any(B in k for k in cache._new))
+
 
 if __name__ == '__main__':
     unittest.main()

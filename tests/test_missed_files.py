@@ -327,6 +327,15 @@ class TestMissedFiles(unittest.TestCase):
             chat, _ = claude.fetch_conversation(page, 'org', 'c1')
         self.assertEqual(chat.turns[0].attachments[0].data, PNG)
 
+    def test_sandbox_link_regex_rejects_truncated_link_in_linear_time(self):
+        import time
+
+        bad = '[Download](sandbox:/mnt/data/' + 'a' * 5000
+        start = time.monotonic()
+        matches = chatgpt._SANDBOX_LINK_RE.findall(bad)
+        self.assertEqual(matches, [])
+        self.assertLess(time.monotonic() - start, 0.5)
+
 
 if __name__ == '__main__':
     unittest.main()

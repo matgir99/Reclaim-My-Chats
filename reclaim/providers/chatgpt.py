@@ -239,7 +239,7 @@ def list_all_conversations(page, token: str) -> list[dict]:
 # ---------------------------------------------------------------------------
 _ASSET_RE = re.compile(r'(?:file-service|sediment)://(file[-_][A-Za-z0-9-]+)')
 _SANDBOX_LINK_RE = re.compile(
-    r'(!?)\[[^\]\n]*\]\((sandbox:(/mnt/data/(?:[^()"\s]+| (?!")|\([^()"\n]*\))+))'
+    r'(!?)\[[^\]\n]*\]\((sandbox:(/mnt/data/(?:[^()"\s]| (?!")|\([^()"\n]*\))+))'
     r'(?:\s+"[^"\n]*")?\)')
 _FENCE_RE = re.compile(r'(?m)^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$', re.DOTALL)
 _PERMANENT_FILE_ERRORS = frozenset({

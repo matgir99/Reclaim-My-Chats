@@ -198,15 +198,21 @@ def _has_turns(files: list[Path], agent_path: str) -> bool:
 def _thread_has_turns(files: list[Path], agent_path: str,
                       cache: FileCache | None) -> bool:
     if cache is None:
-        return _has_turns(files, agent_path)
+        try:
+            return _has_turns(files, agent_path)
+        except OSError:
+            return True
     for path in files:
-        kept = cache.get(path, lambda p=path: {
-            'agent_path': agent_path, 'turns': _has_turns([p], agent_path),
-        })
-        if isinstance(kept, dict) and kept.get('agent_path') == agent_path:
-            has_turns = bool(kept.get('turns'))
-        else:
-            has_turns = _has_turns([path], agent_path)
+        try:
+            kept = cache.get(path, lambda p=path: {
+                'agent_path': agent_path, 'turns': _has_turns([p], agent_path),
+            })
+            if isinstance(kept, dict) and kept.get('agent_path') == agent_path:
+                has_turns = bool(kept.get('turns'))
+            else:
+                has_turns = _has_turns([path], agent_path)
+        except OSError:
+            return True
         if has_turns:
             return True
     return False
