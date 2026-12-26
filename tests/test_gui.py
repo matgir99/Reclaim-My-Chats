@@ -340,7 +340,12 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
 
     async def test_defaults_selection_area_section_headers_and_live_toggle_status(self):
         assert gui.ft is not None
-        self.assertIsInstance(self.page.controls[0], gui.ft.SelectionArea)
+        self.assertNotIsInstance(self.page.controls[0], gui.ft.SelectionArea)
+        self.assertTrue(self.window.version_text.selectable)
+        self.assertTrue(self.window.archive_path.selectable)
+        self.assertTrue(self.window.current.selectable)
+        self.assertTrue(self.window.summary.selectable)
+        self.assertTrue(self.window.sync_view.rows['chatgpt'].status.selectable)
         self.assertTrue(config.check_on_startup(self.root))
         self.assertTrue(config.compress_raw(self.root))
         await self.window.settings_view.save_settings(

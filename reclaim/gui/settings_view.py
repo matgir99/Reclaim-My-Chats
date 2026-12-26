@@ -66,7 +66,7 @@ class SettingsView:
         )
 
         self.browser_status = ft.Text(browser_status_text(window.root), size=13,
-                                      key='settings-chrome-status', expand=True)
+                                      selectable=True, key='settings-chrome-status', expand=True)
         self.download_chromium_btn = ft.FilledButton(
             f'Download Chromium ({chromium.SIZE})', icon=ft.Icons.DOWNLOAD,
             on_click=self._download_chromium, visible=False, key='settings-download-chromium',
@@ -118,7 +118,7 @@ class SettingsView:
             on_click=self._save, key='save-settings',
         )
         self.saved_note = ft.Text('', size=12, color=ft.Colors.ON_SURFACE_VARIANT,
-                                  key='settings-saved-note')
+                                  selectable=True, key='settings-saved-note')
         self.root = self._build_layout()
 
     def _build_layout(self) -> Any:
@@ -309,7 +309,7 @@ class SettingsView:
             login = f' · session: {entry_profile}' if (entry_profile := item.profile) else ''
             rows.append(ft.Row([
                 ft.Text(f'{item.database} ({item.chats:,} chats{login})',
-                        size=12, expand=True, key=f'settings-found-text-{i}'),
+                        size=12, selectable=True, expand=True, key=f'settings-found-text-{i}'),
                 ft.OutlinedButton('Use this', on_click=use(item), key=f'settings-found-{i}'),
             ], vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=8))
         self.found_column.controls = rows

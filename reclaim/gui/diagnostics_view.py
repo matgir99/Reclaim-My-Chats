@@ -122,11 +122,11 @@ class DiagnosticsView:
         pill_text.value = label_map.get(check.status, check.status.upper())
         area = DISPLAY_NAMES.get(check.area, check.area)
         lines: list[Any] = [
-            ft.Text(f'{area}: {check.detail}', size=13),
+            ft.Text(f'{area}: {check.detail}', size=13, selectable=True),
         ]
         if check.advice:
             lines.append(ft.Text(check.advice, size=12, italic=True,
-                                 color=ft.Colors.ON_SURFACE_VARIANT))
+                                 color=ft.Colors.ON_SURFACE_VARIANT, selectable=True))
         return ft.Row([
             ft.Container(content=pill_box, width=78, alignment=ft.Alignment(-1, 0)),
             ft.Column(lines, spacing=2, expand=True),
@@ -156,7 +156,7 @@ class DiagnosticsView:
             folder = runs.captured_path.parent
             self.capture_result.controls = [
                 ft.Text(f'Saved capture: {runs.captured_path}', size=12,
-                        expand=True, key='capture-saved'),
+                        selectable=True, expand=True, key='capture-saved'),
                 ft.OutlinedButton('Open folder', icon=ft.Icons.FOLDER_OPEN,
                                   on_click=lambda _: window.open(folder),
                                   key='capture-open-folder'),

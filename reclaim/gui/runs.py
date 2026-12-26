@@ -37,9 +37,9 @@ class Runs:
         self.window = window
         self.progress = ft.ProgressBar(value=0, visible=False, key='run-progress')
         self.current = ft.Text('Ready to sync', size=13, weight=ft.FontWeight.W_500,
-                               key='current-operation')
+                               selectable=True, key='current-operation')
         self.summary = ft.Text('', size=12, color=ft.Colors.ON_SURFACE_VARIANT,
-                               visible=False, key='completion-summary')
+                               visible=False, selectable=True, key='completion-summary')
         self.log = ft.TextField(
             value='', multiline=True, read_only=True, min_lines=5, max_lines=9,
             text_size=12, key='details-log',
@@ -66,7 +66,7 @@ class Runs:
             padding=ft.Padding.symmetric(horizontal=14, vertical=8),
             key='activity-bar',
         )
-        self.login_text = ft.Text('', key='login-banner-text',
+        self.login_text = ft.Text('', selectable=True, key='login-banner-text',
                                   color=ft.Colors.ON_TERTIARY_CONTAINER, expand=True)
         self.bring_browser_button = ft.FilledButton(
             'Bring browser forward', icon=ft.Icons.OPEN_IN_NEW,

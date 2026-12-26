@@ -62,7 +62,7 @@ class DatabaseView:
 
         self.archive_path = ft.Text(
             str(window.database_path() or ''), size=12,
-            color=ft.Colors.ON_SURFACE_VARIANT, key='archive-path',
+            color=ft.Colors.ON_SURFACE_VARIANT, selectable=True, key='archive-path',
         )
         self.total_chats = ft.Text('0', size=22, weight=ft.FontWeight.BOLD, key='db-total-chats')
         self.active_chats = ft.Text('0', size=16, weight=ft.FontWeight.W_600)
@@ -179,7 +179,7 @@ class DatabaseView:
             ft.Row([
                 self.select_all_cb,
                 ft.Row([self.restore_btn, self.delete_btn], spacing=8, tight=True),
-            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN, wrap=True),
             ft.Divider(height=1),
             self.entries_list,
         ], spacing=10), key='archived-deleted-panel')
@@ -187,7 +187,7 @@ class DatabaseView:
     def _build_cleanup_panel(self) -> Any:
         assert ft is not None
         self.dupes_summary = ft.Text('Scanning for duplicate chat folders…', size=13,
-                                     key='dupes-summary')
+                                     selectable=True, key='dupes-summary')
         self.dupes_list = ft.Column([], spacing=4, key='dupes-list')
         self.clean_dupes_btn = ft.FilledButton(
             'Clean up duplicates', icon=ft.Icons.CLEANING_SERVICES,
@@ -212,7 +212,7 @@ class DatabaseView:
         ], spacing=10), key='duplicates-card')
 
         self.compress_summary = ft.Text('Scanning saved provider JSON files…', size=13,
-                                        key='compress-summary')
+                                        selectable=True, key='compress-summary')
         self.compress_now_btn = ft.FilledButton(
             'Compress existing files', icon=ft.Icons.COMPRESS,
             on_click=self._compress_existing, disabled=True, key='compress-existing',
@@ -378,7 +378,7 @@ class DatabaseView:
                     f'· {DISPLAY_NAMES.get(c.provider, c.provider)}: {c.title} — '
                     + ('kept (contains unique branch text)' if c.has_unique_turns
                        else f'{c.stale_dir.name} → {c.keep_dir.name}'),
-                    size=12, color=ft.Colors.ON_SURFACE_VARIANT,
+                    size=12, color=ft.Colors.ON_SURFACE_VARIANT, selectable=True,
                 )
                 for c in self._dupes[:25]
             ]

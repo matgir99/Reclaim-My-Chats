@@ -50,7 +50,7 @@ class _SourceRow:
         self.status = ft.Text(
             'Loading…' if active else inactive_text(name),
             size=11, color=ft.Colors.ON_SURFACE_VARIANT,
-            overflow=ft.TextOverflow.ELLIPSIS, max_lines=1,
+            overflow=ft.TextOverflow.ELLIPSIS, max_lines=1, selectable=True,
             key=f'provider-status-{name}',
         )
         self.sync_btn = ft.TextButton(
@@ -154,7 +154,8 @@ class SyncView:
             for name in DISPLAY_ORDER
         }
         self.subtitle = ft.Text('Loading database status…', size=13,
-                                color=ft.Colors.ON_SURFACE_VARIANT, key='archive-total')
+                                color=ft.Colors.ON_SURFACE_VARIANT, selectable=True,
+                                key='archive-total')
         self.sync_all_btn = ft.FilledButton(
             'Sync all', icon=ft.Icons.SYNC,
             on_click=self._sync_all, key='sync-all',
@@ -176,7 +177,7 @@ class SyncView:
 
     def _build_banners(self) -> None:
         assert ft is not None
-        self.notice_text = ft.Text('', key='notice-text',
+        self.notice_text = ft.Text('', selectable=True, key='notice-text',
                                    color=ft.Colors.ON_ERROR_CONTAINER, expand=True)
         self.notice_actions = ft.Row([], spacing=8, tight=True, key='notice-actions')
         self.notice = ft.Container(
@@ -194,7 +195,7 @@ class SyncView:
             key='notice',
         )
         self.browser_banner_text = ft.Text('', color=ft.Colors.ON_TERTIARY_CONTAINER,
-                                           key='browser-banner-text', expand=True)
+                                           selectable=True, key='browser-banner-text', expand=True)
         self.download_chromium_button = ft.FilledButton(
             f'Download Chromium ({chromium.SIZE})', icon=ft.Icons.DOWNLOAD,
             on_click=self._download_chromium, key='download-chromium',
@@ -217,7 +218,7 @@ class SyncView:
             visible=False,
             key='browser-banner',
         )
-        self.release_notice_text = ft.Text('', key='release-notice-text',
+        self.release_notice_text = ft.Text('', selectable=True, key='release-notice-text',
                                            color=ft.Colors.ON_PRIMARY_CONTAINER, expand=True)
         self.release_open_btn = ft.TextButton('Open release', icon=ft.Icons.OPEN_IN_NEW,
                                               key='release-open-link')
@@ -235,7 +236,7 @@ class SyncView:
             key='release-notice',
         )
         self.offer_text = ft.Text('', color=ft.Colors.ON_SECONDARY_CONTAINER,
-                                  key='offer-banner-text', expand=True)
+                                  selectable=True, key='offer-banner-text', expand=True)
         self.offer_banner = ft.Container(
             content=banner_row(
                 self.offer_text,

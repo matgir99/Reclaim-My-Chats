@@ -35,7 +35,7 @@ class OnboardingView:
             on_click=self._pick_archive, key='setup-browse-archive',
         )
         self.browser_status = ft.Text(browser_status_text(window.root), size=13,
-                                      expand=True, key='setup-chrome-status')
+                                      selectable=True, expand=True, key='setup-chrome-status')
         self.download_chromium_btn = ft.OutlinedButton(
             f'Download Chromium ({chromium.SIZE})', icon=ft.Icons.DOWNLOAD,
             on_click=self._download_chromium, visible=False, key='setup-download-chromium',
@@ -43,7 +43,7 @@ class OnboardingView:
         self.download_progress = ft.ProgressBar(value=0, visible=False,
                                                 key='setup-download-progress')
         self.download_note = ft.Text('', size=12, color=ft.Colors.ON_SURFACE_VARIANT,
-                                     visible=False, key='setup-download-note')
+                                     visible=False, selectable=True, key='setup-download-note')
         self.provider_switches: dict[str, Any] = {
             name: ft.Switch(
                 label=DISPLAY_NAMES[name],
@@ -200,7 +200,7 @@ class OnboardingView:
                 content=ft.Row([
                     ft.Text(f'{item.database} · {item.chats:,} chats{login}',
                             size=12, color=ft.Colors.ON_PRIMARY_CONTAINER,
-                            expand=True, key=f'setup-found-text-{i}'),
+                            selectable=True, expand=True, key=f'setup-found-text-{i}'),
                     ft.FilledButton('Use this', on_click=use(item), key=f'setup-found-{i}'),
                 ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             ))

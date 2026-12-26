@@ -182,7 +182,8 @@ class ReclaimWindow:
         self._nav_items['sync'].set_selected(True)
 
         self.sidebar_total = ft.Text('0 chats saved', size=11,
-                                     color=ft.Colors.ON_SURFACE_VARIANT, key='sidebar-total')
+                                     color=ft.Colors.ON_SURFACE_VARIANT, selectable=True,
+                                     key='sidebar-total')
         sidebar = self._build_sidebar()
         content_host = ft.Container(
             content=ft.Column(list(self._views.values()), expand=True),
@@ -193,11 +194,8 @@ class ReclaimWindow:
             [sidebar, ft.VerticalDivider(width=1, thickness=1), content_host],
             spacing=0, expand=True, key='app-shell',
         )
-        page.add(ft.SelectionArea(
-            content=ft.Container(
-                content=ft.Column([self.onboarding.root, self.shell], spacing=0, expand=True),
-                expand=True,
-            ),
+        page.add(ft.Container(
+            content=ft.Column([self.onboarding.root, self.shell], spacing=0, expand=True),
             expand=True,
         ))
         self.settings_view.load_values()
@@ -208,7 +206,7 @@ class ReclaimWindow:
         ver = releases.app_version()
         self.version_text = ft.Text(
             ver if ver == 'dev' else f'v{ver}', size=11,
-            color=ft.Colors.ON_SURFACE_VARIANT, key='app-version',
+            color=ft.Colors.ON_SURFACE_VARIANT, selectable=True, key='app-version',
         )
         brand = ft.Row([
             brand_badge('reclaim', size=32, key='sidebar-app-icon'),
