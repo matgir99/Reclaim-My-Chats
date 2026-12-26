@@ -544,6 +544,83 @@ class TestEngine(unittest.TestCase):
             self.assertEqual(observed['chrome'], '/custom/chrome')
             self.assertTrue(any(e.kind == 'stopped' and e.provider == 'kimi' for e in events))
 
+    def test_browser_launch_args_and_two_step_cdp_bounds(self):
+        self.assertIn('--window-position=100,100', browser.LAUNCH_ARGS)
+        self.assertFalse(any('-3000' in arg for arg in browser.LAUNCH_ARGS))
+
+        calls: list[tuple[str, dict | None]] = []
+        detached = [0]
+
+        class _CDP:
+            def send(self, method, params=None):
+                calls.append((method, params))
+                if method == 'Browser.getWindowForTarget':
+                    return {'windowId': 7}
+                return {}
+
+            def detach(self):
+                detached[0] += 1
+
+        class _Ctx:
+            def new_cdp_session(self, page):
+                return _CDP()
+
+        page = type('_P', (), {'context': _Ctx()})()
+        browser.set_window_bounds(page, state='normal', left=100, top=100)
+        self.assertEqual(calls, [
+            ('Browser.getWindowForTarget', None),
+            ('Browser.setWindowBounds', {'windowId': 7, 'bounds': {'windowState': 'normal'}}),
+            ('Browser.setWindowBounds', {'windowId': 7, 'bounds': {'left': 100, 'top': 100}}),
+        ])
+        self.assertEqual(detached[0], 1)
+
+        calls.clear()
+        browser.set_window_bounds(page, state='minimized', left=100, top=100)
+        self.assertEqual(calls, [
+            ('Browser.getWindowForTarget', None),
+            ('Browser.setWindowBounds', {'windowId': 7, 'bounds': {'windowState': 'minimized'}}),
+        ])
+        self.assertEqual(detached[0], 2)
+
+        order: list[str] = []
+
+        class _FocusPage:
+            def bring_to_front(self):
+                order.append('front')
+
+        with patch.object(browser, 'set_window_bounds', side_effect=lambda *a, **kw: order.append('bounds')):
+            self.assertTrue(browser._focus_page(_FocusPage()))
+        self.assertEqual(order, ['bounds', 'front'])
+
+    def test_launch_minimizes_window_only_when_headed(self):
+        fake_page = object()
+
+        class _FakeCtx:
+            pages = (fake_page,)
+
+            def new_page(self):
+                return fake_page
+
+        class _FakeChromium:
+            executable_path = '/missing/chrome'
+
+            def launch_persistent_context(self, **kwargs):
+                return _FakeCtx()
+
+        fake_pw = type('_PW', (), {'chromium': _FakeChromium()})()
+        with tempfile.TemporaryDirectory() as tmp:
+            prof = Path(tmp) / 'profile'
+            with (patch.object(browser, 'find_chrome', return_value='/usr/bin/chrome'),
+                  patch.object(browser, 'configured_chrome', return_value=None),
+                  patch.object(browser, 'set_window_bounds') as bounds,
+                  patch('reclaim.core.browser.emit')):
+                browser.launch(fake_pw, headless=False, profile_dir=prof)
+                bounds.assert_called_once_with(fake_page, state='minimized')
+                bounds.reset_mock()
+                browser.launch(fake_pw, headless=True, profile_dir=prof)
+                bounds.assert_not_called()
+            browser.clear_active_page()
+
 
 if __name__ == '__main__':
     unittest.main()

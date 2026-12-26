@@ -528,7 +528,7 @@ class SyncView:
             else:
                 sandboxed = browser.flatpak_browser()
                 found = (f'{sandboxed} is installed as a Flatpak, which this app cannot use.'
-                         if sandboxed else 'No Chrome or Chromium browser was found.')
+                         if sandboxed else 'No Chromium-based browser was found.')
                 self.browser_banner_text.value = (
                     f'{found} Cloud services need a browser — download Chromium or choose an '
                     'installed browser in Settings.'

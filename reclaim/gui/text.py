@@ -232,9 +232,7 @@ def browser_status_text(root: Path) -> str:
     except config.SettingsError:
         chrome = None
     if chrome:
-        basename = chrome.replace('\\', '/').rsplit('/', 1)[-1].lower()
-        label = 'Microsoft Edge' if basename.startswith('msedge') else 'Chrome'
-        return f'{label} detected: {chrome}'
+        return f'{browser.browser_label(chrome)} detected: {chrome}'
     bundled = browser.find_playwright_chromium()
     if bundled:
         return f'Playwright Chromium detected: {bundled}'
@@ -242,4 +240,5 @@ def browser_status_text(root: Path) -> str:
     if sandboxed:
         return (f'{sandboxed} is installed as a Flatpak, which this app cannot use. '
                 'Download Chromium here, install Chrome, or enter a browser path below.')
-    return 'No Chrome or Chromium found. Download Chromium here or enter a browser path below.'
+    return ('No Chromium-based browser found (Chrome, Edge, Brave, Vivaldi, or Chromium). '
+            'Download Chromium here or enter a browser path below.')

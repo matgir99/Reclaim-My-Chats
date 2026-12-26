@@ -991,6 +991,17 @@ class TestGuiModuleExports(unittest.TestCase):
             self.assertIn('Configured browser not found', text)
             self.assertIn(missing, text)
 
+    def test_browser_status_text_labels_non_chrome_chromium_browsers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for exe, expected in (
+                ('/opt/brave/brave-browser', 'Brave detected: /opt/brave/brave-browser'),
+                ('/opt/vivaldi/vivaldi', 'Vivaldi detected: /opt/vivaldi/vivaldi'),
+                (r'C:\Edge\msedge.exe', r'Microsoft Edge detected: C:\Edge\msedge.exe'),
+            ):
+                with patch.object(browser, 'find_chrome', return_value=exe):
+                    self.assertEqual(gui_text.browser_status_text(root), expected)
+
     def test_offer_banner_and_decided_skip_uninstalled_local_agents(self):
         import asyncio
 

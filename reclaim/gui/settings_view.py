@@ -72,8 +72,8 @@ class SettingsView:
             on_click=self._download_chromium, visible=False, key='settings-download-chromium',
         )
         self.chrome_field = ft.TextField(
-            label='Custom Chrome or Chromium path (optional)',
-            hint_text='Leave blank for automatic detection',
+            label='Custom Chromium browser path (optional)',
+            hint_text='Chrome, Edge, Brave, Vivaldi, or Chromium — leave blank for auto-detection',
             expand=True, on_change=self._mark_dirty, key='settings-chrome-path',
         )
         self.timeout_field = ft.TextField(

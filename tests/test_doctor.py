@@ -177,6 +177,30 @@ class TestDoctor(unittest.TestCase):
             existing.remove(local_chrome)
             self.assertEqual(doctor.browser.find_chrome(self.root), edge)
 
+    def test_find_chrome_falls_back_to_brave_and_vivaldi_and_labels_browsers(self):
+        brave = str(self.root / 'BraveSoftware' / 'Brave-Browser' / 'Application' / 'brave.exe')
+        vivaldi = str(self.root / 'Vivaldi' / 'Application' / 'vivaldi.exe')
+        existing = {brave, vivaldi}
+
+        def fake_exists(path_obj: Path) -> bool:
+            return str(path_obj) in existing
+
+        with (patch.dict(os.environ, {'LOCALAPPDATA': str(self.root), 'RECLAIM_CHROME_PATH': ''},
+                         clear=False),
+              patch.object(doctor.browser, '_is_windows', return_value=True),
+              patch.object(doctor.browser.Path, 'exists', autospec=True, side_effect=fake_exists),
+              patch.object(doctor.browser.shutil, 'which', return_value=None)):
+            self.assertEqual(doctor.browser.find_chrome(self.root), brave)
+            existing.remove(brave)
+            self.assertEqual(doctor.browser.find_chrome(self.root), vivaldi)
+
+        self.assertEqual(doctor.browser.browser_label(r'C:\Edge\msedge.exe'), 'Microsoft Edge')
+        self.assertEqual(doctor.browser.browser_label('/usr/bin/microsoft-edge'), 'Microsoft Edge')
+        self.assertEqual(doctor.browser.browser_label(brave), 'Brave')
+        self.assertEqual(doctor.browser.browser_label(vivaldi), 'Vivaldi')
+        self.assertEqual(doctor.browser.browser_label('/usr/bin/chromium'), 'Chromium')
+        self.assertEqual(doctor.browser.browser_label('/usr/bin/google-chrome'), 'Chrome')
+
     def test_database_locks_and_synced_login_data(self):
         db = self.root / 'chats'
         write_chat(Chat(id='a', title='A', source_url='', provider='test',
