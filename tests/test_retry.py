@@ -168,6 +168,43 @@ class TestRetry(unittest.TestCase):
         self.assertEqual(html_cm.exception.status, 403)
         self.assertEqual(html_cm.exception.detail, '')
 
+    def test_fetch_binary_retries_transient_5xx_once(self):
+        class _Resp:
+            def __init__(self, status_code):
+                self.status = status_code
+
+        class _FakePage:
+            def __init__(self, queue):
+                self.queue = list(queue)
+                self.request = self
+                self.calls = 0
+
+            def get(self, _url, timeout=0):
+                self.calls += 1
+                return _Resp(self.queue.pop(0))
+
+        page = _FakePage([503, 200])
+        with patch.object(retry.time, 'sleep') as sleep:
+            resp = retry.fetch_binary(page, 'https://files.test/a')
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(page.calls, 2)
+        sleep.assert_called_once_with(1.0)
+
+    def test_send_stops_when_cancellation_is_requested(self):
+        import threading
+        from reclaim.core import engine
+
+        stop = threading.Event()
+
+        def call():
+            stop.set()
+            return status(429, '60')
+
+        with engine.stoppable(stop), patch.object(retry.time, 'sleep') as sleep:
+            with self.assertRaisesRegex(retry.RequestFailed, 'stopped by user'):
+                retry.send(call, what='Test GET')
+        sleep.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

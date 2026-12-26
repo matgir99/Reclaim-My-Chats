@@ -58,6 +58,7 @@ window.__msRpc = async function(rpcName, payload) {
     const resp = await fetch(url, {
         method: 'POST', credentials: 'include',
         headers, body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(60000),
     });
     const text = await resp.text();
     return {status: resp.status, len: text.length, text,

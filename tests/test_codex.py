@@ -355,6 +355,21 @@ class TestCodex(unittest.TestCase):
         self.assertIn(empty_id, [r.id for r in codex.SPEC.listing(codex.SPEC.open(None))])
         self.assertIn('Looks safe.', self.md('Home Build', 'Guardian review'))
 
+    def test_a_thought_only_thread_is_skipped_and_rejected_by_read_chat(self):
+        thought_id = '01a10000-0000-7000-8000-00000000000f'
+        day = self.root / 'sessions' / '2026' / '11' / '03'
+        rollout = day / f'rollout-2026-11-03T09-00-00-{thought_id}.jsonl.zst'
+        write(rollout, [
+            meta(thought_id, '/home/u/Home Build'),
+            item('Reasoning', 1, summary_text=[], raw_content=[]),
+        ], compress=True)
+        refs = codex.SPEC.listing(codex.SPEC.open(None))
+        self.assertNotIn(thought_id, [r.id for r in refs])
+        thread = codex.Thread(id=thought_id, files=[rollout], title='Thoughts',
+                              project='Home Build', updated_at='1')
+        with self.assertRaisesRegex(RuntimeError, 'has no messages to save'):
+            codex.read_chat(thread)
+
 
 if __name__ == '__main__':
     unittest.main()

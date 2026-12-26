@@ -17,7 +17,7 @@ from unittest.mock import Mock, patch
 
 from reclaim.core import browser, engine, render
 from reclaim.core.batchexecute import decode_response
-from reclaim.core.events import ProgressEvent
+from reclaim.core.events import ProgressEvent, routed
 from reclaim.core.writer import write_chat
 from reclaim.providers import chatgpt, chatgpt_import, claude, deepseek, googlegemini, kimi
 
@@ -759,9 +759,11 @@ class TestChatGPTUpstreamDec2026(unittest.TestCase):
             return None, {'status': 'error', 'error_code': 'ace_pod_expired'}
 
         missed = []
+        events: list[ProgressEvent] = []
         with (patch.object(chatgpt, '_get', return_value=conv),
               patch.object(chatgpt, '_download_sandbox', side_effect=fake_sandbox),
-              patch.object(engine, 'missed', side_effect=lambda p, what: missed.append((p, what)))):
+              patch.object(engine, 'missed', side_effect=lambda p, what: missed.append((p, what))),
+              routed(events.append)):
             chat, _ = chatgpt.fetch_conversation(object(), 'tok', 'conv-42')
 
         self.assertEqual(len(calls), 3)
@@ -772,7 +774,10 @@ class TestChatGPTUpstreamDec2026(unittest.TestCase):
         self.assertNotIn('sandbox:/mnt/data/chart.png', reply.text)
         self.assertEqual([a.filename for a in reply.attachments], ['summary (1).csv'])
         self.assertEqual(reply.attachments[0].data, csv_data)
-        self.assertEqual(missed, [('chatgpt', 'generated file gone.pdf (ace_pod_expired)')])
+        self.assertEqual(missed, [])
+        warnings = [e.message for e in events if e.kind == 'warning']
+        self.assertEqual(len(warnings), 1)
+        self.assertIn('generated file gone.pdf (ace_pod_expired)', warnings[0])
 
     def test_googlegemini_signed_out_redirects_to_signin_and_waits(self):
         class _Page:

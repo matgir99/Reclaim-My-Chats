@@ -85,7 +85,8 @@ def get_session_token(page) -> str:
     own /api/auth/session). Raises when there is no logged-in session."""
     data = page.evaluate("""async () => {
         try {
-            const r = await fetch('/api/auth/session', {credentials: 'include'});
+            const r = await fetch('/api/auth/session',
+                                  {credentials: 'include', signal: AbortSignal.timeout(60000)});
             return {status: r.status, text: await r.text()};
         } catch (e) { return {status: 0, text: String(e)}; }
     }""")
@@ -240,6 +241,10 @@ _ASSET_RE = re.compile(r'(?:file-service|sediment)://(file[-_][A-Za-z0-9-]+)')
 _SANDBOX_LINK_RE = re.compile(
     r'(!?)\[[^\]\n]*\]\((sandbox:(/mnt/data/(?:[^()"\s]+| (?!")|\([^()"\n]*\))+))'
     r'(?:\s+"[^"\n]*")?\)')
+_FENCE_RE = re.compile(r'(?m)^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$', re.DOTALL)
+_PERMANENT_FILE_ERRORS = frozenset({
+    'ace_pod_expired', 'file_not_found', 'not_found', 'sediment_pointer_not_found',
+})
 
 
 def _is_image_bytes(blob: bytes) -> bool:
@@ -296,7 +301,7 @@ def _download_signed(page, token: str, meta_url: str) -> tuple[bytes | None, dic
     if meta.get('status') != 'success' or not meta.get('download_url'):
         return None, meta
     try:
-        blob = page.request.get(meta['download_url'], timeout=120000)
+        blob = retry.fetch_binary(page, meta['download_url'], timeout=120000)
         if blob.status == 200:
             body = blob.body()
             if body:
@@ -348,7 +353,9 @@ def _warn_unavailable(title: str, unavailable: list[str]) -> None:
 
 
 def _record_missing_file(what: str, info: dict, unavailable: list[str] | None) -> None:
-    if info.get('error_status') == 404 and unavailable is not None:
+    code = str(info.get('error_code') or '').lower()
+    permanent = info.get('error_status') == 404 or code in _PERMANENT_FILE_ERRORS
+    if permanent and unavailable is not None:
         unavailable.append(what)
     else:
         engine.missed(PROVIDER, what)
@@ -383,36 +390,52 @@ def _add_files(page, token: str, turn: Turn, node: dict, asset_ids: list[str],
             data=blob, description=name))
 
 
+def _fenced_spans(text: str) -> list[tuple[int, int]]:
+    return [m.span() for m in _FENCE_RE.finditer(text)]
+
+
+def _in_spans(pos: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start <= pos < end for start, end in spans)
+
+
+def _strip_sandbox_image_links(text: str, raw_links: list[str]) -> str:
+    for raw_link in raw_links:
+        text = text.replace(raw_link, '')
+    return re.sub(r'\n{3,}', '\n\n', text).strip('\n')
+
+
 def _add_sandbox_files(page, token: str, conv_id: str, turn: Turn, node: dict,
                        *, unavailable: list[str] | None = None) -> None:
     """Download images and files code interpreter wrote to `sandbox:/mnt/data/...`."""
-    matches = list(_SANDBOX_LINK_RE.finditer(turn.text))
+    spans = _fenced_spans(turn.text)
+    matches = [m for m in _SANDBOX_LINK_RE.finditer(turn.text) if not _in_spans(m.start(), spans)]
     if not matches:
         return
     msg_id = (node.get('message') or {}).get('id') or node.get('id') or ''
     if not msg_id:
         return
-    seen: set[str] = set()
+    by_path: dict[str, list[re.Match]] = {}
     for match in matches:
-        is_img_link, sandbox_path = bool(match.group(1)), match.group(3)
-        if sandbox_path in seen:
-            continue
-        seen.add(sandbox_path)
+        by_path.setdefault(match.group(3), []).append(match)
+    to_strip: list[str] = []
+    for sandbox_path, group in by_path.items():
         fallback = sandbox_path.rsplit('/', 1)[-1] or 'generated_file'
         blob, info = _download_sandbox(page, token, conv_id, msg_id, sandbox_path)
         if blob is None:
             _record_missing_file(f'generated file {fallback}{_why(info)}', info, unavailable)
             continue
         mime = (info.get('mime_type') or '').split(';', 1)[0].strip().lower()
-        if is_img_link or _is_image_download(blob, mime):
+        img_links = [m.group(0) for m in group if m.group(1)]
+        if img_links:
             turn.images.append(blob)
-            if is_img_link:
-                turn.text = turn.text.replace(match.group(0), '').strip()
+            to_strip.extend(img_links)
             continue
         name = info.get('file_name') or fallback
+        kind = 'image' if (_is_image_download(blob, mime) or _IMG_EXT.search(name)) else 'document'
         turn.attachments.append(Attachment(
-            filename=name, kind='image' if _IMG_EXT.search(name) else 'document',
-            data=blob, description=name))
+            filename=name, kind=kind, data=blob, description=name))
+    if to_strip:
+        turn.text = _strip_sandbox_image_links(turn.text, to_strip)
 
 
 def fetch_conversation(page, token: str, conv_id: str, title: str = '') -> tuple[Chat, dict]:

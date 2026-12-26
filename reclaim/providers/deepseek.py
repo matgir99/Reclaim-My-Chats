@@ -318,7 +318,7 @@ def materialize_attachments(page, chat: Chat, timeout_ms: int = 60000) -> int:
 def _download_attachment(page, att: Attachment, timeout_ms: int) -> str:
     """Fill `att.data` from its signed link; '' when done, else what went wrong."""
     try:
-        resp = page.request.get(att.source_url, timeout=timeout_ms)
+        resp = retry.fetch_binary(page, att.source_url, timeout=timeout_ms)
         if resp.status != 200:
             return f'HTTP {resp.status}'
         body = resp.body()

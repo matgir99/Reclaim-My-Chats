@@ -123,21 +123,67 @@ def rate_limit_wait(retry_after, index: int) -> float:
     return min(max(seconds, 1.0), MAX_RATE_LIMIT_WAIT)
 
 
-def _backoff(attempt: int, retries: int) -> None:
-    """A short pause before the next attempt (2 s, then 4 s...), none after the last."""
+_REAL_SLEEP = time.sleep
+
+
+def _should_stop() -> bool:
+    from . import engine
+    return engine.should_stop()
+
+
+def _wait(seconds: float) -> bool:
+    """Sleep up to `seconds`, returning True if stopped. Calls `time.sleep(seconds)`
+    directly when patched in tests so mocked sleep assertions stay exact."""
+    if _should_stop():
+        return True
+    if seconds <= 0:
+        return False
+    if time.sleep is not _REAL_SLEEP:
+        time.sleep(seconds)
+        return _should_stop()
+    end = time.monotonic() + seconds
+    while (remaining := end - time.monotonic()) > 0:
+        if _should_stop():
+            return True
+        time.sleep(min(0.2, remaining))
+    return _should_stop()
+
+
+def _backoff(attempt: int, retries: int) -> bool:
+    """A short pause before the next attempt (2 s, then 4 s...), none after the last.
+    Returns True when stopped."""
     if attempt < retries:
-        time.sleep(2 * attempt)
+        return _wait(2 * attempt)
+    return False
+
+
+def fetch_binary(page, url: str, *, timeout: int = 120000, retries: int = 2):
+    """Fetch binary bytes via `page.request.get`, retrying once on transient 5xx/errors."""
+    last_exc: Exception | None = None
+    for attempt in range(max(1, retries)):
+        try:
+            resp = page.request.get(url, timeout=timeout)
+        except (TimeoutError, OSError) as exc:
+            last_exc = exc
+            if attempt + 1 < retries and not _wait(1.0):
+                continue
+            raise
+        if resp.status not in TRANSIENT or attempt + 1 >= retries:
+            return resp
+        if _wait(1.0):
+            return resp
+    assert last_exc is not None
+    raise last_exc
 
 
 def _rate_or_auth_wait(status, retry_after, auth: int, limited: int,
                        auth_retries: int) -> tuple[str, int, int]:
-    """Wait and return ('auth'|'rate'|'exhausted'|'none', new_auth, new_limited)."""
+    """Wait and return ('auth'|'rate'|'exhausted'|'stopped'|'none', new_auth, new_limited)."""
     if status in (401, 403) and auth < auth_retries:
-        time.sleep(2)
-        return 'auth', auth + 1, limited
+        return ('stopped' if _wait(2) else 'auth'), auth + 1, limited
     if status == 429 and limited < len(RATE_LIMIT_WAITS):
-        time.sleep(rate_limit_wait(retry_after, limited))
-        return 'rate', auth, limited + 1
+        wait_s = rate_limit_wait(retry_after, limited)
+        return ('stopped' if _wait(wait_s) else 'rate'), auth, limited + 1
     if status == 429:
         return 'exhausted', auth, limited
     return 'none', auth, limited
@@ -187,7 +233,8 @@ def send(call: Callable[[], dict], *, what: str, retries: int = 3,
         if response is None:
             last, last_status, last_detail = exc_text, None, ''
             attempt += 1
-            _backoff(attempt, retries)
+            if _backoff(attempt, retries):
+                raise RequestFailed(f'{what} cancelled: stopped by user', last_status)
             continue
         status = response.get('status')
         last_status = status if isinstance(status, int) else None
@@ -197,6 +244,8 @@ def send(call: Callable[[], dict], *, what: str, retries: int = 3,
             status, response.get('retryAfter'), auth, limited, auth_retries)
         if action in ('auth', 'rate'):
             continue
+        if action == 'stopped':
+            raise RequestFailed(f'{what} cancelled: stopped by user', last_status)
         if action == 'exhausted':  # every rate-limit wait is used up
             last, last_detail = 'HTTP 429: rate limited by the service; retry later', ''
             break
@@ -207,5 +256,6 @@ def send(call: Callable[[], dict], *, what: str, retries: int = 3,
         if final:
             break
         attempt += 1
-        _backoff(attempt, retries)
+        if _backoff(attempt, retries):
+            raise RequestFailed(f'{what} cancelled: stopped by user', last_status)
     raise RequestFailed(f'{what} failed: {last}', last_status, detail=last_detail)

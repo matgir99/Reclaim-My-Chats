@@ -374,7 +374,7 @@ def read_chat(session: Session) -> tuple[Chat, dict]:
               else f'{WHO}, session {session.id}')
     chat = Chat(id=session.id, title=session.title, source_url=source,
                 turns=transcript.turns(), provider=PROVIDER, project=session.project)
-    if not chat.turns:
+    if not chat.visible_turns():
         raise RuntimeError('the session has no messages to save')
     meta = {'id': session.id, 'cwd': session.cwd, 'parent': session.parent or None,
             'file': session.path.name,

@@ -61,7 +61,10 @@ class TestMissedFiles(unittest.TestCase):
             (chat, _), warned = warnings_of(
                 lambda: chatgpt.fetch_conversation(None, 'token', 'synthetic'))
         self.assertIn('[attachment could not be downloaded]', chat.turns[0].text)
-        self.assertEqual(warned, ['could not save attachment notes.pdf (file_not_found)'])
+        self.assertEqual(warned, [(
+            'could not save attachment notes.pdf (file_not_found); '
+            'the service reported the file as not found, so the chat was saved without it'
+        )])
 
     def test_chatgpt_download_keeps_the_reason(self):
         meta = {'status': 'success', 'download_url': 'https://files.test/a'}
@@ -233,6 +236,76 @@ class TestMissedFiles(unittest.TestCase):
             self.assertEqual(len(warnings), 1)
             self.assertIn('HTTP 403: Asset access denied', warnings[0])
             self.assertNotIn('login was refused', warnings[0].lower())
+
+    def test_chatgpt_ace_pod_expired_warns_once_without_retry(self):
+        node = {'id': 'one', 'message': {
+            'id': 'msg-1', 'author': {'role': 'assistant'},
+            'content': {'content_type': 'text',
+                        'parts': ['[Download](sandbox:/mnt/data/out.csv)']}}}
+        conversation = {'title': 'Expired Pod', 'mapping': {'one': node}, 'current_node': 'one'}
+
+        def fake_get(_page, _token, url):
+            if '/interpreter/download' in url:
+                return {'status': 'error', 'error_code': 'ace_pod_expired'}
+            return conversation
+
+        events: list[ProgressEvent] = []
+        session = SimpleNamespace(page=object(), token='tok', project_names={})
+        refs = [engine.ChatRef(id='c4', title='Expired Pod', updated_at='2026-01-01')]
+        with (TemporaryDirectory() as tmp,
+              patch.object(chatgpt, '_get', side_effect=fake_get),
+              patch.object(engine.time, 'sleep'),
+              routed(events.append)):
+            out_dir = Path(tmp)
+            engine.download(chatgpt.SPEC, session, refs, out_dir,
+                            skip_unchanged=True, save_raw=False)
+            warnings = [e.message for e in events if e.kind == 'warning']
+            self.assertEqual(len(warnings), 1)
+            self.assertIn('ace_pod_expired', warnings[0])
+            self.assertNotIn('1 of 3', warnings[0])
+            events.clear()
+            engine.download(chatgpt.SPEC, session, refs, out_dir,
+                            skip_unchanged=True, save_raw=False)
+            self.assertEqual([e.kind for e in events], ['chat_started', 'chat_skipped'])
+
+    def test_chatgpt_sandbox_links_preserve_names_strip_dups_and_ignore_fences(self):
+        text = (
+            'Here is a chart:\n\n'
+            '![plot](sandbox:/mnt/data/plot.png)\n\n'
+            '![plot](sandbox:/mnt/data/plot.png)\n\n'
+            '[chart.png](sandbox:/mnt/data/chart.png)\n\n'
+            '```markdown\n![example](sandbox:/mnt/data/code.png)\n```'
+        )
+        node = {'id': 'one', 'message': {
+            'id': 'msg-2', 'author': {'role': 'assistant'},
+            'content': {'content_type': 'text', 'parts': [text]}}}
+        conversation = {'title': 'Sandbox Links', 'mapping': {'one': node}, 'current_node': 'one'}
+        called_paths: list[str] = []
+
+        def fake_dl(_page, _token, _cid, _mid, path):
+            called_paths.append(path)
+            return PNG, {'status': 'success', 'mime_type': 'image/png',
+                         'file_name': path.rsplit('/', 1)[-1]}
+
+        with (patch.object(chatgpt, '_get', return_value=conversation),
+              patch.object(chatgpt, '_download_sandbox', side_effect=fake_dl)):
+            chat, _ = chatgpt.fetch_conversation(None, 'tok', 'c5')
+        self.assertEqual(called_paths, ['/mnt/data/plot.png', '/mnt/data/chart.png'])
+        self.assertEqual(len(chat.turns[0].images), 1)
+        self.assertEqual([(a.filename, a.kind) for a in chat.turns[0].attachments],
+                         [('chart.png', 'image')])
+        self.assertNotIn('sandbox:/mnt/data/plot.png', chat.turns[0].text)
+        self.assertIn('![example](sandbox:/mnt/data/code.png)', chat.turns[0].text)
+
+    def test_claude_resolves_relative_preview_url(self):
+        data = {'chat_messages': [{
+            'uuid': 'm1', 'sender': 'human', 'text': 'Look', 'content': [],
+            'files': [{'file_name': 'rel.png', 'preview_url': '/api/files/rel.png'}]}],
+            'current_leaf_message_uuid': 'm1'}
+        page = _Page({'https://claude.ai/api/files/rel.png': _Response(200, PNG)})
+        with patch.object(claude, '_get', return_value=data):
+            chat, _ = claude.fetch_conversation(page, 'org', 'c1')
+        self.assertEqual(chat.turns[0].attachments[0].data, PNG)
 
 
 if __name__ == '__main__':

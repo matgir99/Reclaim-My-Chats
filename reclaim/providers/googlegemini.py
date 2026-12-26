@@ -48,6 +48,7 @@ RPC_JS = """window.__ggRpc = async function(a) {
         method: 'POST', credentials: 'include',
         headers: {'content-type': 'application/x-www-form-urlencoded;charset=UTF-8'},
         body: form.toString(),
+        signal: AbortSignal.timeout(60000),
     });
     const text = await resp.text();
     return {status: resp.status, text, retryAfter: resp.headers.get('retry-after')};
@@ -106,22 +107,6 @@ def ensure_logged_in(page) -> dict:
         tokens = browser.wait_for_login(page, PROVIDER, 'Google',
                                         lambda: _page_tokens(page))
     return tokens
-
-
-def init_session(page) -> dict:
-    """Load /app, extract the fresh tokens, inject the RPC helper."""
-    page.goto(APP_URL, wait_until='domcontentloaded', timeout=60000)
-    time.sleep(2)
-    tokens = _page_tokens(page)
-    if not tokens:
-        with contextlib.suppress(Exception):
-            page.reload(wait_until='domcontentloaded', timeout=60000)
-        time.sleep(3)
-        tokens = _page_tokens(page)
-    if not tokens:
-        raise RuntimeError('no SNlM0e token in /app HTML (shape changed '
-                           'or not logged in?)')
-    return _prepare_rpc(page, tokens)
 
 
 def rpc_call(page, tokens: dict, rpcid: str, payload, reqid: int,

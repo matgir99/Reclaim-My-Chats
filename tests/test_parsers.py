@@ -255,7 +255,11 @@ class TestWriter(unittest.TestCase):
         self.assertEqual(img_ext(b'\x89PNG\r\n'), '.png')
         self.assertEqual(img_ext(b'\xff\xd8\xff\xe0'), '.jpg')
         self.assertEqual(img_ext(b'GIF89a'), '.gif')
+        self.assertEqual(img_ext(b'RIFF\x00\x00\x00\x00WEBP'), '.webp')
+        self.assertEqual(img_ext(b'RIFF\x00\x00\x00\x00WAVEfmt '), '.bin')
         self.assertEqual(img_ext(b'???'), '.bin')
+        from reclaim.core.writer import sanitize_filename
+        self.assertEqual(sanitize_filename('CON .txt'), '_CON .txt')
 
     def test_error_and_thought_notes(self):
         chat = Chat(id='x2', title='Notes', source_url='https://x',

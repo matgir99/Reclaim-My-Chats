@@ -182,7 +182,7 @@ def _version(files: list[Path], row: dict) -> str:
 
 
 def _has_turns(files: list[Path], agent_path: str) -> bool:
-    """True as soon as any completed item in `files` produces a turn."""
+    """True as soon as any completed item in `files` produces a visible turn."""
     transcript = ThreadTranscript()
     state = {'complete': True}
     for path in files:
@@ -190,7 +190,7 @@ def _has_turns(files: list[Path], agent_path: str) -> bool:
             item = _item(record, agent_path)
             if item is not None:
                 transcript.add(item)
-                if transcript.turns():
+                if any(not t.thought for t in transcript.turns()):
                     return True
     return False
 
@@ -429,11 +429,6 @@ def told(parent: Thread) -> dict[str, list[str]]:
     return dict(messages)
 
 
-def sent_to(parent: Thread, agent_path: str) -> list[str]:
-    """What `parent` told the subagent at `agent_path`, in order."""
-    return told(parent).get(_agent_name(agent_path), [])
-
-
 def _fill_tasks(found: list[dict], parent: Thread | None, agent_path: str,
                 messages: dict[str, list[str]] | None) -> None:
     """Gives each message the parent sent this subagent its text."""
@@ -474,7 +469,7 @@ def read_chat(thread: Thread, parent: Thread | None = None,
               else f'{WHO}, thread {thread.id}')
     chat = Chat(id=thread.id, title=title or '(untitled)', source_url=source,
                 turns=transcript.turns(), provider=PROVIDER, project=thread.project)
-    if not chat.turns:
+    if not chat.visible_turns():
         raise RuntimeError('the thread has no messages to save')
     raw = {'thread': {'id': thread.id, 'cwd': thread.cwd, 'archived': thread.archived,
                       'parent': thread.parent or None,
@@ -507,7 +502,7 @@ class Codex(engine.Provider):
 
     def _threads(self, s) -> list[Thread]:
         if s.threads is None:
-            s.threads = list_threads(s.root, FileCache('codex-threads'))
+            s.threads = list_threads(s.root, FileCache('codex-threads', version=2))
         return s.threads
 
     def listing_text(self) -> str:
