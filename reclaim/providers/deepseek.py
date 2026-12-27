@@ -54,13 +54,30 @@ _GET_JS = """async (args) => {
 }"""
 
 
+# DeepSeek answers a refused login with HTTP 200 and one of these envelope codes:
+# no token, and a token that is invalid or has ended.
+_LOGIN_REFUSED = (40002, 40003)
+
+
+def _login_status(page) -> int:
+    """200 when DeepSeek accepts the page's token, 401 when it refuses it."""
+    url = BASE_URL + 'api/v0/chat_session/fetch_page?lte_cursor.pinned=true'
+    response = page.evaluate(_GET_JS, {'url': url})
+    if response['status'] != 200:
+        return response['status']
+    code = json.loads(response['text']).get('code')
+    if code in _LOGIN_REFUSED:
+        return 401
+    return 200 if code == 0 else 500
+
+
 def ensure_logged_in(page):
-    """Open DeepSeek and, when the page holds no login token, ask the user to
-    log in in the browser window and wait for one."""
+    """Open DeepSeek and, when the page holds no login token or one DeepSeek
+    refuses, ask the user to log in in the browser window and wait for one."""
     browser.open_login_page(page, BASE_URL)
     time.sleep(3)
-    browser.wait_for_login(page, PROVIDER, 'DeepSeek',
-                           lambda: bool(page.evaluate(_HAS_TOKEN_JS)))
+    browser.wait_for_login(page, PROVIDER, 'DeepSeek', browser.LoginProbe(
+        lambda: bool(page.evaluate(_HAS_TOKEN_JS)), lambda _: _login_status(page)))
 
 
 # DeepSeek answers HTTP 200 for a chat that does not exist, with this error in
