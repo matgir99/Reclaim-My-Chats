@@ -20,7 +20,7 @@ Reclaim My Chats uses a left-sidebar desktop shell with four focused views
   inline prompt with **Bring browser forward**.
 - **Preview & safety review:** **Preview changes** scans without writing and
   opens **Changes found** (*Apply selected* / *Apply all*) when updates exist, or
-  marks rows *Up to date* when nothing changed. If a normal **Sync** trips the
+  marks rows *Synced* when nothing changed. If a normal **Sync** trips the
   mass-change safety brake, the window automatically opens **Review held moves**
   so you can approve or keep folders in place.
 - **Per-source overflow menu (`⋯`):** *Preview changes*, *Sign in / test

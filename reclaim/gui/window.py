@@ -58,10 +58,10 @@ class _NavItem:
         self.label = ft.Text(label, size=13, weight=ft.FontWeight.W_500,
                              color=ft.Colors.ON_SURFACE_VARIANT, expand=True)
         self.badge_text = ft.Text('', size=11, weight=ft.FontWeight.W_600,
-                                  color=ft.Colors.ON_PRIMARY_CONTAINER)
+                                  color=ft.Colors.ON_TERTIARY_CONTAINER)
         self.badge = ft.Container(
             content=self.badge_text,
-            bgcolor=ft.Colors.PRIMARY_CONTAINER,
+            bgcolor=ft.Colors.TERTIARY_CONTAINER,
             padding=ft.Padding.symmetric(horizontal=7, vertical=2),
             border_radius=ft.BorderRadius.all(10),
             visible=False,

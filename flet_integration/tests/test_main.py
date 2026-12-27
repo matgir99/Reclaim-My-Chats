@@ -33,7 +33,7 @@ async def test_toggle_source_sync_all_and_preview(flet_app: ftt.FletTestApp):
     await tester.tap(await tester.find_by_key('preview-changes'))
     await asyncio.sleep(0.5)
     await tester.pump_and_settle()
-    assert (await tester.find_by_text('Up to date — no new or changed chats')).count == 6
+    assert (await tester.find_by_text('Synced — no new or changed chats')).count == 6
 
 
 async def test_navigate_database(flet_app: ftt.FletTestApp):

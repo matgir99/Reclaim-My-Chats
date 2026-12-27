@@ -267,8 +267,8 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         await press(self.window.sync_view.preview_btn)
         self.assertEqual(self.controller.calls[0][1], 'dry-run')
         self.assertIsNone(self.page.dialog)
-        self.assertEqual(self.window.current.value, 'Up to date — no new or changed chats')
-        self.assertEqual(self.window.sync_view.rows['chatgpt'].pill_text.value, 'Up to date')
+        self.assertEqual(self.window.current.value, 'Synced — no new or changed chats')
+        self.assertEqual(self.window.sync_view.rows['chatgpt'].pill_text.value, 'Synced')
 
     async def test_summary_and_notification_say_what_a_run_filed_and_replaced(self):
         class _Filing(_Controller):
@@ -657,10 +657,10 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
                       by_key(self.page.dialog, 'review-failed-providers').value)
         self.page.pop_dialog()
 
-        # With zero planned changes on chatgpt: never falsely report 'Up to date'.
+        # With zero planned changes on chatgpt: never falsely report synced.
         ctrl.fail = True
         await self.window.runs.run(['chatgpt', 'googlegemini'], 'dry-run')
-        self.assertNotIn('Up to date', self.window.current.value)
+        self.assertNotIn('no new or changed chats', self.window.current.value)
         self.assertEqual(self.window.sync_view.rows['googlegemini'].pill_text.value, 'Error')
 
     async def test_connection_test_preserves_connected_pill_after_refresh(self):
@@ -904,6 +904,84 @@ class TestGuiLoginRequest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row.pill_text.value, 'Captured')
             self.assertEqual(row.status.value, 'Captured')
 
+    async def test_startup_loading_checking_amber_badges_and_cancel_recovery(self):
+        assert gui.ft is not None
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            database.init(root / 'chats')
+            config.save(root, providers=['chatgpt', 'claude'], archive=None,
+                        check_on_startup=True)
+            win: gui.ReclaimWindow | None = None
+            queued_state_seen: tuple[str | None, str | None] = (None, None)
+
+            class _QueuedPreview(_Controller):
+                stop_second = False
+
+                def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None,
+                        only_ids_by_provider=None):
+                    nonlocal queued_state_seen
+                    assert sink is not None and win is not None
+                    if mode == 'dry-run' and not self.stop_second:
+                        # Before provider #2 starts, it must already show Checking.
+                        claude_row = win.sync_view.rows['claude']
+                        queued_state_seen = (claude_row.pill_text.value, claude_row.status.value)
+                    sink(ProgressEvent('run_started', total=len(providers), message=mode))
+                    sink(ProgressEvent('provider_started', 'chatgpt', current=1,
+                                       total=len(providers)))
+                    if mode == 'dry-run' and not self.stop_second:
+                        sink(ProgressEvent('chat_planned', 'chatgpt', 'New chat', 1, 1,
+                                           'fetch (new)', detail='cg-1'))
+                    if mode == 'update':
+                        pdir = root / 'chats' / 'ChatGPT'
+                        pdir.mkdir(parents=True, exist_ok=True)
+                        (pdir / '.reclaim_manifest.json').write_text(
+                            '{"started": "2026-12-27 12:00:00", "totals": {"ok": 1, "failed": 0}}',
+                            encoding='utf-8',
+                        )
+                    sink(ProgressEvent('provider_completed', 'chatgpt', current=1,
+                                       total=len(providers), message='exit 0'))
+                    if len(providers) > 1:
+                        if self.stop_second:
+                            sink(ProgressEvent('stopped', 'claude', message='Stopped'))
+                            sink(ProgressEvent('run_completed', current=1,
+                                               total=len(providers), message='exit 130'))
+                            return RunSummary((('chatgpt', 0), ('claude', 130)))
+                        sink(ProgressEvent('provider_started', 'claude', current=2,
+                                           total=len(providers)))
+                        sink(ProgressEvent('provider_completed', 'claude', current=2,
+                                           total=len(providers), message='exit 0'))
+                    sink(ProgressEvent('run_completed', current=len(providers),
+                                       total=len(providers), message='exit 0'))
+                    return RunSummary(tuple((p, 0) for p in providers))
+
+            ctrl = _QueuedPreview()
+            with patch('reclaim.gui.sync_view.present', return_value=False):
+                win = gui.ReclaimWindow(_Page(), root, ctrl)
+                self.assertEqual(win.sync_view.rows['chatgpt'].pill_text.value, 'Loading')
+                self.assertEqual(win.sync_view.rows['chatgpt'].status.value, 'Loading…')
+                self.assertEqual(win.sync_view.rows['deepseek'].pill_text.value, 'Off')
+                self.assertEqual(win.sync_view.rows['codex'].pill_text.value, 'Not detected')
+
+            await win.refresh_archive()
+            await win.run_startup_check_if_enabled()
+            self.assertEqual(queued_state_seen, ('Checking', 'Checking for new chats…'))
+            self.assertEqual(win.sync_view.rows['chatgpt'].pill_text.value, '1 new')
+            self.assertEqual(win.sync_view.rows['claude'].pill_text.value, 'Synced')
+            self.assertEqual(win.sync_view.rows['claude'].status.value,
+                             'Synced — no new or changed chats')
+            nav_sync = win._nav_items['sync']
+            self.assertEqual(nav_sync.badge.bgcolor, gui.ft.Colors.TERTIARY_CONTAINER)
+            self.assertEqual(nav_sync.badge_text.color, gui.ft.Colors.ON_TERTIARY_CONTAINER)
+
+            await win.runs.run(['chatgpt'], 'update')
+            self.assertEqual(win.sync_view.rows['chatgpt'].pill_text.value, 'Synced')
+            self.assertEqual(win.sync_view.rows['claude'].pill_text.value, 'Synced')
+
+            # If a dry-run stops before finishing a queued provider, refresh restores its state.
+            ctrl.stop_second = True
+            await win.runs.run(['chatgpt', 'claude'], 'dry-run', silent_startup=True)
+            self.assertEqual(win.sync_view.rows['claude'].pill_text.value, 'Never synced')
+
 
 class TestOptionalGui(unittest.TestCase):
     def test_cli_entry_explains_missing_extra(self):
@@ -985,11 +1063,20 @@ class TestGuiModuleExports(unittest.TestCase):
             fake_ft.Colors.ON_TERTIARY_CONTAINER = 'warn-fg'
             fake_ft.Colors.PRIMARY_CONTAINER = 'act-bg'
             fake_ft.Colors.ON_PRIMARY_CONTAINER = 'act-fg'
+            fake_ft.Colors.SECONDARY_CONTAINER = 'suc-bg'
+            fake_ft.Colors.ON_SECONDARY_CONTAINER = 'suc-fg'
+            fake_ft.Colors.SURFACE_CONTAINER_HIGHEST = 'neu-bg'
+            fake_ft.Colors.ON_SURFACE_VARIANT = 'neu-fg'
             self.assertEqual(gui_theme.pill_colors('Delete local copy · Updated'),
                              ('err-bg', 'err-fg'))
             self.assertEqual(gui_theme.pill_colors('Move to Archived · Updated'),
                              ('warn-bg', 'warn-fg'))
             self.assertEqual(gui_theme.pill_colors('New'), ('act-bg', 'act-fg'))
+            self.assertEqual(gui_theme.pill_colors('15 new'), ('warn-bg', 'warn-fg'))
+            self.assertEqual(gui_theme.pill_colors('2 pending'), ('warn-bg', 'warn-fg'))
+            self.assertEqual(gui_theme.pill_colors('Loading'), ('neu-bg', 'neu-fg'))
+            self.assertEqual(gui_theme.pill_colors('Checking'), ('act-bg', 'act-fg'))
+            self.assertEqual(gui_theme.pill_colors('Synced'), ('suc-bg', 'suc-fg'))
 
     def test_browser_status_text_warns_on_missing_explicit_chrome(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -29,7 +29,6 @@ BRAND_TEAL = '#0F766E'
 _STATUS_TONES: dict[str, str] = {
     'Synced': 'success',
     'Saved': 'success',
-    'Up to date': 'success',
     'Connected': 'success',
     'Checked': 'success',
     'Captured': 'success',
@@ -51,6 +50,7 @@ _STATUS_TONES: dict[str, str] = {
     'Restored': 'success',
     'Re-download': 'active',
     'Download': 'active',
+    'Loading': 'neutral',
     'Never synced': 'neutral',
     'Off': 'muted',
     'Not detected': 'muted',
@@ -103,7 +103,7 @@ def apply_theme(page: Any, mode: str = 'system') -> None:
 
 def _label_tone(label: str) -> str:
     if label.endswith(('new', 'pending')):
-        return 'active'
+        return 'warning'
     if label in _STATUS_TONES:
         return _STATUS_TONES[label]
     if ' · ' in label:

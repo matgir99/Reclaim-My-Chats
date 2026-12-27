@@ -178,6 +178,14 @@ class Runs:
             await window.diagnostics_view.refresh()
         window.page.update()
 
+    def _mark_run_started(self, providers: list[str], mode: str) -> None:
+        if mode not in ('dry-run', 'check'):
+            return
+        self.window.sync_view.mark_checking(providers, mode)
+        self.current.value = ('Checking for new chats…' if mode == 'dry-run'
+                              else 'Checking connections…')
+        self.window.page.update()
+
     async def run(self, providers: list[str], mode: str, *, url: str = '',
                   only_ids: list[str] | None = None,
                   only_ids_by_provider: dict[str, list[str]] | None = None,
@@ -193,6 +201,7 @@ class Runs:
         if mode == 'capture':
             self.captured_path = None
         self._provider_count = len(providers)
+        self._mark_run_started(providers, mode)
         ok_providers: list[str] = []
         failed_providers: list[str] = []
         stopped = False
@@ -226,6 +235,7 @@ class Runs:
         for name in ok_providers:
             self.pending[name] = counts.get(name, 0)
         self.window.sync_view.apply_pending(self.pending, ok_providers)
+        self.window.page.update()
         if silent_startup:
             self._apply_startup_summary(counts)
             return
@@ -262,7 +272,7 @@ class Runs:
             plural = 'chat' if total == 1 else 'chats'
             self.current.value = f'{total:,} new or updated {plural} ready to sync'
         else:
-            self.current.value = 'Everything is up to date'
+            self.current.value = 'Everything is synced'
         self.window.page.update()
 
     async def _execute(self, providers: list[str], mode: str, *, url: str = '',
@@ -429,7 +439,7 @@ class Runs:
             return
         if not planned:
             if not brake_only and not failed and not stopped:
-                self.current.value = 'Up to date — no new or changed chats'
+                self.current.value = 'Synced — no new or changed chats'
                 self.window.page.update()
             return
         failed_note = ''

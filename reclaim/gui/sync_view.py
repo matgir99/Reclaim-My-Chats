@@ -16,7 +16,7 @@ from .theme import banner_row, brand_badge, ft, section_label, status_pill, styl
 if TYPE_CHECKING:
     from .window import ReclaimWindow
 
-KEPT_STATUS = ('Connection test:', 'Capture:', 'Needs login:', 'Error:', 'Up to date')
+KEPT_STATUS = ('Connection test:', 'Capture:', 'Needs login:', 'Error:', 'Synced —')
 
 _ACTIVE_BADGES = {'dry-run': 'Checking', 'check': 'Checking', 'capture': 'Capturing'}
 _ACTIVE_TEXTS = {
@@ -43,8 +43,8 @@ class _SourceRow:
             key=f'provider-{name}',
         )
         self.pill_box, self.pill_text = status_pill(
-            'Never synced' if active else ('Off' if (self.is_cloud or present(name))
-                                           else 'Not detected'),
+            'Loading' if active else ('Off' if (self.is_cloud or present(name))
+                                      else 'Not detected'),
             key=f'provider-chip-{name}',
         )
         self.status = ft.Text(
@@ -435,6 +435,16 @@ class SyncView:
             self._refresh_row_state(name, row, name in enabled, keep=keep)
         self._apply_visibility_and_counts()
 
+    def mark_checking(self, providers: list[str], mode: str) -> None:
+        if mode not in ('dry-run', 'check'):
+            return
+        text = _ACTIVE_TEXTS[mode]
+        for name in providers:
+            row = self.rows.get(name)
+            if row is not None:
+                row.set_pill('Checking')
+                row.status.value = text
+
     def apply_pending(self, pending: dict[str, int], checked: list[str]) -> None:
         for name in checked:
             row = self.rows.get(name)
@@ -446,8 +456,8 @@ class SyncView:
                 plural = 'change' if count == 1 else 'changes'
                 row.status.value = f'{count} {plural} ready to sync'
             else:
-                row.set_pill('Up to date')
-                row.status.value = 'Up to date — no new or changed chats'
+                row.set_pill('Synced')
+                row.status.value = 'Synced — no new or changed chats'
         self.update_badges(pending)
 
     def update_badges(self, pending: dict[str, int]) -> None:
@@ -486,7 +496,7 @@ class SyncView:
         if event.kind == 'provider_completed':
             if event.message == 'exit 0':
                 if row.pill_text.value not in ('Connected', 'Checked', 'Captured',
-                                                 'Stopped', 'Up to date'):
+                                                 'Stopped', 'Synced'):
                     return done_badge
                 return None
             if row.pill_text.value in ('Error', 'Needs login', 'Stopped'):
