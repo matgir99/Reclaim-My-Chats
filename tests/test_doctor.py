@@ -330,8 +330,9 @@ class TestDoctor(unittest.TestCase):
         from reclaim.core import discover, lifecycle, status, tidy
 
         # Validation rejects absolute paths, drive colons, empty/dot segments,
-        # and top-level names overlapping provider or lifecycle folders.
+        # hidden/reserved prefixes, and top-level names overlapping provider or lifecycle folders.
         for bad in ('/abs', r'\abs', 'C:drive', '../escape', 'a/../b', 'a//b', '.',
+                    '.Work', '__Laptop',
                     'ChatGPT', 'chatgpt/Work', 'Codex', '_Archived', '_deleted/pc'):
             with self.assertRaises(ValueError, msg=bad):
                 config.save(self.root, providers=['codex'], archive=None, local_agents_subdir=bad)
