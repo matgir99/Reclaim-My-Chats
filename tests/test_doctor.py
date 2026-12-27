@@ -296,6 +296,29 @@ class TestDoctor(unittest.TestCase):
         with zipfile.ZipFile(out_zip) as zf:
             self.assertIn('ChatGPT/My Project/Project Chat.md', zf.namelist())
 
+    def test_haevn_md_export_excludes_nested_lifecycle_folders(self):
+        import zipfile
+        from reclaim.exporters import haevn_md
+
+        db = self.root / 'chats'
+        for rel, cid, title in (
+            ('Work computer/Codex/Active Thread', 'a1', 'Active Thread'),
+            ('Work computer/Codex/_Archived/Old Thread', 'a2', 'Old Thread'),
+            ('Devices/Work computer/Codex/_Deleted/Gone Thread', 'a3', 'Gone Thread'),
+        ):
+            chat_dir = db / rel
+            chat_dir.mkdir(parents=True)
+            (chat_dir / 'chat.json').write_text(json.dumps({
+                'id': cid, 'title': title, 'provider': 'codex', 'source_url': '',
+                'turns': [{'role': 'user', 'text': 'Hello', 'images': [], 'attachments': []}],
+            }), encoding='utf-8')
+        out_zip = self.root / 'export-nested.zip'
+        stats = haevn_md.export_zip(db, out_zip)
+        self.assertEqual(stats['chats'], 1)
+        self.assertEqual(stats['skipped'], 0)
+        with zipfile.ZipFile(out_zip) as zf:
+            self.assertEqual(zf.namelist(), ['Work computer/Codex/Active Thread.md'])
+
     def test_local_agents_subdir_config_paths_status_lifecycle_tidy_discover_and_mega(self):
         from reclaim.core import discover, lifecycle, status, tidy
 

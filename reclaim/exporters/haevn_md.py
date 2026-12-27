@@ -127,6 +127,24 @@ def _fallback_payload_from_md(chat_dir: Path) -> dict | None:
             'provider': provider, 'turns': turns}
 
 
+_LIFECYCLE_DIRS = frozenset(('_Archived', '_Deleted'))
+_LOCAL_DIR_NAMES = frozenset(('Google Antigravity', 'Claude Code', 'Codex'))
+
+
+def _is_lifecycle_rel(provider_dir: Path, rel: Path) -> bool:
+    parts = rel.parts
+    if not parts:
+        return False
+    if parts[0] in _LIFECYCLE_DIRS:
+        return True
+    if provider_dir.name not in _DIR_PROVIDER:
+        return any(
+            parts[i] in _LOCAL_DIR_NAMES and parts[i + 1] in _LIFECYCLE_DIRS
+            for i in range(len(parts) - 1)
+        )
+    return False
+
+
 def _iter_export_dirs(provider_dir: Path) -> list[tuple[Path, str]]:
     """Return `(chat_dir, zip_slug)` for chats under `provider_dir`, including projects."""
     found: list[tuple[Path, str]] = []
@@ -135,15 +153,16 @@ def _iter_export_dirs(provider_dir: Path) -> list[tuple[Path, str]]:
         if not cj.is_file():
             continue
         rel = cj.parent.relative_to(provider_dir)
-        if rel.parts and rel.parts[0] in ('_Archived', '_Deleted'):
+        if _is_lifecycle_rel(provider_dir, rel):
             continue
         found.append((cj.parent, rel.as_posix()))
         seen_dirs.add(cj.parent.resolve())
-    for chat_dir in sorted(provider_dir.iterdir()):
-        if (not chat_dir.is_dir() or chat_dir.name in ('_Archived', '_Deleted')
-                or chat_dir.resolve() in seen_dirs):
-            continue
-        found.append((chat_dir, chat_dir.name))
+    if provider_dir.name in _DIR_PROVIDER:
+        for chat_dir in sorted(provider_dir.iterdir()):
+            if (not chat_dir.is_dir() or chat_dir.name in _LIFECYCLE_DIRS
+                    or chat_dir.resolve() in seen_dirs):
+                continue
+            found.append((chat_dir, chat_dir.name))
     return found
 
 
