@@ -387,13 +387,15 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
 
     async def test_settings_find_existing_database_offers_one_click_use(self):
         other = discover.Found(self.root / 'other-chats', chats=42,
-                               profile=self.root / 'other-profile')
+                               profile=self.root / 'other-profile',
+                               local_agents_subdir='Work computer')
         with patch.object(discover, 'find', return_value=[other]):
             await self.window.settings_view._find_existing()
         self.assertTrue(self.window.settings_view.found_column.visible)
         by_key(self.window.settings_view.found_column, 'settings-found-0').on_click(None)
         self.assertEqual(self.window.settings_view.archive_field.value, str(other.database))
         self.assertEqual(self.window.settings_view.profile_field.value, str(other.profile))
+        self.assertEqual(self.window.settings_view.local_subdir_field.value, 'Work computer')
 
     async def test_settings_find_existing_survives_search_failure(self):
         with patch.object(discover, 'find', side_effect=OSError('permission denied')):
@@ -405,7 +407,8 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         fresh = self.root / 'fresh-home'
         other_db = self.root / 'existing-chats'
         database.init(other_db)
-        found = discover.Found(other_db, chats=17, profile=self.root / 'existing-profile')
+        found = discover.Found(other_db, chats=17, profile=self.root / 'existing-profile',
+                               local_agents_subdir='Work computer')
         page = _Page()
         win = gui.ReclaimWindow(page, fresh, _Controller())
         with patch.object(discover, 'find', return_value=[found]):
@@ -419,6 +422,7 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(win.onboarding.root.visible)
         self.assertEqual(config.archive_root(fresh), other_db)
         self.assertEqual(config.profile_root(fresh), self.root / 'existing-profile')
+        self.assertEqual(config.local_agents_subdir(fresh), 'Work computer')
 
     async def test_database_view_compresses_raw_files_and_cleans_duplicates(self):
         chat_dir = self.root / 'chats' / 'ChatGPT' / 'Old chat'
@@ -1272,3 +1276,34 @@ class TestGuiModuleExports(unittest.TestCase):
                 header.on_click(None)
                 self.assertFalse(body.visible)
                 self.assertEqual(chevron.icon, gui.ft.Icons.EXPAND_MORE)
+
+    def test_settings_local_agents_subdir_save_load_and_validation(self):
+        import asyncio
+
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                archive = root / 'chats'
+                database.init(archive)
+                config.save(root, providers=['chatgpt', 'codex'], archive=str(archive))
+                page = _Page()
+                win = gui.ReclaimWindow(page, root, _Controller())
+                win.settings_view.load_values()
+                self.assertEqual(win.settings_view.local_subdir_field.value, '')
+
+                await win.settings_view.save_settings(
+                    archive=str(archive),
+                    local_agents_subdir='Work computer',
+                )
+                self.assertEqual(config.local_agents_subdir(root), 'Work computer')
+                win.settings_view.load_values()
+                self.assertEqual(win.settings_view.local_subdir_field.value, 'Work computer')
+
+                await win.settings_view.save_settings(
+                    archive=str(archive),
+                    local_agents_subdir='../bad',
+                )
+                assert page.dialog is not None
+                self.assertIn('local_agents_subdir', page.dialog.content.content.value)
+
+        asyncio.run(run())

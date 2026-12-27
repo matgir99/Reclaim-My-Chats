@@ -131,9 +131,12 @@ Settings, database, and browser profile paths share one writable root. A Git
 checkout keeps its original root. Installed or frozen applications use the
 operating system's user data directory. `.reclaim.json` uses a versioned
 schema (`SETTINGS_VERSION = 2`) with automatic migration for older keys.
-`RECLAIM_HOME`, `RECLAIM_KIMI_URL`, `RECLAIM_CHROME_PATH`, and
-`RECLAIM_LOGIN_TIMEOUT` act as environment overrides over `.reclaim.json`;
-the `archive` and `profile` keys can choose other paths.
+`RECLAIM_HOME`, `RECLAIM_KIMI_URL`, `RECLAIM_CHROME_PATH`,
+`RECLAIM_LOGIN_TIMEOUT`, and `RECLAIM_LOCAL_AGENTS_SUBDIR` act as environment
+overrides over `.reclaim.json`; the `archive` and `profile` keys can choose
+other paths, and `local_agents_subdir` routes local coding agents through
+`database.provider_dir` / `database.iter_provider_dirs` while keeping the lock
+and marker at the database root.
 The profile contains browser sessions and is never part of a release asset.
 
 The desktop package is made with `flet pack` and PyInstaller. The native

@@ -27,6 +27,7 @@ ACTIONS = {
     'check': 'Connection test',
     'capture': 'Capture',
 }
+_READY_TEXT = 'Ready to sync'
 
 
 class Runs:
@@ -36,7 +37,7 @@ class Runs:
         assert ft is not None
         self.window = window
         self.progress = ft.ProgressBar(value=0, visible=False, key='run-progress')
-        self.current = ft.Text('Ready to sync', size=13, weight=ft.FontWeight.W_500,
+        self.current = ft.Text(_READY_TEXT, size=13, weight=ft.FontWeight.W_500,
                                selectable=True, key='current-operation')
         self.summary = ft.Text('', size=12, color=ft.Colors.ON_SURFACE_VARIANT,
                                visible=False, selectable=True, key='completion-summary')
@@ -153,13 +154,13 @@ class Runs:
         if isinstance(exc, BusyOperationError):
             window.error(str(exc))
         elif isinstance(exc, locks.LockedError):
-            self.current.value = 'Ready to sync'
+            self.current.value = _READY_TEXT
             window.lock_dialog(exc)
         elif isinstance(exc, database.DatabaseError):
-            self.current.value = 'Ready to sync'
+            self.current.value = _READY_TEXT
             window.show_database_problem(database.inspect(exc.path))
         elif isinstance(exc, config.SettingsError):
-            self.current.value = 'Ready to sync'
+            self.current.value = _READY_TEXT
             window.settings_error = exc
             window.show_settings_problem(exc)
         else:
@@ -387,25 +388,31 @@ class Runs:
                  for e in self.events if e.kind in ('moved', 'replaced') and e.total]
         return ''.join(f' · {part}' for part in parts)
 
+    @staticmethod
+    def _result_state(exit_code: int, stopped: bool) -> str:
+        if exit_code != 0:
+            return 'completed with errors'
+        return 'stopped' if stopped else 'completed successfully'
+
+    @staticmethod
+    def _warning_suffix(count: int) -> str:
+        if not count:
+            return ''
+        plural = 's' if count != 1 else ''
+        return f' · {count} warning{plural} (open log for details)'
+
     def show_result(self, result: RunSummary, mode: str, *, silent_startup: bool = False) -> None:
         labels = ', '.join(f'{DISPLAY_NAMES[name]}: {"ok" if code == 0 else "failed"}'
                            for name, code in result.codes)
         if mode == 'check':
             self.live_results = self.merge_live_results(doctor.checks_from_events(self.events))
         stopped = self.stopping or any(e.kind == 'stopped' for e in self.events)
-        if result.exit_code != 0:
-            state = 'completed with errors'
-        elif stopped:
-            state = 'stopped'
-        else:
-            state = 'completed successfully'
+        state = self._result_state(result.exit_code, stopped)
         action = ACTIONS.get(mode, mode)
-        summary = f'{action} {state} · {labels}{self.changes_text()}'
-        if mode == 'capture' and self.captured_path is not None:
-            summary += f' · {self.captured_path}'
-        if self._warnings:
-            plural = 's' if self._warnings != 1 else ''
-            summary += f' · {self._warnings} warning{plural} (open log for details)'
+        capture_suffix = (f' · {self.captured_path}'
+                          if mode == 'capture' and self.captured_path is not None else '')
+        summary = (f'{action} {state} · {labels}{self.changes_text()}'
+                   f'{capture_suffix}{self._warning_suffix(self._warnings)}')
         self.set_summary(summary)
         if not silent_startup:
             self.current.value = (f'{action} finished' if result.exit_code == 0 and not stopped
@@ -430,7 +437,7 @@ class Runs:
             names = names_text([DISPLAY_NAMES.get(p, p) for p in failed])
             failed_note = (f'Could not preview {names} (check source status or log for details). '
                            'Apply updates only the checked sources above.')
-        self._review_dialog(providers, planned, warnings, title=title, brake_only=brake_only,
+        self._review_dialog(planned, warnings, title=title, brake_only=brake_only,
                             failed_note=failed_note)
 
     def _build_review_rows(self, planned: list[tuple[ProgressEvent, str]],
@@ -494,7 +501,7 @@ class Runs:
             await self.run(chosen_providers, 'update',
                            only_ids_by_provider=by_provider)
 
-    def _review_dialog(self, providers: list[str], planned: list[tuple[ProgressEvent, str]],
+    def _review_dialog(self, planned: list[tuple[ProgressEvent, str]],
                        warnings: list[str], *, title: str, brake_only: bool,
                        failed_note: str = '') -> None:
         assert ft is not None

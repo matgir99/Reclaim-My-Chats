@@ -8,11 +8,12 @@ Never launches the browser and never touches the network.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import database
+from . import config, database
 from .config import archive_root, default_root
 from .manifest import SyncState, read_checks
 
@@ -94,9 +95,11 @@ def _archive_totals(pdir: Path) -> dict[str, int]:
 
 
 def describe(provider: str, dirname: str, root: Path, *,
-             checks: dict[str, str] | None = None) -> ProviderStatus:
+             checks: dict[str, str] | None = None,
+             local_subdir: str | None = None) -> ProviderStatus:
     """One provider's status from local files only."""
-    pdir = Path(root) / dirname
+    pdir = (database.provider_dir(Path(root), provider, local_subdir=local_subdir)
+            if provider in database.PROVIDER_DIRS else Path(root) / dirname)
     recorded_checks = checks if checks is not None else {
         **read_checks(Path(root).parent),
         **read_checks(Path(root)),
@@ -149,12 +152,17 @@ def describe(provider: str, dirname: str, root: Path, *,
     return info
 
 
-def scan(root: Path, *, checks_root: Path | None = None) -> list[ProviderStatus]:
+def scan(root: Path, *, checks_root: Path | None = None,
+         local_subdir: str | None = None) -> list[ProviderStatus]:
     """Status for every provider, in fixed display order."""
     checks = {**read_checks(Path(root).parent), **read_checks(Path(root))}
     if checks_root is not None:
         checks.update(read_checks(checks_root))
-    return [describe(prov, d, root, checks=checks) for prov, d in PROVIDER_DIRS]
+        if local_subdir is None:
+            with contextlib.suppress(config.SettingsError, ValueError):
+                local_subdir = config.local_agents_subdir(checks_root)
+    return [describe(prov, d, root, checks=checks, local_subdir=local_subdir)
+            for prov, d in PROVIDER_DIRS]
 
 
 def format_status(info: ProviderStatus) -> str:

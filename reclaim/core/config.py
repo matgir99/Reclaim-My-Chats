@@ -13,6 +13,11 @@ Optional keys (settings version 2):
   wait. Single-provider commands (`reclaim chatgpt`) are unaffected.
 - "archive" is the database folder (the key name predates the term); see
   `archive_root`. Without it the default location is used.
+- "local_agents_subdir" optionally stores local coding agent chats
+  (Antigravity, Claude Code, Codex) in a per-computer subfolder inside the
+  database (for example "Work computer") so synced cloud drives keep each
+  computer's local sessions separate while cloud providers remain shared at
+  the root. `RECLAIM_LOCAL_AGENTS_SUBDIR` overrides it for one command.
 - "profile" is the login data folder (a browser profile).
 - "kimi_region" chooses "international" (kimi.ai) or "mainland" (kimi.com).
   `RECLAIM_KIMI_URL` overrides it for one command.
@@ -204,6 +209,29 @@ def _version_problem(version: Any) -> str | None:
     return None
 
 
+def _validate_local_subdir(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return 'has an invalid "local_agents_subdir" value (expected a relative folder name)'
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    normalized = cleaned.replace('\\', '/')
+    if (Path(cleaned).is_absolute() or normalized.startswith('/') or ':' in normalized):
+        return 'has an invalid "local_agents_subdir" value (must be a relative folder name)'
+    parts = normalized.split('/')
+    if any(part in ('', '.', '..') for part in parts):
+        return 'has an invalid "local_agents_subdir" value (cannot contain empty, "." or ".." segments)'
+    if parts[0].startswith(('.', '__')):
+        return ('has an invalid "local_agents_subdir" value '
+                '(cannot start with "." or "__")')
+    from .database import PROVIDER_DIRS
+    reserved = {name.casefold() for name in PROVIDER_DIRS.values()} | {'_archived', '_deleted'}
+    if parts[0].casefold() in reserved:
+        return (f'has an invalid "local_agents_subdir" value '
+                f'("{parts[0]}" overlaps a provider or lifecycle folder)')
+    return None
+
+
 def _field_problem(data: dict) -> str | None:
     providers = data.get('providers', [])
     if not isinstance(providers, list) or not all(isinstance(p, str) for p in providers):
@@ -211,6 +239,9 @@ def _field_problem(data: dict) -> str | None:
     for key in ('archive', 'profile'):
         if key in data and not isinstance(data[key], str):
             return f'has an invalid "{key}" value (expected a folder path)'
+    if 'local_agents_subdir' in data and (
+            err := _validate_local_subdir(data['local_agents_subdir'])):
+        return err
     offered = data.get('offered_providers', [])
     if not isinstance(offered, list) or not all(isinstance(p, str) for p in offered):
         return 'has an invalid "offered_providers" value (expected a list of provider names)'
@@ -265,6 +296,18 @@ def kimi_base_url(root: Path | None = None) -> str:
     if override:
         return override
     return KIMI_REGIONS[kimi_region(root)]
+
+
+def local_agents_subdir(root: Path | None = None) -> str | None:
+    """Optional relative subfolder for local coding agents (Antigravity, Claude Code, Codex)."""
+    override = os.environ.get('RECLAIM_LOCAL_AGENTS_SUBDIR', '').strip()
+    if override:
+        if err := _validate_local_subdir(override):
+            raise ValueError(f'RECLAIM_LOCAL_AGENTS_SUBDIR {err}')
+        return override
+    base = Path(root) if root is not None else default_root()
+    value = load(base).get('local_agents_subdir')
+    return value.strip() if isinstance(value, str) and value.strip() else None
 
 
 def chrome_path(root: Path | None = None) -> str | None:
@@ -367,9 +410,12 @@ def reset(root: Path) -> Path | None:
 
 
 def _validate_extra(*, kimi_region: str | None, login_timeout: int | None,
+                    local_agents_subdir: str | None = None,
                     theme: str | None = None,
                     archived_action: str | None = None,
                     deleted_action: str | None = None) -> None:
+    if local_agents_subdir is not None and (err := _validate_local_subdir(local_agents_subdir)):
+        raise ValueError(f'local_agents_subdir must be a relative folder name ({err})')
     if kimi_region is not None and kimi_region not in KIMI_REGIONS:
         raise ValueError('invalid Kimi region')
     if theme is not None and theme not in THEMES:
@@ -386,6 +432,7 @@ def _validate_extra(*, kimi_region: str | None, login_timeout: int | None,
 
 def _apply_optional(data: dict, *, profile: str | None, kimi_region: str | None,
                     chrome_path: str | None, login_timeout: int | None,
+                    local_agents_subdir: str | None = None,
                     check_on_startup: bool | None = None,
                     start_at_login: bool | None = None,
                     retire_older_copies: bool | None = None,
@@ -395,6 +442,8 @@ def _apply_optional(data: dict, *, profile: str | None, kimi_region: str | None,
                     deleted_action: str | None = None) -> None:
     if profile is not None:
         _set_or_drop(data, 'profile', profile if profile.strip() else None)
+    if local_agents_subdir is not None:
+        _set_or_drop(data, 'local_agents_subdir', local_agents_subdir.strip() or None)
     if chrome_path is not None:
         _set_or_drop(data, 'chrome_path', chrome_path.strip() or None)
     if login_timeout is not None:
@@ -423,6 +472,7 @@ def _write_settings(root: Path, data: dict) -> None:
 def save(root: Path, *, providers: list[str], archive: str | None,
          profile: str | None = None, kimi_region: str | None = None,
          chrome_path: str | None = None, login_timeout: int | None = None,
+         local_agents_subdir: str | None = None,
          check_on_startup: bool | None = None,
          start_at_login: bool | None = None,
          retire_older_copies: bool | None = None,
@@ -443,7 +493,8 @@ def save(root: Path, *, providers: list[str], archive: str | None,
         raise ValueError('profile must be a path')
     if chrome_path is not None and not isinstance(chrome_path, str):
         raise ValueError('chrome_path must be a path')
-    _validate_extra(kimi_region=kimi_region, login_timeout=login_timeout, theme=theme,
+    _validate_extra(kimi_region=kimi_region, login_timeout=login_timeout,
+                    local_agents_subdir=local_agents_subdir, theme=theme,
                     archived_action=archived_action, deleted_action=deleted_action)
     root = Path(root)
     data = migrate(_existing_for_update(root / CONFIG_NAME))
@@ -451,6 +502,7 @@ def save(root: Path, *, providers: list[str], archive: str | None,
     _set_or_drop(data, 'archive', archive, keep_empty=True)
     _apply_optional(data, profile=profile, kimi_region=kimi_region,
                     chrome_path=chrome_path, login_timeout=login_timeout,
+                    local_agents_subdir=local_agents_subdir,
                     check_on_startup=check_on_startup, start_at_login=start_at_login,
                     retire_older_copies=retire_older_copies, compress_raw=compress_raw,
                     theme=theme, archived_action=archived_action,
@@ -462,6 +514,7 @@ def update(root: Path, *, providers: list[str] | None = None,
            archive: Any = _UNSET, profile: str | None = None,
            kimi_region: str | None = None, chrome_path: str | None = None,
            login_timeout: int | None = None,
+           local_agents_subdir: str | None = None,
            check_on_startup: bool | None = None,
            start_at_login: bool | None = None,
            retire_older_copies: bool | None = None,
@@ -478,7 +531,8 @@ def update(root: Path, *, providers: list[str] | None = None,
         raise ValueError('profile must be a path')
     if chrome_path is not None and not isinstance(chrome_path, str):
         raise ValueError('chrome_path must be a path')
-    _validate_extra(kimi_region=kimi_region, login_timeout=login_timeout, theme=theme,
+    _validate_extra(kimi_region=kimi_region, login_timeout=login_timeout,
+                    local_agents_subdir=local_agents_subdir, theme=theme,
                     archived_action=archived_action, deleted_action=deleted_action)
     root = Path(root)
     data = migrate(_existing_for_update(root / CONFIG_NAME))
@@ -488,6 +542,7 @@ def update(root: Path, *, providers: list[str] | None = None,
         _set_or_drop(data, 'archive', archive, keep_empty=True)
     _apply_optional(data, profile=profile, kimi_region=kimi_region,
                     chrome_path=chrome_path, login_timeout=login_timeout,
+                    local_agents_subdir=local_agents_subdir,
                     check_on_startup=check_on_startup, start_at_login=start_at_login,
                     retire_older_copies=retire_older_copies, compress_raw=compress_raw,
                     theme=theme, archived_action=archived_action,

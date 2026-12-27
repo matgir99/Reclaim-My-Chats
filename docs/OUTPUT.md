@@ -232,3 +232,56 @@ Each run copies what it prints, including warnings and error details, to
 older files. It contains chat titles and error details, never chat text or
 login data. Successful check and update timestamps are also stored per provider
 in `.reclaim_checks.json` in the data folder for the GUI and `reclaim status`.
+
+## Multi-computer synced folders (MEGA, Syncthing, cloud drives)
+
+Cloud providers (`chatgpt`, `claude`, `googlegemini`, `googleaistudio`,
+`deepseek`, `kimi`) read directly from your account, so they stay shared at
+the database root (`ChatGPT/`, `Claude/`, `Google Gemini/`, and so on).
+
+To keep local coding-agent conversations (`antigravity`, `claudecode`, `codex`)
+separated by computer inside a shared synced folder, set `"local_agents_subdir"`
+in `.reclaim.json` (or **Settings → Local coding agents subfolder**, or
+`RECLAIM_LOCAL_AGENTS_SUBDIR` for one command):
+
+```json
+{
+  "version": 2,
+  "local_agents_subdir": "Work computer"
+}
+```
+
+```text
+Chats/
+├── .reclaim-database.json
+├── ChatGPT/
+├── Claude/
+├── Google AI Studio/
+├── Google Gemini/
+├── Work computer/
+│   ├── Google Antigravity/
+│   ├── Claude Code/
+│   └── Codex/
+└── Laptop/
+    ├── Google Antigravity/
+    ├── Claude Code/
+    └── Codex/
+```
+
+- Keep `.playwright-profile` **outside** any synced folder (MEGA, Syncthing,
+  Dropbox, OneDrive, Google Drive, iCloud Drive, Nextcloud, pCloud Drive).
+  `reclaim doctor` warns if it detects a synced login data folder.
+- `local_agents_subdir` must be a relative folder name without empty, `.`, or
+  `..` segments, and its first segment cannot start with `.` or `__` or overlap
+  any provider folder or `_Archived`/`_Deleted` (case-insensitive).
+  `reclaim export haevn-md` excludes nested `_Archived`/`_Deleted` folders
+  under local-agent subfolders while preserving Markdown-only fallback for
+  custom provider folder names.
+- Only one computer should run an update against the same synced database at a
+  time (`.reclaim.lock` guards against overlapping runs).
+- To link a source checkout's `chats/` folder to a cloud-synced directory:
+  - **Linux / macOS:** `ln -s /path/to/MEGA/Chats chats`
+  - **Windows (no admin required):** `mklink /J chats "C:\path\to\MEGA\Chats"`
+    (or `New-Item -ItemType Junction -Path chats -Target "C:\path\to\MEGA\Chats"`).
+    NTFS directory junctions behave like symlinks for both the app and Git
+    while working without administrator privileges.

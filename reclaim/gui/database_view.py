@@ -14,21 +14,25 @@ if TYPE_CHECKING:
     from .window import ReclaimWindow
 
 
-def _retire(archive: Path) -> list[tidy.DuplicateCopy]:
+def _retire(archive: Path, local_subdir: str | None = None) -> list[tidy.DuplicateCopy]:
     with locks.hold(archive, 'update'):
-        return tidy.retire_duplicates(archive)
+        return tidy.retire_duplicates(archive, local_subdir=local_subdir)
 
 
-def _restore(archive: Path, selected: list[lifecycle.StateChatEntry]) -> int:
-    with locks.hold(archive, 'update'):
-        return sum(1 for entry in selected
-                   if lifecycle.restore_state_chat(archive, entry) is not None)
-
-
-def _delete(archive: Path, selected: list[lifecycle.StateChatEntry]) -> int:
+def _restore(archive: Path, selected: list[lifecycle.StateChatEntry],
+             local_subdir: str | None = None) -> int:
     with locks.hold(archive, 'update'):
         return sum(1 for entry in selected
-                   if lifecycle.delete_state_chat_permanently(archive, entry))
+                   if lifecycle.restore_state_chat(archive, entry,
+                                                   local_subdir=local_subdir) is not None)
+
+
+def _delete(archive: Path, selected: list[lifecycle.StateChatEntry],
+            local_subdir: str | None = None) -> int:
+    with locks.hold(archive, 'update'):
+        return sum(1 for entry in selected
+                   if lifecycle.delete_state_chat_permanently(archive, entry,
+                                                              local_subdir=local_subdir))
 
 
 def _compress(archive: Path, files: list[Path]) -> tuple[int, int]:
@@ -36,11 +40,12 @@ def _compress(archive: Path, files: list[Path]) -> tuple[int, int]:
         return tidy.compress_raw_files(archive, files)
 
 
-def _scan_storage(archive: Path) -> tuple[int, list[tidy.DuplicateCopy], list[Path], int]:
+def _scan_storage(archive: Path,
+                  local_subdir: str | None = None) -> tuple[int, list[tidy.DuplicateCopy], list[Path], int]:
     total_bytes = sum(p.stat().st_size for p in archive.rglob('*')
                       if p.is_file() and not p.is_symlink())
-    dupes = tidy.find_duplicates(archive)
-    raw_files = tidy.plain_raw_files(archive)
+    dupes = tidy.find_duplicates(archive, local_subdir=local_subdir)
+    raw_files = tidy.plain_raw_files(archive, local_subdir=local_subdir)
     raw_bytes = sum(f.stat().st_size for f in raw_files)
     return total_bytes, dupes, raw_files, raw_bytes
 
@@ -312,9 +317,11 @@ class DatabaseView:
             self._render_cleanup()
             window.page.update()
             return
-        self._entries = await asyncio.to_thread(lifecycle.list_state_chats, archive)
+        local_sub = config.local_agents_subdir(window.root)
+        self._entries = await asyncio.to_thread(lifecycle.list_state_chats, archive,
+                                                local_subdir=local_sub)
         total_bytes, self._dupes, self._raw_files, self._raw_bytes = await asyncio.to_thread(
-            _scan_storage, archive,
+            _scan_storage, archive, local_sub,
         )
         self.disk_size.value = format_bytes(total_bytes)
         self._render_entries()
@@ -437,7 +444,8 @@ class DatabaseView:
         selected = self._chosen_entries()
         if archive is None or not selected:
             return
-        count = await self._run_locked(_restore, archive, selected,
+        local_sub = config.local_agents_subdir(self.window.root)
+        count = await self._run_locked(_restore, archive, selected, local_sub,
                                        status_text=f'Restoring {len(selected)} chat(s)…')
         if count is not None:
             self.window.runs.set_summary(f'Restored {count} chat(s) back to active folders.')
@@ -454,7 +462,8 @@ class DatabaseView:
 
         async def confirm(_=None) -> None:
             window.page.pop_dialog()
-            count = await self._run_locked(_delete, archive, selected,
+            local_sub = config.local_agents_subdir(window.root)
+            count = await self._run_locked(_delete, archive, selected, local_sub,
                                            status_text=f'Deleting {len(selected)} chat(s)…')
             if count is not None:
                 window.runs.set_summary(f'Permanently deleted {count} chat folder(s).')
@@ -481,7 +490,8 @@ class DatabaseView:
         archive = self.window.database_path()
         if archive is None:
             return
-        retired = await self._run_locked(_retire, archive,
+        local_sub = config.local_agents_subdir(self.window.root)
+        retired = await self._run_locked(_retire, archive, local_sub,
                                          status_text='Cleaning up duplicate folders…')
         if retired is not None:
             self.window.runs.set_summary(f'Cleaned up {len(retired)} older duplicate folder(s).')

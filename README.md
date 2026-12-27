@@ -137,7 +137,10 @@ computer where they ran, so Reclaim My Chats saves the ones on the computer it
 runs on. To save those of several computers, run it on each of them with the
 same database (for example a synced folder). Each conversation records the
 computer it was read from, so a run on one computer never files another
-computer's conversations as deleted.
+computer's conversations as deleted. You can also set `"local_agents_subdir"`
+(e.g. `"Work computer"`) in `.reclaim.json` or **Settings** so each computer's
+local coding-agent chats live under its own subfolder while cloud provider
+folders remain shared at the root; see [docs/OUTPUT.md](docs/OUTPUT.md#multi-computer-synced-folders-mega-syncthing-cloud-drives).
 
 Not saved yet: Codex tasks run in the cloud (chatgpt.com/codex) and Claude
 Code sessions on the web (claude.ai/code), which those services keep in your
@@ -150,8 +153,9 @@ Claude Code (in the terminal, the IDE extensions and the desktop app) keeps
 each session in `~/.claude/projects`; Codex (its IDE extension, command line
 and desktop app) keeps each thread in `~/.codex`. Reclaim My Chats reads them
 from there, like Antigravity's: no browser and no login, and nothing in those
-folders is changed. Their rows in the window have **Check** instead of
-**Log in**, and when the settings name no providers, each is included only if
+folders is changed. Their overflow menus (`⋯`) offer **Check local folder**
+instead of **Sign in / test connection**, and when the settings name no
+providers, each is included only if
 its folder exists. Claude Code's own `CLAUDE_CONFIG_DIR` and Codex's
 `CODEX_HOME` are followed; `RECLAIM_CLAUDE_CODE_DIR` and `RECLAIM_CODEX_DIR`
 name other folders.
@@ -274,8 +278,11 @@ The database is `chats/` and the browser profile is `.playwright-profile/`
 inside that data folder by default. Set `RECLAIM_HOME` to use an existing
 checkout or another data folder. In the GUI, **Settings** configures enabled providers, the database folder, an
 optional login data folder (for reusing login sessions from a checkout without
-copying cookies), the Kimi region (`international` or `mainland`), an optional
-Chrome or Chromium executable path, the manual login wait (two minutes by default),
+copying cookies), an optional per-computer subfolder for local coding agents
+(`local_agents_subdir`), the Kimi region (`international` or `mainland`), an
+optional Chromium-based browser path (Chrome, Microsoft Edge, Brave, Vivaldi,
+Chromium, or Playwright Chromium are auto-detected), the manual login wait (two
+minutes by default),
 what Sync does when a chat is archived or deleted in a source app
 (`archived_action` and `deleted_action`: `move` by default, `keep`, or `delete`),
 whether to check for new chats quietly on startup (on by default), whether to start
@@ -290,7 +297,8 @@ the settings list providers and another one becomes available (found on the
 computer, or added by an update), the window offers to add it once: the answer
 is kept in `offered_providers`. Desktop notifications are sent when merges
 complete unless `RECLAIM_NO_NOTIFY=1` is set. Environment variables
-(`RECLAIM_KIMI_URL`, `RECLAIM_CHROME_PATH`, `RECLAIM_LOGIN_TIMEOUT`)
+(`RECLAIM_KIMI_URL`, `RECLAIM_CHROME_PATH`, `RECLAIM_LOGIN_TIMEOUT`,
+`RECLAIM_LOCAL_AGENTS_SUBDIR`)
 remain available as overrides, and `RECLAIM_ANTIGRAVITY_DIR` names
 Antigravity's folder. Do not open two Reclaim processes with the same
 profile simultaneously.
@@ -303,6 +311,7 @@ database folder for compatibility):
   "version": 2,
   "providers": ["chatgpt", "claude"],
   "archive": "/path/to/chats",
+  "local_agents_subdir": "Work computer",
   "profile": "/path/to/existing/.playwright-profile",
   "kimi_region": "international",
   "chrome_path": "/usr/bin/google-chrome",
