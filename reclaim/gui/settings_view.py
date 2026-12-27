@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..core import autostart, chromium, config, database, discover, logs
 from .text import browser_status_text
-from .theme import apply_theme, card, ft
+from .theme import apply_theme, card, collapsible_section, ft
 
 if TYPE_CHECKING:
     from .window import ReclaimWindow
@@ -169,17 +169,11 @@ class SettingsView:
             ], vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=12),
         ], spacing=10), key='settings-lifecycle-card')
 
-        advanced_session = ft.ExpansionTile(
-            title=ft.Text('Advanced: Browser session folder', size=13,
-                          weight=ft.FontWeight.W_500),
-            subtitle=ft.Text('Reuse saved browser logins from another Reclaim installation',
-                             size=12),
-            controls=[
-                ft.Container(
-                    padding=ft.Padding.only(top=8, bottom=4),
-                    content=ft.Row([self.profile_field, self.browse_profile_btn], spacing=8),
-                ),
-            ],
+        advanced_session = collapsible_section(
+            'Advanced: Browser session folder',
+            'Reuse saved browser logins from another Reclaim installation',
+            ft.Row([self.profile_field, self.browse_profile_btn], spacing=8),
+            self.window.page,
             key='settings-advanced-session',
         )
         browser_card = card(ft.Column([
@@ -187,7 +181,7 @@ class SettingsView:
             ft.Row([self.browser_status, self.download_chromium_btn], spacing=10,
                    vertical_alignment=ft.CrossAxisAlignment.CENTER),
             ft.Row([self.chrome_field]),
-            self.timeout_field,
+            ft.Row([self.timeout_field]),
             advanced_session,
         ], spacing=10, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
             key='settings-browser-card')

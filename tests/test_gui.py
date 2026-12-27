@@ -1231,3 +1231,43 @@ class TestGuiModuleExports(unittest.TestCase):
                 self.assertNotEqual(win.sync_view.rows['chatgpt'].pill_text.value, '1 new')
 
         asyncio.run(run())
+
+    def test_collapsible_sections_toggle_visibility_and_chevron(self):
+        assert gui.ft is not None
+
+        def find_parent(root: Any, target: Any) -> Any:
+            stack = [root]
+            while stack:
+                control = stack.pop()
+                children = getattr(control, 'controls', None)
+                if isinstance(children, list) and target in children:
+                    return control
+                for attr in ('content', 'controls', 'actions', 'items'):
+                    child = getattr(control, attr, None)
+                    if isinstance(child, list):
+                        stack.extend(child)
+                    elif child is not None and not isinstance(child, str):
+                        stack.append(child)
+            raise LookupError(target)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            database.init(root / 'chats')
+            config.save(root, providers=['chatgpt'], archive=str(root / 'chats'))
+            win = gui.ReclaimWindow(_Page(), root, _Controller())
+            for view_root, key in (
+                (win.settings_view.root, 'settings-advanced-session'),
+                (win.diagnostics_view.root, 'diagnostics-capture-tile'),
+            ):
+                header = by_key(view_root, key)
+                parent = find_parent(view_root, header)
+                body = parent.controls[1]
+                chevron = header.content.controls[1]
+                self.assertFalse(body.visible)
+                self.assertEqual(chevron.icon, gui.ft.Icons.EXPAND_MORE)
+                header.on_click(None)
+                self.assertTrue(body.visible)
+                self.assertEqual(chevron.icon, gui.ft.Icons.EXPAND_LESS)
+                header.on_click(None)
+                self.assertFalse(body.visible)
+                self.assertEqual(chevron.icon, gui.ft.Icons.EXPAND_MORE)

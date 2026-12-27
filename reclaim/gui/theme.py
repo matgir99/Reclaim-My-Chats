@@ -197,6 +197,51 @@ def banner_row(text: Any, buttons: list[Any], *, icon: Any = None,
     return ft.Row(items, spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER)
 
 
+def collapsible_section(
+    title: str,
+    subtitle: str,
+    content: Any,
+    page: Any,
+    *,
+    title_size: int = 13,
+    title_weight: Any = None,
+    key: str | None = None,
+) -> Any:
+    """Collapsible disclosure panel with clickable header and chevron."""
+    assert ft is not None
+    chevron = ft.Icon(ft.Icons.EXPAND_MORE, size=20, color=ft.Colors.ON_SURFACE_VARIANT)
+    body = ft.Container(
+        content=content,
+        visible=False,
+        padding=ft.Padding.only(top=10, bottom=4),
+    )
+
+    def toggle(_=None) -> None:
+        body.visible = not body.visible
+        chevron.icon = ft.Icons.EXPAND_LESS if body.visible else ft.Icons.EXPAND_MORE
+        page.update()
+
+    header = ft.Container(
+        content=ft.Row([
+            ft.Column([
+                ft.Text(title, size=title_size, weight=title_weight or ft.FontWeight.W_500),
+                ft.Text(subtitle, size=12, color=ft.Colors.ON_SURFACE_VARIANT),
+            ], spacing=2, expand=True),
+            chevron,
+        ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        padding=ft.Padding.symmetric(horizontal=4, vertical=6),
+        border_radius=ft.BorderRadius.all(8),
+        ink=True,
+        on_click=toggle,
+        key=key,
+    )
+    return ft.Column(
+        [header, body],
+        spacing=0,
+        horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+    )
+
+
 def open_directory(path: Path) -> None:
     """Open `path` in the operating system's file manager."""
     if not path.is_dir():

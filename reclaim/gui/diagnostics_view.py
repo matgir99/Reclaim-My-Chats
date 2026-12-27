@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from ..core import doctor
 from ..core.service import ALL_PROVIDERS, uses_browser
 from .text import CLOUD_PROVIDERS, DISPLAY_NAMES
-from .theme import card, ft, status_pill
+from .theme import card, collapsible_section, ft, status_pill
 
 if TYPE_CHECKING:
     from .window import ReclaimWindow
@@ -77,25 +77,23 @@ class DiagnosticsView:
             self.live_rows,
         ], spacing=10), key='diagnostics-live-card')
 
-        capture_card = card(ft.ExpansionTile(
-            title=ft.Text('Advanced: Capture sanitized chat for a bug report', size=14,
-                          weight=ft.FontWeight.W_600),
-            subtitle=ft.Text(
+        capture_card = card(
+            collapsible_section(
+                'Advanced: Capture sanitized chat for a bug report',
                 'Records API responses with chat text replaced. Review the file before sharing.',
-                size=12,
+                ft.Column([
+                    ft.Row([self.capture_provider, self.capture_url, self.capture_btn],
+                           spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                    self.capture_result,
+                ], spacing=10),
+                self.window.page,
+                title_size=14,
+                title_weight=ft.FontWeight.W_600,
+                key='diagnostics-capture-tile',
             ),
-            controls=[
-                ft.Container(
-                    padding=ft.Padding.only(top=10, bottom=4),
-                    content=ft.Column([
-                        ft.Row([self.capture_provider, self.capture_url, self.capture_btn],
-                               spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                        self.capture_result,
-                    ], spacing=10),
-                ),
-            ],
-            key='diagnostics-capture-tile',
-        ), padding=8, key='diagnostics-capture-card')
+            padding=12,
+            key='diagnostics-capture-card',
+        )
 
         body = ft.Column([health_card, live_card, capture_card],
                          spacing=14, scroll=ft.ScrollMode.AUTO, expand=True,
