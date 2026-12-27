@@ -148,6 +148,93 @@ class TestRetry(unittest.TestCase):
             ('Test GET', 502, 'body 502'),
         ])
 
+    def test_auth_and_request_errors_keep_concise_detail(self):
+        forbidden = {'status': 403, 'text': '{"detail": "Asset access denied"}'}
+        with self.assertRaises(retry.AuthError) as auth_cm:
+            self.send(responses(forbidden))
+        self.assertEqual(auth_cm.exception.status, 403)
+        self.assertEqual(auth_cm.exception.detail, 'Asset access denied')
+        self.assertIn('Log in again', str(auth_cm.exception))
+
+        missing = {'status': 404, 'text': '{"detail": "File not found"}'}
+        with self.assertRaises(retry.RequestFailed) as not_found_cm:
+            self.send(responses(missing))
+        self.assertEqual(not_found_cm.exception.status, 404)
+        self.assertEqual(not_found_cm.exception.detail, 'File not found')
+
+        html = {'status': 403, 'text': '<!DOCTYPE html><html><body>Forbidden</body></html>'}
+        with self.assertRaises(retry.AuthError) as html_cm:
+            self.send(responses(html))
+        self.assertEqual(html_cm.exception.status, 403)
+        self.assertEqual(html_cm.exception.detail, '')
+
+    def test_fetch_binary_retries_transient_5xx_once(self):
+        class _Resp:
+            def __init__(self, status_code):
+                self.status = status_code
+
+        class _FakePage:
+            def __init__(self, queue):
+                self.queue = list(queue)
+                self.request = self
+                self.calls = 0
+
+            def get(self, _url, timeout=0):
+                self.calls += 1
+                return _Resp(self.queue.pop(0))
+
+        page = _FakePage([503, 200])
+        with patch.object(retry.time, 'sleep') as sleep:
+            resp = retry.fetch_binary(page, 'https://files.test/a')
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(page.calls, 2)
+        sleep.assert_called_once_with(1.0)
+
+    def test_fetch_binary_retries_playwright_errors_and_timeouts(self):
+        from playwright.sync_api import Error as PlaywrightError
+        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+        class _Resp:
+            def __init__(self, status_code):
+                self.status = status_code
+
+        class _FakePage:
+            def __init__(self, outcomes):
+                self.outcomes = list(outcomes)
+                self.request = self
+                self.calls = 0
+
+            def get(self, _url, timeout=0):
+                self.calls += 1
+                item = self.outcomes.pop(0)
+                if isinstance(item, BaseException):
+                    raise item
+                return _Resp(item)
+
+        for exc in (PlaywrightError('net::ERR_CONNECTION_RESET'),
+                    PlaywrightTimeoutError('Timeout 120000ms exceeded')):
+            page = _FakePage([exc, 200])
+            with patch.object(retry.time, 'sleep') as sleep:
+                resp = retry.fetch_binary(page, 'https://files.test/a')
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(page.calls, 2)
+            sleep.assert_called_once_with(1.0)
+
+    def test_send_stops_when_cancellation_is_requested(self):
+        import threading
+        from reclaim.core import engine
+
+        stop = threading.Event()
+
+        def call():
+            stop.set()
+            return status(429, '60')
+
+        with engine.stoppable(stop), patch.object(retry.time, 'sleep') as sleep:
+            with self.assertRaisesRegex(retry.RequestFailed, 'stopped by user'):
+                retry.send(call, what='Test GET')
+        sleep.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

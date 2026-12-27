@@ -107,12 +107,12 @@ def _provider_duplicates(pdir: Path, provider: str) -> list[DuplicateCopy]:
     return duplicates
 
 
-def find_duplicates(db: Path) -> list[DuplicateCopy]:
+def find_duplicates(db: Path, *, local_subdir: str | None = None) -> list[DuplicateCopy]:
     """Scan all provider folders in `db` for duplicate saved chat folders."""
     db = Path(db)
     found: list[DuplicateCopy] = []
-    for provider, dirname in database.PROVIDER_DIRS.items():
-        found.extend(_provider_duplicates(db / dirname, provider))
+    for provider, pdir in database.iter_provider_dirs(db, local_subdir=local_subdir):
+        found.extend(_provider_duplicates(pdir, provider))
     return found
 
 
@@ -154,22 +154,22 @@ def retire_older_copies(pdir: Path, provider: str, *, include_unique: bool = Fal
     return replaced, kept
 
 
-def retire_duplicates(db: Path, *, include_unique: bool = False) -> list[DuplicateCopy]:
+def retire_duplicates(db: Path, *, include_unique: bool = False,
+                      local_subdir: str | None = None) -> list[DuplicateCopy]:
     """Retire stale duplicate folders; keeps copies with unique turns unless requested."""
     db = Path(db)
     retired: list[DuplicateCopy] = []
-    for provider, dirname in database.PROVIDER_DIRS.items():
-        replaced, _kept = retire_older_copies(db / dirname, provider, include_unique=include_unique)
+    for provider, pdir in database.iter_provider_dirs(db, local_subdir=local_subdir):
+        replaced, _kept = retire_older_copies(pdir, provider, include_unique=include_unique)
         retired.extend(replaced)
     return retired
 
 
-def plain_raw_files(db: Path) -> list[Path]:
+def plain_raw_files(db: Path, *, local_subdir: str | None = None) -> list[Path]:
     """Every chat's raw.json in the database that is not compressed yet (and
     can be: not when raw.json.gz is one of the chat's attachments)."""
     found: list[Path] = []
-    for dirname in database.PROVIDER_DIRS.values():
-        pdir = Path(db) / dirname
+    for _provider, pdir in database.iter_provider_dirs(Path(db), local_subdir=local_subdir):
         if pdir.is_dir():
             found.extend(path for path in pdir.rglob(writer.RAW_JSON)
                          if (path.parent / writer.CHAT_JSON).is_file()
@@ -178,8 +178,7 @@ def plain_raw_files(db: Path) -> list[Path]:
 
 
 def _gz_is_attachment(chat_dir: Path) -> bool:
-    return ((chat_dir / writer.RAW_GZ).exists()
-            and writer.raw_gz_is_attachment(writer.read_chat_json(chat_dir)))
+    return writer.raw_gz_is_attachment(writer.read_chat_json(chat_dir))
 
 
 def compress_raw_files(db: Path, files: list[Path] | None = None) -> tuple[int, int]:
@@ -194,8 +193,8 @@ def compress_raw_files(db: Path, files: list[Path] | None = None) -> tuple[int, 
     return count, saved
 
 
-def _compress_command(db: Path, apply: bool) -> int:
-    files = plain_raw_files(db)
+def _compress_command(db: Path, apply: bool, *, local_subdir: str | None = None) -> int:
+    files = plain_raw_files(db, local_subdir=local_subdir)
     if not files:
         print('Every raw.json in the database is compressed already.')
         return 0
@@ -220,19 +219,21 @@ def main(argv=None) -> int:
                     help='retire duplicate folders that have no unique turns '
                          '(with --compress-raw: compress)')
     ap.add_argument('--compress-raw', action='store_true',
-                    help="compress every chat's raw.json to raw.json.gz (the same content); "
-                         'set "compress_raw": true to save new ones that way')
+                    help="compress every chat's plain raw.json to raw.json.gz "
+                         '(new syncs compress by default)')
     ap.add_argument('-o', '--output-dir', default=None,
                     help='database folder (default: the configured one)')
     args = ap.parse_args(argv)
     db = Path(args.output_dir).expanduser().resolve() if args.output_dir else config.archive_root()
+    local_sub = (config.local_agents_subdir()
+                 if (not args.output_dir or config.is_configured_archive(db)) else None)
     state = database.inspect(db)
     if not state.usable:
         print(f'error: {state.message()}')
         return 2
     if args.compress_raw:
-        return _compress_command(db, args.apply)
-    copies = find_duplicates(db)
+        return _compress_command(db, args.apply, local_subdir=local_sub)
+    copies = find_duplicates(db, local_subdir=local_sub)
     if not copies:
         print('No duplicate chat folders found.')
         return 0
@@ -243,6 +244,6 @@ def main(argv=None) -> int:
         print(f'Found {len(copies)} duplicate folder(s). Re-run with --apply to retire safe duplicates.')
         return 0
     with offline_session(db, 'tidy'):
-        retired = retire_duplicates(db)
+        retired = retire_duplicates(db, local_subdir=local_sub)
     print(f'Retired {len(retired)} stale duplicate folder(s).')
     return 0

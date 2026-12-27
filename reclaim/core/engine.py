@@ -25,7 +25,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import config
+from . import config, database
 from .events import EventSink, emit, resolve, routed
 from .manifest import (KEEP, SyncState, finish_run, report_dry_run, save_chat, stats_text,
                        this_computer)
@@ -211,8 +211,11 @@ def build_parser(provider: Provider) -> argparse.ArgumentParser:
                     help='do not save media-stripped raw.json per chat')
     ap.add_argument('--only-id', action='append', dest='only_ids',
                     help='fetch only this chat id (repeatable)')
-    ap.add_argument('-o', '--output-dir',
-                    default=str(config.archive_root() / provider.folder))
+    default_out = (database.provider_dir(config.archive_root(), provider.name,
+                                         local_subdir=config.local_agents_subdir())
+                   if provider.name in database.PROVIDER_DIRS
+                   else config.archive_root() / provider.folder)
+    ap.add_argument('-o', '--output-dir', default=str(default_out))
     return ap
 
 
@@ -276,10 +279,12 @@ def _nothing(provider: Provider, args, sink: EventSink) -> int:
 
 def _move_summary(moves) -> tuple[str, str]:
     counts: dict[str, int] = {}
+    labels = {'permanently_deleted': 'delete permanently'}
     for move in moves:
-        counts[move.to_state] = counts.get(move.to_state, 0) + 1
+        label = labels.get(move.to_state) or str(move.to_state)
+        counts[label] = counts.get(label, 0) + 1
     parts = ', '.join(f'{n} {state}' for state, n in sorted(counts.items()))
-    titles = '\n'.join(f'  - {m.title} ({m.to_state})' for m in moves)
+    titles = '\n'.join(f'  - {m.title} ({labels.get(m.to_state) or m.to_state})' for m in moves)
     return f'would move: {len(moves)} ({parts})', titles
 
 
@@ -288,13 +293,13 @@ def _emit_and_apply_lifecycle(plan, out_dir: Path, sync: SyncState, args,
     from . import lifecycle
     only = getattr(args, 'only_ids', None)
     approved = set(only) if only else None
-    if dry_run:
+    if dry_run or (plan.brake_triggered and not approved):
         for idx, move in enumerate(plan.moves, 1):
             emit(sink, 'chat_planned', provider.name, move.title,
                  idx, len(plan.moves), f'move ({move.to_state})', detail=move.chat_id)
-        if plan.moves:
-            msg, detail = _move_summary(plan.moves)
-            emit(sink, 'plan', provider.name, total=len(plan.moves), message=msg, detail=detail)
+    if dry_run and plan.moves:
+        msg, detail = _move_summary(plan.moves)
+        emit(sink, 'plan', provider.name, total=len(plan.moves), message=msg, detail=detail)
     # Explicit --only-id (e.g. GUI Review confirmation) approves braked moves;
     # unfiltered updates still stop and warn.
     if plan.brake_triggered and (dry_run or not approved):
@@ -311,7 +316,7 @@ def _plural(count: int, one: str, many: str) -> str:
 
 
 def _report_moves(sink: EventSink, provider: str, applied: list[PlannedMove]) -> None:
-    """Say what a run filed away or restored; the moves themselves print nothing."""
+    """Say what a run filed away, restored, or deleted; the moves themselves print nothing."""
     if not applied:
         return
     counts = Counter(move.to_state for move in applied)
@@ -321,9 +326,13 @@ def _report_moves(sink: EventSink, provider: str, applied: list[PlannedMove]) ->
         parts = ', '.join(f'{counts[state]} as {state}' for state in ('archived', 'deleted')
                           if counts[state])
         pieces.append(f'filed {_plural(filed, "chat", "chats")} ({parts})')
+    if counts['permanently_deleted']:
+        pieces.append(
+            f'deleted {_plural(counts["permanently_deleted"], "chat", "chats")} from database')
     if counts['active']:
         pieces.append(f'restored {_plural(counts["active"], "chat", "chats")}')
-    verbs = {'archived': 'archived', 'deleted': 'deleted', 'active': 'restored'}
+    verbs = {'archived': 'archived', 'deleted': 'deleted',
+             'active': 'restored', 'permanently_deleted': 'deleted permanently'}
     titles = '\n'.join(f'  - {move.title} ({verbs[move.to_state]})' for move in applied)
     emit(sink, 'moved', provider, total=len(applied), message='; '.join(pieces), detail=titles)
 
@@ -363,16 +372,52 @@ def _archived_refs(provider: Provider, session) -> list[ChatRef] | None:
     return [r for r in refs if isinstance(r, ChatRef)] if isinstance(refs, list) else None
 
 
+def _apply_archived_ref_policy(refs: list[ChatRef], sync: SyncState | None,
+                               archived_action: str, *, rebuild: bool = False,
+                               braked_ids: set[str] | None = None) -> list[ChatRef]:
+    out: list[ChatRef] = []
+    for ref in refs:
+        if ref.state != 'archived':
+            out.append(ref)
+            continue
+        prev = sync.known(ref.id) if sync is not None else None
+        if braked_ids and ref.id in braked_ids:
+            # Keep braked archived chats in their previous saved state instead of
+            # letting download() move them into _Archived behind the safety brake.
+            out.append(replace(ref, state=str((prev or {}).get('state') or 'active')))
+            continue
+        if archived_action == 'delete':
+            continue
+        if not rebuild and sync is not None and _archived_and_saved(ref, sync):
+            continue
+        if archived_action == 'keep':
+            out.append(replace(ref, state=str((prev or {}).get('state') or 'active')))
+        else:
+            out.append(ref)
+    return out
+
+
 def _run_lifecycle(provider: Provider, session, refs: list[ChatRef], out_dir: Path,
                    args, sink: EventSink, *, dry_run: bool) -> tuple[list[ChatRef], bool]:
     """Plan and preview/apply provider lifecycle moves during unfiltered runs."""
-    if (args.url or args.title or args.skip or args.limit or args.rebuild
-            or not out_dir.exists()):
+    on_archived = config.archived_action()
+    on_deleted = config.deleted_action()
+    if args.url:
         return refs, False
+    if not out_dir.exists():
+        return _apply_archived_ref_policy(refs, None, on_archived, rebuild=args.rebuild), False
+    if args.rebuild:
+        sync = SyncState(out_dir, provider.name, migrate=False)
+        return _apply_archived_ref_policy(refs, sync, on_archived, rebuild=True), False
+    if args.title or args.skip or args.limit:
+        sync = SyncState(out_dir, provider.name, migrate=False)
+        # Lifecycle reconciliation is skipped for filtered runs, so keep
+        # archived refs whose state transitioned for download() to handle.
+        return _apply_archived_ref_policy(refs, sync, on_archived, rebuild=True), False
     from . import lifecycle
     sync = SyncState(out_dir, provider.name, migrate=not dry_run)
     if not sync.records():
-        return refs, False
+        return _apply_archived_ref_policy(refs, None, on_archived), False
     archived = _archived_refs(provider, session)
     if should_stop():
         return refs, False
@@ -382,11 +427,17 @@ def _run_lifecycle(provider: Provider, session, refs: list[ChatRef], out_dir: Pa
         confirm=_confirm_callback(provider, session, sync.records()),
         stop=should_stop,
         provider_obj=provider, session=session,
+        archived_action=on_archived,
+        deleted_action=on_deleted,
     )
     if should_stop():
         return refs, False
     _emit_and_apply_lifecycle(lplan, out_dir, sync, args, provider, sink, dry_run=dry_run)
-    filtered = [r for r in refs if not _archived_and_saved(r, sync)]
+    only = getattr(args, 'only_ids', None)
+    approved = set(only) if only else None
+    braked_ids = ({m.chat_id for m in lplan.moves}
+                  if (lplan.brake_triggered and not approved) else set())
+    filtered = _apply_archived_ref_policy(refs, sync, on_archived, braked_ids=braked_ids)
     return filtered, bool(lplan.moves or lplan.brake_triggered)
 
 

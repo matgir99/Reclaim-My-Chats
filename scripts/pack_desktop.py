@@ -357,8 +357,9 @@ def build_linux_deb(
             f'Maintainer: Reclaim My Chats <noreply@reclaimmychats.invalid>\n'
             f'Depends: libgtk-3-0, libglib2.0-0\n'
             f'Description: Save AI chat history to a local Markdown database\n'
-            f' Desktop application for saving conversations from ChatGPT,\n'
-            f' Claude, Google Gemini, Google AI Studio, DeepSeek, and Kimi.\n',
+            f' Desktop application for saving conversations from ChatGPT, Claude,\n'
+            f' Google Gemini, Google AI Studio, DeepSeek, Kimi, Google Antigravity,\n'
+            f' Claude Code, and Codex.\n',
             encoding='utf-8',
         )
         control.chmod(0o644)
@@ -511,7 +512,8 @@ def build_macos_dmg(app_bundle: Path, dmg_path: Path) -> Path:
     return dmg_path
 
 
-def _run_flet_pack(system: str, stage: Path, version: str, icon_path: Path) -> None:
+def _run_flet_pack(system: str, stage: Path, version: str, icon_path: Path,
+                   version_file: Path | None = None) -> None:
     sibling = Path(sys.executable).with_name('flet.exe' if os.name == 'nt' else 'flet')
     flet = str(sibling) if sibling.is_file() else shutil.which('flet')
     if flet is None:
@@ -519,6 +521,7 @@ def _run_flet_pack(system: str, stage: Path, version: str, icon_path: Path) -> N
     launcher = [flet] if os.name == 'nt' else [sys.executable, flet]
     env = dict(os.environ)
     env['PYTHONPATH'] = os.pathsep.join(filter(None, [str(ROOT), env.get('PYTHONPATH')]))
+    env['SETUPTOOLS_SCM_PRETEND_VERSION_FOR_RECLAIMMYCHATS'] = version
     if system == 'linux':
         env.setdefault('FLET_LINUX_DISTRO', 'ubuntu22.04')
     cmd = [
@@ -529,8 +532,25 @@ def _run_flet_pack(system: str, stage: Path, version: str, icon_path: Path) -> N
     ]
     if system in ('linux', 'windows'):
         cmd.append('--onedir')
+    if version_file is not None:
+        cmd.append(f'--pyinstaller-build-args=--add-data={version_file}{os.pathsep}.')
     cmd.extend(f'--pyinstaller-build-args=--exclude-module={mod}' for mod in EXCLUDED_MODULES)
     subprocess.run(cmd, cwd=ROOT, env=env, check=True)
+
+
+def stamp_bundled_version(bundle_root: Path, version: str) -> int:
+    """Stamp `Version: <version>` into bundled reclaimmychats metadata files."""
+    stamped = 0
+    patterns = ('reclaimmychats*.dist-info/METADATA', 'reclaimmychats*.egg-info/PKG-INFO')
+    for pattern in patterns:
+        for meta_file in bundle_root.rglob(pattern):
+            text = meta_file.read_text(encoding='utf-8')
+            updated, count = re.subn(r'^Version:\s*.*$', f'Version: {version}',
+                                     text, count=1, flags=re.MULTILINE)
+            if count:
+                meta_file.write_text(updated, encoding='utf-8')
+                stamped += 1
+    return stamped
 
 
 def _package_linux(stage: Path, icons: dict[str, Path], output: Path,
@@ -543,6 +563,7 @@ def _package_linux(stage: Path, icons: dict[str, Path], output: Path,
     if not (app_dir / APP_NAME).is_file() or not desktop.is_file():
         raise RuntimeError(f'flet pack did not produce unpacked app under {app_dir}')
     unpack_bundled_flet_client(app_dir, 'linux')
+    stamp_bundled_version(app_dir, version)
     return [
         build_linux_tarball(app_dir, desktop, icon, output / f'{stem}.tar.gz'),
         build_linux_appimage(app_dir, desktop, icon, version, output / f'{stem}.AppImage'),
@@ -556,6 +577,7 @@ def _package_windows(stage: Path, icons: dict[str, Path], output: Path,
     if not (app_dir / f'{APP_NAME}.exe').is_file():
         raise RuntimeError(f'flet pack did not produce {app_dir / APP_NAME}.exe')
     unpack_bundled_flet_client(app_dir, 'windows')
+    stamp_bundled_version(app_dir, version)
     artifacts = [build_windows_zip(app_dir, output / f'{stem}.zip')]
     installer = build_windows_installer(
         app_dir, icons['ico'], version, output / f'{stem}-setup.exe', stage,
@@ -590,9 +612,12 @@ def build(version: str, output: Path, arch: str | None = None) -> list[Path]:
 
     try:
         with tempfile.TemporaryDirectory(prefix='reclaim-icons-') as icon_tmp:
-            icons = write_icons(Path(icon_tmp))
+            tmp_dir = Path(icon_tmp)
+            icons = write_icons(tmp_dir)
+            version_file = tmp_dir / 'reclaim_version.txt'
+            version_file.write_text(f'{version}\n', encoding='utf-8')
             icon_format = {'linux': 'png', 'windows': 'ico', 'darwin': 'icns'}[system]
-            _run_flet_pack(system, stage, version, icons[icon_format])
+            _run_flet_pack(system, stage, version, icons[icon_format], version_file)
 
             output.mkdir(parents=True, exist_ok=True)
             stem = f'{ARCHIVE_NAME}-{version}-{label}-{target_arch}'

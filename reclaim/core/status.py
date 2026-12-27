@@ -8,11 +8,12 @@ Never launches the browser and never touches the network.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import database
+from . import config, database
 from .config import archive_root, default_root
 from .manifest import SyncState, read_checks
 
@@ -48,10 +49,6 @@ def _read_json(path: Path) -> dict:
         return {}
 
 
-def _count_chat_folders(pdir: Path) -> int:
-    return sum(1 for p in pdir.rglob('chat.json') if p.is_file())
-
-
 def _bucket_state(payload: dict, rel_parts: tuple[str, ...]) -> str:
     if '_Archived' in rel_parts:
         return 'archived'
@@ -69,11 +66,12 @@ def _archive_totals(pdir: Path) -> dict[str, int]:
     are the source of truth for what the database holds. A chat saved in
     two folders (an older copy left by a rename) counts once.
     """
-    images = docs = chars = 0
+    images = docs = chars = folders = 0
     buckets: dict[str, set[str]] = {'active': set(), 'archived': set(), 'deleted': set()}
     for cj in pdir.rglob('chat.json'):
         if not cj.is_file():
             continue
+        folders += 1
         payload = _read_json(cj)
         cid = str(payload.get('id') or cj.parent)
         buckets[_bucket_state(payload, cj.relative_to(pdir).parts)].add(cid)
@@ -91,14 +89,17 @@ def _archive_totals(pdir: Path) -> dict[str, int]:
                     images += 1
                 else:
                     docs += 1
-    return {'images': images, 'docs': docs, 'chars': chars, 'chats': len(buckets['active']),
+    return {'images': images, 'docs': docs, 'chars': chars, 'folders': folders,
+            'chats': len(buckets['active']),
             'archived': len(buckets['archived']), 'deleted': len(buckets['deleted'])}
 
 
 def describe(provider: str, dirname: str, root: Path, *,
-             checks: dict[str, str] | None = None) -> ProviderStatus:
+             checks: dict[str, str] | None = None,
+             local_subdir: str | None = None) -> ProviderStatus:
     """One provider's status from local files only."""
-    pdir = Path(root) / dirname
+    pdir = (database.provider_dir(Path(root), provider, local_subdir=local_subdir)
+            if provider in database.PROVIDER_DIRS else Path(root) / dirname)
     recorded_checks = checks if checks is not None else {
         **read_checks(Path(root).parent),
         **read_checks(Path(root)),
@@ -140,8 +141,8 @@ def describe(provider: str, dirname: str, root: Path, *,
                 sync_path = alt  # pre-rename sync record; migration happens on run
     sync = _read_json(sync_path)
     info.synced_chats = len(sync)
-    info.chat_folders = _count_chat_folders(pdir)
     totals = _archive_totals(pdir)
+    info.chat_folders = totals['folders']
     info.archive_images = totals['images']
     info.archive_docs = totals['docs']
     info.archive_chars = totals['chars']
@@ -151,12 +152,17 @@ def describe(provider: str, dirname: str, root: Path, *,
     return info
 
 
-def scan(root: Path, *, checks_root: Path | None = None) -> list[ProviderStatus]:
+def scan(root: Path, *, checks_root: Path | None = None,
+         local_subdir: str | None = None) -> list[ProviderStatus]:
     """Status for every provider, in fixed display order."""
     checks = {**read_checks(Path(root).parent), **read_checks(Path(root))}
     if checks_root is not None:
         checks.update(read_checks(checks_root))
-    return [describe(prov, d, root, checks=checks) for prov, d in PROVIDER_DIRS]
+        if local_subdir is None:
+            with contextlib.suppress(config.SettingsError, ValueError):
+                local_subdir = config.local_agents_subdir(checks_root)
+    return [describe(prov, d, root, checks=checks, local_subdir=local_subdir)
+            for prov, d in PROVIDER_DIRS]
 
 
 def format_status(info: ProviderStatus) -> str:
@@ -199,13 +205,15 @@ def main(argv=None):
     ap.add_argument('-o', '--output-dir', default=None,
                     help='database folder (default: the configured one)')
     args = ap.parse_args(argv)
-    root = Path(args.output_dir) if args.output_dir else archive_root()
+    root = Path(args.output_dir).expanduser() if args.output_dir else archive_root()
     state = database.inspect(root)
     if state.kind in ('missing', 'file', 'foreign'):
         print(f'error: {state.message()}')
         return 2
+    checks_root = (default_root()
+                   if (not args.output_dir or config.is_configured_archive(root)) else None)
     print(f'ReclaimMyChats database status — scan root: {root}\n')
-    for info in scan(root, checks_root=None if args.output_dir else default_root()):
+    for info in scan(root, checks_root=checks_root):
         print(format_status(info))
         print()
     return 0

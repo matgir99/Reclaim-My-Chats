@@ -37,6 +37,7 @@ from types import SimpleNamespace
 
 from ..core import engine
 from ..core.events import emit
+from ..core.filecache import FileCache
 from ..core.model import Chat
 from . import sqlite_files
 from .agent_transcript import (Transcript, code, file_name, first_line_title,
@@ -180,7 +181,44 @@ def _version(files: list[Path], row: dict) -> str:
     return f'{updated} · {len(files)} file(s) · {sizes} bytes'
 
 
-def list_threads(root: Path) -> list[Thread]:
+def _has_turns(files: list[Path], agent_path: str) -> bool:
+    """True if any completed item produces a visible turn, or reading was incomplete."""
+    transcript = ThreadTranscript()
+    state = {'complete': True}
+    for path in files:
+        for record in iter_records(path, state):
+            item = _item(record, agent_path)
+            if item is not None:
+                transcript.add(item)
+                if any(not t.thought for t in transcript.turns()):
+                    return True
+    return not state['complete']
+
+
+def _thread_has_turns(files: list[Path], agent_path: str,
+                      cache: FileCache | None) -> bool:
+    if cache is None:
+        try:
+            return _has_turns(files, agent_path)
+        except OSError:
+            return True
+    for path in files:
+        try:
+            kept = cache.get(path, lambda p=path: {
+                'agent_path': agent_path, 'turns': _has_turns([p], agent_path),
+            })
+            if isinstance(kept, dict) and kept.get('agent_path') == agent_path:
+                has_turns = bool(kept.get('turns'))
+            else:
+                has_turns = _has_turns([path], agent_path)
+        except OSError:
+            return True
+        if has_turns:
+            return True
+    return False
+
+
+def list_threads(root: Path, cache: FileCache | None = None) -> list[Thread]:
     """Every thread in Codex's folders, newest first."""
     index = _index(root)
     threads: list[Thread] = []
@@ -188,13 +226,18 @@ def list_threads(root: Path) -> list[Thread]:
         row = index.get(tid, {})
         meta = {} if row.get('cwd') else _first_meta(files[0])
         spawn = _subagent(row, meta)
+        agent_path = str(spawn.get('agent_path') or '')
+        if not _thread_has_turns(files, agent_path, cache):
+            continue
         cwd = str(row.get('cwd') or meta.get('cwd') or '')
         archived = bool(row.get('archived')) or any(p.parent.name == 'archived_sessions'
                                                     for p in files)
         threads.append(Thread(id=tid, files=files, title=_title(row, spawn), cwd=cwd,
                               project=project_name(cwd), updated_at=_version(files, row),
                               archived=archived, parent=str(spawn.get('parent_thread_id') or ''),
-                              agent_path=str(spawn.get('agent_path') or '')))
+                              agent_path=agent_path))
+    if cache is not None:
+        cache.save()
     titles = {t.id: t.title for t in threads}
     for thread in threads:
         thread.parent_title = titles.get(thread.parent, '')
@@ -392,11 +435,6 @@ def told(parent: Thread) -> dict[str, list[str]]:
     return dict(messages)
 
 
-def sent_to(parent: Thread, agent_path: str) -> list[str]:
-    """What `parent` told the subagent at `agent_path`, in order."""
-    return told(parent).get(_agent_name(agent_path), [])
-
-
 def _fill_tasks(found: list[dict], parent: Thread | None, agent_path: str,
                 messages: dict[str, list[str]] | None) -> None:
     """Gives each message the parent sent this subagent its text."""
@@ -437,7 +475,7 @@ def read_chat(thread: Thread, parent: Thread | None = None,
               else f'{WHO}, thread {thread.id}')
     chat = Chat(id=thread.id, title=title or '(untitled)', source_url=source,
                 turns=transcript.turns(), provider=PROVIDER, project=thread.project)
-    if not chat.turns:
+    if not chat.visible_turns():
         raise RuntimeError('the thread has no messages to save')
     raw = {'thread': {'id': thread.id, 'cwd': thread.cwd, 'archived': thread.archived,
                       'parent': thread.parent or None,
@@ -470,7 +508,7 @@ class Codex(engine.Provider):
 
     def _threads(self, s) -> list[Thread]:
         if s.threads is None:
-            s.threads = list_threads(s.root)
+            s.threads = list_threads(s.root, FileCache('codex-threads', version=3))
         return s.threads
 
     def listing_text(self) -> str:
@@ -494,10 +532,13 @@ class Codex(engine.Provider):
         match = _UUID.search(url.lower())
         if not match:
             raise ValueError('give a Codex thread id (or the path of its rollout file)')
+        wanted = match.group(0)
         for thread in self._threads(s):
-            if thread.id == match.group(0):
+            if thread.id == wanted:
                 return self._ref(thread)  # an archived thread stays archived
-        raise RuntimeError(f'Codex has no thread {match.group(0)} on this computer')
+        if wanted in _thread_files(s.root):
+            raise RuntimeError(f'Codex thread {wanted} has no messages to save')
+        raise RuntimeError(f'Codex has no thread {wanted} on this computer')
 
     def fetch(self, s, ref: engine.ChatRef) -> engine.Fetched:
         thread = ref.data if isinstance(ref.data, Thread) else self.from_url(s, ref.id).data

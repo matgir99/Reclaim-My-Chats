@@ -9,7 +9,7 @@ from pathlib import Path
 
 import flet as ft
 
-from .core import config
+from .core import config, releases
 from .core.service import ALL_PROVIDERS, provider_module
 from .gui import ReclaimWindow
 
@@ -40,6 +40,7 @@ def main() -> int:
             result.write_text(json.dumps({
                 'ok': True, 'providers': list(window.checks),
                 'archive': str(config.archive_root()),
+                'version': releases.app_version(),
             }), encoding='utf-8')
         except Exception as exc:
             result.write_text(json.dumps({'ok': False, 'error': str(exc)}), encoding='utf-8')

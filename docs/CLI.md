@@ -23,7 +23,10 @@ The nine provider names are `googleaistudio`, `deepseek`, `kimi`,
 `codex`. The last three read Antigravity's conversations, Claude Code's
 sessions and Codex's threads from this computer and never open a browser;
 their `--url` takes a conversation, session or thread id (or the path of its
-file). Common
+file). When `local_agents_subdir` (or `RECLAIM_LOCAL_AGENTS_SUBDIR`) is set,
+those three providers default to `<database>/<local_agents_subdir>/<provider>`
+while keeping the database lock at `<database>/.reclaim.lock` (including when
+`-o` names that same folder via a relative path or symlink). Common
 options are `--rebuild`, `--dry-run`, `--list`, `--log`, `--skip N`,
 `--limit N`, `--no-raw`,
 `--only-id ID` (repeatable to merge selected chats), and

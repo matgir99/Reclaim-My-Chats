@@ -131,9 +131,9 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            xvfb-run -a python scripts/smoke_desktop.py dist/release/*
+            xvfb-run -a python scripts/smoke_desktop.py --version "${{ needs.prepare.outputs.version }}" dist/release/*
           else
-            python scripts/smoke_desktop.py dist/release/*
+            python scripts/smoke_desktop.py --version "${{ needs.prepare.outputs.version }}" dist/release/*
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -86,22 +86,31 @@ class TestCompressRaw(unittest.TestCase):
         count, _ = tidy.compress_raw_files(self.db, listed)
         self.assertEqual(count, 1)
 
-    def test_an_update_saves_it_compressed_when_the_setting_is_on(self):
-        config.save(self.root, providers=['chatgpt'], archive=None, compress_raw=True)
+    def test_an_update_saves_it_compressed_by_default_and_plain_when_disabled(self):
         args = engine.parse_args(_Provider(), ['-o', str(self.out)])
         with config.use_root(self.root), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(engine.run_session(_Provider(), None, args), 0)
         folder = self.out / 'Saved'
         self.assertFalse((folder / 'raw.json').exists())
+        self.assertTrue((folder / 'raw.json.gz').is_file())
         self.assertEqual(writer.read_raw(folder), RESPONSE)
         self.assertLess((folder / 'raw.json.gz').stat().st_size,
                         len(json.dumps(RESPONSE)) // 5)
 
-    def test_the_setting_is_off_until_chosen_and_must_be_true_or_false(self):
-        self.assertFalse(config.compress_raw(self.root))
-        config.save(self.root, providers=['chatgpt'], archive=None, compress_raw=True)
+        config.save(self.root, providers=['chatgpt'], archive=None, compress_raw=False)
+        args2 = engine.parse_args(_Provider(), ['--rebuild', '-o', str(self.out)])
+        with config.use_root(self.root), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(engine.run_session(_Provider(), None, args2), 0)
+        self.assertTrue((folder / 'raw.json').is_file())
+        self.assertFalse((folder / 'raw.json.gz').exists())
+
+    def test_the_setting_is_on_by_default_and_must_be_true_or_false(self):
         self.assertTrue(config.compress_raw(self.root))
         config.save(self.root, providers=['chatgpt'], archive=None, compress_raw=False)
+        self.assertFalse(config.compress_raw(self.root))
+        self.assertIs(json.loads((self.root / '.reclaim.json').read_text())['compress_raw'], False)
+        config.save(self.root, providers=['chatgpt'], archive=None, compress_raw=True)
+        self.assertTrue(config.compress_raw(self.root))
         self.assertNotIn('compress_raw', json.loads((self.root / '.reclaim.json').read_text()))
         (self.root / '.reclaim.json').write_text('{"compress_raw": "yes"}')
         with self.assertRaisesRegex(config.SettingsError, 'compress_raw'):
@@ -264,6 +273,48 @@ class TestADamagedCompressedResponse(unittest.TestCase):
             os.utime(old['dir'] / 'chat.json', (1, 1))
             SyncState(out, 'chatgpt').mark('d1', '2', str(new['md']), title='New')
             self.assertEqual(len(tidy.find_duplicates(db)), 1)
+
+
+class TestLocalSubdirExplicitOutput(unittest.TestCase):
+    def test_tidy_and_status_preserve_local_subdir_for_configured_database(self):
+        from reclaim.core import status
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            db = root / 'chats'
+            other_db = root / 'other-chats'
+            database.init(db)
+            database.init(other_db)
+            config.save(root, providers=['codex'], archive=str(db),
+                        local_agents_subdir='Work computer')
+
+            codex_dir = db / 'Work computer' / 'Codex'
+            saved = writer.write_chat(chat('cx1', 'Nested'), codex_dir, updated_at='1')
+            writer.write_raw(saved['dir'], RESPONSE)
+
+            other_codex = other_db / 'Work computer' / 'Codex'
+            other_saved = writer.write_chat(chat('cx2', 'Other'), other_codex, updated_at='1')
+            writer.write_raw(other_saved['dir'], RESPONSE)
+
+            with config.use_root(root), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(tidy.main(['--compress-raw', '--apply', '-o', str(db)]), 0)
+            self.assertFalse((saved['dir'] / 'raw.json').exists())
+            self.assertTrue((saved['dir'] / 'raw.json.gz').is_file())
+
+            buf = io.StringIO()
+            with patch.dict(os.environ, {'RECLAIM_HOME': str(root)}), contextlib.redirect_stdout(buf):
+                self.assertEqual(status.main(['-o', str(db)]), 0)
+            self.assertIn('Work computer', buf.getvalue())
+            self.assertIn('chats in database: 1', buf.getvalue())
+
+            # An unrelated database passed via -o must NOT inherit local_agents_subdir.
+            other_buf = io.StringIO()
+            with patch.dict(os.environ, {'RECLAIM_HOME': str(root)}), contextlib.redirect_stdout(other_buf):
+                self.assertEqual(tidy.main(['--compress-raw', '--apply', '-o', str(other_db)]), 0)
+                self.assertEqual(status.main(['-o', str(other_db)]), 0)
+            self.assertTrue((other_saved['dir'] / 'raw.json').is_file())
+            self.assertFalse((other_saved['dir'] / 'raw.json.gz').exists())
+            self.assertNotIn('Work computer', other_buf.getvalue())
 
 
 if __name__ == '__main__':

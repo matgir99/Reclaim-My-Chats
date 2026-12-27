@@ -51,7 +51,8 @@ class TestInstall(unittest.TestCase):
 
     def install(self, mode: str, stop: threading.Event | None = None) -> str | None:
         command = [sys.executable, '-c', INSTALLER, mode, str(self.target)]
-        found = lambda: str(self.target) if self.target.is_file() else None  # noqa: E731
+        def found():
+            return str(self.target) if self.target.is_file() else None
         with (patch.object(chromium, '_command', return_value=command),
               patch.object(chromium.browser, 'find_playwright_chromium', side_effect=found),
               patch.object(chromium, 'emit',

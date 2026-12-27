@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import PurePosixPath, PureWindowsPath
 
 from ..core.model import Attachment, Turn
 
@@ -139,10 +139,3 @@ class Transcript:
 def first_line_title(text: str, limit: int = 80) -> str:
     """A title from the first words of a message."""
     return short(re.sub(r'\s+', ' ', text or ''), limit)
-
-
-def relative(path: Path, root: Path) -> str:
-    try:
-        return path.relative_to(root).as_posix()
-    except ValueError:
-        return str(path)

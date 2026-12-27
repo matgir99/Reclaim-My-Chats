@@ -5,8 +5,12 @@ from __future__ import annotations
 
 import unittest
 from collections.abc import Callable
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
+from reclaim.core import engine, retry
 from reclaim.core.events import ProgressEvent, routed
 from reclaim.core.model import Attachment, Chat, Turn
 from reclaim.providers import chatgpt, claude, deepseek, googleaistudio, kimi
@@ -57,7 +61,10 @@ class TestMissedFiles(unittest.TestCase):
             (chat, _), warned = warnings_of(
                 lambda: chatgpt.fetch_conversation(None, 'token', 'synthetic'))
         self.assertIn('[attachment could not be downloaded]', chat.turns[0].text)
-        self.assertEqual(warned, ['could not save attachment notes.pdf (file_not_found)'])
+        self.assertEqual(warned, [(
+            'could not save attachment notes.pdf (file_not_found); '
+            'the service reported the file as not found, so the chat was saved without it'
+        )])
 
     def test_chatgpt_download_keeps_the_reason(self):
         meta = {'status': 'success', 'download_url': 'https://files.test/a'}
@@ -120,6 +127,214 @@ class TestMissedFiles(unittest.TestCase):
             data, warned = warnings_of(lambda: drive.fetch('1AbCdEf'))
         self.assertIsNone(data)
         self.assertEqual(warned, ['could not save Drive file 1AbCdEf (HTTP 404)'])
+
+    def test_chatgpt_http_403_keeps_server_detail_without_login_refused_text(self):
+        err = retry.AuthError(
+            'ChatGPT GET: HTTP 403, the login was refused. Log in again and retry. '
+            '(Asset access denied)', 403, detail='Asset access denied')
+        with patch.object(chatgpt, '_get', side_effect=err):
+            blob, info = chatgpt._download_asset(_Page({}), 'token', 'file-a')
+        self.assertIsNone(blob)
+        self.assertEqual(info, {'error': 'HTTP 403: Asset access denied', 'error_status': 403})
+        self.assertNotIn('login was refused', info['error'].lower())
+
+    def test_chatgpt_http_404_warns_once_and_is_not_retried_next_update(self):
+        node = {'id': 'one', 'message': {
+            'author': {'role': 'user'}, 'content': {'content_type': 'text', 'parts': ['See file']},
+            'metadata': {'attachments': [{'id': 'file-missing', 'name': 'notes.pdf'}]}}}
+        conversation = {'title': 'Doc Chat', 'mapping': {'one': node}, 'current_node': 'one'}
+
+        def fake_get(_page, _token, url):
+            if '/backend-api/files/download/' in url:
+                raise retry.RequestFailed('ChatGPT GET failed: HTTP 404', 404,
+                                           detail='File not found')
+            return conversation
+
+        events: list[ProgressEvent] = []
+        session = SimpleNamespace(page=object(), token='tok', project_names={})
+        refs = [engine.ChatRef(id='c1', title='Doc Chat', updated_at='2026-01-01')]
+        with (TemporaryDirectory() as tmp,
+              patch.object(chatgpt, '_get', side_effect=fake_get),
+              patch.object(engine.time, 'sleep'),
+              routed(events.append)):
+            out_dir = Path(tmp)
+            engine.download(chatgpt.SPEC, session, refs, out_dir,
+                            skip_unchanged=True, save_raw=False)
+            first_warnings = [e.message for e in events if e.kind == 'warning']
+            self.assertEqual(len(first_warnings), 1)
+            self.assertIn('HTTP 404: File not found', first_warnings[0])
+            self.assertIn('not found', first_warnings[0])
+            self.assertNotIn('1 of 3', first_warnings[0])
+            md_files = list(out_dir.rglob('*.md'))
+            self.assertEqual(len(md_files), 1)
+            self.assertIn('[attachment could not be downloaded]',
+                          md_files[0].read_text(encoding='utf-8'))
+
+            events.clear()
+            engine.download(chatgpt.SPEC, session, refs, out_dir,
+                            skip_unchanged=True, save_raw=False)
+            self.assertEqual([e.kind for e in events], ['chat_started', 'chat_skipped'])
+
+    def test_chatgpt_sandbox_http_404_warns_once_and_is_not_retried_next_update(self):
+        node = {'id': 'one', 'message': {
+            'id': 'msg-1',
+            'author': {'role': 'assistant'},
+            'content': {'content_type': 'text',
+                        'parts': ['[Download CSV](sandbox:/mnt/data/report.csv)']}}}
+        conversation = {'title': 'Report Chat', 'mapping': {'one': node}, 'current_node': 'one'}
+
+        def fake_get(_page, _token, url):
+            if '/interpreter/download' in url:
+                raise retry.RequestFailed('ChatGPT GET failed: HTTP 404', 404,
+                                           detail='File not found')
+            return conversation
+
+        events: list[ProgressEvent] = []
+        session = SimpleNamespace(page=object(), token='tok', project_names={})
+        refs = [engine.ChatRef(id='c2', title='Report Chat', updated_at='2026-01-01')]
+        with (TemporaryDirectory() as tmp,
+              patch.object(chatgpt, '_get', side_effect=fake_get),
+              patch.object(engine.time, 'sleep'),
+              routed(events.append)):
+            out_dir = Path(tmp)
+            engine.download(chatgpt.SPEC, session, refs, out_dir,
+                            skip_unchanged=True, save_raw=False)
+            first_warnings = [e.message for e in events if e.kind == 'warning']
+            self.assertEqual(len(first_warnings), 1)
+            self.assertIn('generated file report.csv', first_warnings[0])
+            self.assertIn('HTTP 404: File not found', first_warnings[0])
+            self.assertNotIn('1 of 3', first_warnings[0])
+
+            events.clear()
+            engine.download(chatgpt.SPEC, session, refs, out_dir,
+                            skip_unchanged=True, save_raw=False)
+            self.assertEqual([e.kind for e in events], ['chat_started', 'chat_skipped'])
+
+    def test_chatgpt_http_403_attachment_warning_during_download_omits_login_refused(self):
+        node = {'id': 'one', 'message': {
+            'author': {'role': 'user'}, 'content': {'content_type': 'text', 'parts': ['See file']},
+            'metadata': {'attachments': [{'id': 'file-denied', 'name': 'notes.pdf'}]}}}
+        conversation = {'title': 'Denied Chat', 'mapping': {'one': node}, 'current_node': 'one'}
+
+        def fake_get(_page, _token, url):
+            if '/backend-api/files/download/' in url:
+                raise retry.AuthError(
+                    'ChatGPT GET: HTTP 403, the login was refused. Log in again and retry.',
+                    403, detail='Asset access denied')
+            return conversation
+
+        events: list[ProgressEvent] = []
+        session = SimpleNamespace(page=object(), token='tok', project_names={})
+        refs = [engine.ChatRef(id='c3', title='Denied Chat', updated_at='2026-01-01')]
+        with (TemporaryDirectory() as tmp,
+              patch.object(chatgpt, '_get', side_effect=fake_get),
+              patch.object(engine.time, 'sleep'),
+              routed(events.append)):
+            engine.download(chatgpt.SPEC, session, refs, Path(tmp),
+                            skip_unchanged=True, save_raw=False)
+            warnings = [e.message for e in events if e.kind == 'warning']
+            self.assertEqual(len(warnings), 1)
+            self.assertIn('HTTP 403: Asset access denied', warnings[0])
+            self.assertNotIn('login was refused', warnings[0].lower())
+
+    def test_chatgpt_ace_pod_expired_warns_once_without_retry(self):
+        node = {'id': 'one', 'message': {
+            'id': 'msg-1', 'author': {'role': 'assistant'},
+            'content': {'content_type': 'text',
+                        'parts': ['[Download](sandbox:/mnt/data/out.csv)']}}}
+        conversation = {'title': 'Expired Pod', 'mapping': {'one': node}, 'current_node': 'one'}
+
+        def fake_get(_page, _token, url):
+            if '/interpreter/download' in url:
+                return {'status': 'error', 'error_code': 'ace_pod_expired'}
+            return conversation
+
+        events: list[ProgressEvent] = []
+        session = SimpleNamespace(page=object(), token='tok', project_names={})
+        refs = [engine.ChatRef(id='c4', title='Expired Pod', updated_at='2026-01-01')]
+        with (TemporaryDirectory() as tmp,
+              patch.object(chatgpt, '_get', side_effect=fake_get),
+              patch.object(engine.time, 'sleep'),
+              routed(events.append)):
+            out_dir = Path(tmp)
+            engine.download(chatgpt.SPEC, session, refs, out_dir,
+                            skip_unchanged=True, save_raw=False)
+            warnings = [e.message for e in events if e.kind == 'warning']
+            self.assertEqual(len(warnings), 1)
+            self.assertIn('ace_pod_expired', warnings[0])
+            self.assertNotIn('1 of 3', warnings[0])
+            events.clear()
+            engine.download(chatgpt.SPEC, session, refs, out_dir,
+                            skip_unchanged=True, save_raw=False)
+            self.assertEqual([e.kind for e in events], ['chat_started', 'chat_skipped'])
+
+    def test_chatgpt_sandbox_links_preserve_names_strip_dups_and_ignore_fences(self):
+        text = (
+            'Here is a chart:\n\n'
+            '![plot](sandbox:/mnt/data/plot.png)\n\n'
+            '![plot](sandbox:/mnt/data/plot.png)\n\n'
+            '[chart.png](sandbox:/mnt/data/chart.png)\n\n'
+            '```markdown\n![example](sandbox:/mnt/data/code.png)\n```'
+        )
+        node = {'id': 'one', 'message': {
+            'id': 'msg-2', 'author': {'role': 'assistant'},
+            'content': {'content_type': 'text', 'parts': [text]}}}
+        conversation = {'title': 'Sandbox Links', 'mapping': {'one': node}, 'current_node': 'one'}
+        called_paths: list[str] = []
+
+        def fake_dl(_page, _token, _cid, _mid, path):
+            called_paths.append(path)
+            return PNG, {'status': 'success', 'mime_type': 'image/png',
+                         'file_name': path.rsplit('/', 1)[-1]}
+
+        with (patch.object(chatgpt, '_get', return_value=conversation),
+              patch.object(chatgpt, '_download_sandbox', side_effect=fake_dl)):
+            chat, _ = chatgpt.fetch_conversation(None, 'tok', 'c5')
+        self.assertEqual(called_paths, ['/mnt/data/plot.png', '/mnt/data/chart.png'])
+        self.assertEqual(len(chat.turns[0].images), 1)
+        self.assertEqual([(a.filename, a.kind) for a in chat.turns[0].attachments],
+                         [('chart.png', 'image')])
+        self.assertNotIn('sandbox:/mnt/data/plot.png', chat.turns[0].text)
+        self.assertIn('![example](sandbox:/mnt/data/code.png)', chat.turns[0].text)
+
+    def test_chatgpt_sandbox_strip_preserves_identical_link_and_spacing_in_fence(self):
+        fenced = '```markdown\nline1\n\n\n![chart](sandbox:/mnt/data/a.png)\n```'
+        text = f'Before:\n\n![chart](sandbox:/mnt/data/a.png)\n\n{fenced}'
+        node = {'id': 'one', 'message': {
+            'id': 'msg-3', 'author': {'role': 'assistant'},
+            'content': {'content_type': 'text', 'parts': [text]}}}
+        conversation = {'title': 'Fence Exact', 'mapping': {'one': node}, 'current_node': 'one'}
+
+        def fake_dl(_page, _token, _cid, _mid, path):
+            return PNG, {'status': 'success', 'mime_type': 'image/png',
+                         'file_name': path.rsplit('/', 1)[-1]}
+
+        with (patch.object(chatgpt, '_get', return_value=conversation),
+              patch.object(chatgpt, '_download_sandbox', side_effect=fake_dl)):
+            chat, _ = chatgpt.fetch_conversation(None, 'tok', 'c6')
+        self.assertEqual(len(chat.turns[0].images), 1)
+        self.assertIn(fenced, chat.turns[0].text)
+        self.assertEqual(chat.turns[0].text.count('![chart](sandbox:/mnt/data/a.png)'), 1)
+        self.assertTrue(chat.turns[0].text.startswith('Before:\n\n```markdown'))
+
+    def test_claude_resolves_relative_preview_url(self):
+        data = {'chat_messages': [{
+            'uuid': 'm1', 'sender': 'human', 'text': 'Look', 'content': [],
+            'files': [{'file_name': 'rel.png', 'preview_url': '/api/files/rel.png'}]}],
+            'current_leaf_message_uuid': 'm1'}
+        page = _Page({'https://claude.ai/api/files/rel.png': _Response(200, PNG)})
+        with patch.object(claude, '_get', return_value=data):
+            chat, _ = claude.fetch_conversation(page, 'org', 'c1')
+        self.assertEqual(chat.turns[0].attachments[0].data, PNG)
+
+    def test_sandbox_link_regex_rejects_truncated_link_in_linear_time(self):
+        import time
+
+        bad = '[Download](sandbox:/mnt/data/' + 'a' * 5000
+        start = time.monotonic()
+        matches = chatgpt._SANDBOX_LINK_RE.findall(bad)
+        self.assertEqual(matches, [])
+        self.assertLess(time.monotonic() - start, 0.5)
 
 
 if __name__ == '__main__':

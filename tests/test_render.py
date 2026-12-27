@@ -173,7 +173,6 @@ class _Fake(engine.Provider):
     def open(self, page):
         emit(None, 'login_needed', self.name, message='Log in to Fake in the browser window.')
         emit(None, 'logged_in', self.name, message='Logged in.')
-        return None
 
     def listing(self, session):
         return [engine.ChatRef('a', 'Alpha', '1'), engine.ChatRef('b', 'Beta', '1')]

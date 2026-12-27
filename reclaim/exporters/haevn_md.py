@@ -127,6 +127,46 @@ def _fallback_payload_from_md(chat_dir: Path) -> dict | None:
             'provider': provider, 'turns': turns}
 
 
+_LIFECYCLE_DIRS = frozenset(('_Archived', '_Deleted'))
+_LOCAL_DIR_NAMES = frozenset(('Google Antigravity', 'Claude Code', 'Codex'))
+
+
+def _is_lifecycle_rel(provider_dir: Path, rel: Path) -> bool:
+    parts = rel.parts
+    if not parts:
+        return False
+    if parts[0] in _LIFECYCLE_DIRS:
+        return True
+    if provider_dir.name not in _DIR_PROVIDER:
+        return any(
+            parts[i] in _LOCAL_DIR_NAMES and parts[i + 1] in _LIFECYCLE_DIRS
+            for i in range(len(parts) - 1)
+        )
+    return False
+
+
+def _iter_export_dirs(provider_dir: Path) -> list[tuple[Path, str]]:
+    """Return `(chat_dir, zip_slug)` for chats under `provider_dir`, including projects."""
+    found: list[tuple[Path, str]] = []
+    seen_dirs: set[Path] = set()
+    for cj in sorted(provider_dir.rglob('chat.json')):
+        if not cj.is_file():
+            continue
+        rel = cj.parent.relative_to(provider_dir)
+        if _is_lifecycle_rel(provider_dir, rel):
+            continue
+        found.append((cj.parent, rel.as_posix()))
+        seen_dirs.add(cj.parent.resolve())
+    for chat_dir in sorted(provider_dir.iterdir()):
+        if (not chat_dir.is_dir() or chat_dir.name in _LIFECYCLE_DIRS
+                or chat_dir.resolve() in seen_dirs):
+            continue
+        if provider_dir.name not in _DIR_PROVIDER and not any(chat_dir.glob('*.md')):
+            continue
+        found.append((chat_dir, chat_dir.name))
+    return found
+
+
 def export_zip(archive_root: Path, out_zip: Path) -> dict:
     archive_root = Path(archive_root)
     stats = {'chats': 0, 'media': 0, 'skipped': 0}
@@ -136,9 +176,7 @@ def export_zip(archive_root: Path, out_zip: Path) -> dict:
         for provider_dir in sorted(archive_root.iterdir()):
             if not provider_dir.is_dir() or provider_dir.name.startswith(('.', '__')):
                 continue
-            for chat_dir in sorted(provider_dir.iterdir()):
-                if not chat_dir.is_dir():
-                    continue
+            for chat_dir, slug in _iter_export_dirs(provider_dir):
                 payload = None
                 cj = chat_dir / 'chat.json'
                 if cj.exists():
@@ -152,7 +190,6 @@ def export_zip(archive_root: Path, out_zip: Path) -> dict:
                     stats['skipped'] += 1
                     continue
                 md = chat_to_haevn_md(payload)
-                slug = chat_dir.name
                 z.writestr(f'{provider_dir.name}/{slug}.md', md)
                 stats['chats'] += 1
                 for f in chat_dir.iterdir():

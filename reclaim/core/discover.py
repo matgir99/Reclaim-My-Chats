@@ -33,8 +33,9 @@ class Found:
     """A database on this computer, with the login data folder used with it."""
     database: Path
     chats: int
-    profile: Path | None = None   # a login data folder that exists
-    home: Path | None = None      # the Reclaim My Chats folder whose settings use them
+    profile: Path | None = None              # a login data folder that exists
+    home: Path | None = None                 # the Reclaim My Chats folder whose settings use them
+    local_agents_subdir: str | None = None   # per-computer subfolder for local coding agents
 
 
 def _same(a: Path, b: Path) -> bool:
@@ -73,13 +74,14 @@ def _folders(start: Path, depth: int, deadline: float):
             queue.append((Path(entry.path), level + 1))
 
 
-def _from_home(home: Path) -> tuple[Path, Path | None] | None:
-    """The database and login data folder a Reclaim My Chats folder's settings name."""
+def _from_home(home: Path) -> tuple[Path, Path | None, str | None] | None:
+    """The database, login data folder, and local subfolder a home's settings name."""
     try:
         db, profile = config.archive_root(home), config.profile_root(home)
+        local_sub = config.local_agents_subdir(home)
     except (config.SettingsError, OSError):
         return None
-    return db, profile if os.path.isdir(profile) else None
+    return db, profile if os.path.isdir(profile) else None, local_sub
 
 
 def _usable(db: Path) -> bool:
@@ -89,17 +91,27 @@ def _usable(db: Path) -> bool:
         return False
 
 
+def _sync_record_count(path: Path) -> int:
+    try:
+        records = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return 0
+    return len(records) if isinstance(records, dict) else 0
+
+
 def _chats(db: Path) -> int:
     """The chats a database holds, from its sync records (one small file per
     provider; the chat folders are not read)."""
     count = 0
     for provider, folder in database.PROVIDER_DIRS.items():
-        try:
-            records = json.loads((db / folder / f'.last_sync_{provider}.json')
-                                 .read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            continue
-        count += len(records) if isinstance(records, dict) else 0
+        count += _sync_record_count(db / folder / f'.last_sync_{provider}.json')
+    if db.is_dir():
+        for entry in db.iterdir():
+            if not entry.is_dir() or entry.name.startswith('.') or entry.name in ('_Archived', '_Deleted'):
+                continue
+            for provider in database.LOCAL_PROVIDERS:
+                folder = database.PROVIDER_DIRS[provider]
+                count += _sync_record_count(entry / folder / f'.last_sync_{provider}.json')
     return count
 
 
@@ -115,11 +127,11 @@ def find(root: Path, *, search: Path | None = None, depth: int = DEPTH,
             homes.append(folder)
         if _is_file(folder / database.MARKER):
             databases.append(folder)
-    profiles: dict[Path, tuple[Path | None, Path]] = {}
+    profiles: dict[Path, tuple[Path | None, Path, str | None]] = {}
     for home in homes:
         named = None if _same(home, root) else _from_home(home)
         if named and _usable(named[0]):
-            profiles.setdefault(named[0].resolve(), (named[1], home))
+            profiles.setdefault(named[0].resolve(), (named[1], home, named[2]))
             databases.append(named[0])
     try:
         own = config.archive_root(root)
@@ -130,6 +142,6 @@ def find(root: Path, *, search: Path | None = None, depth: int = DEPTH,
         key = db.resolve()
         if key in found or _same(db, own) or not _usable(db):
             continue
-        profile, home = profiles.get(key, (None, None))
-        found[key] = Found(db, _chats(db), profile, home)
+        profile, home, local_sub = profiles.get(key, (None, None, None))
+        found[key] = Found(db, _chats(db), profile, home, local_sub)
     return sorted(found.values(), key=lambda f: (-f.chats, str(f.database)))

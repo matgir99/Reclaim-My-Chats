@@ -14,10 +14,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from reclaim.core import database
+from reclaim.core import database, writer
 from reclaim.core.events import ProgressEvent
 from reclaim.core.service import ArchiveController
 from reclaim.providers import codex
+from reclaim.core.filecache import ENV_DIR as CACHE_ENV_DIR
 
 A = '01a10000-0000-7000-8000-00000000000a'      # the user's thread, in two files
 SEG = '01a10000-0000-7000-8000-0000000000a2'
@@ -141,6 +142,9 @@ class TestCodex(unittest.TestCase):
         env = patch.dict(os.environ, {codex.ENV_DIR: str(self.root)})
         env.start()
         self.addCleanup(env.stop)
+        cache_env = patch.dict(os.environ, {CACHE_ENV_DIR: str(self.home / 'cache')})
+        cache_env.start()
+        self.addCleanup(cache_env.stop)
         fill(self.root)
         self.app = self.home / 'app'
         self.app.mkdir()
@@ -181,7 +185,9 @@ class TestCodex(unittest.TestCase):
         self.assertLess(md.index('The shelf is planned.'), md.index('thanks'))
         self.assertIn('Welcome.', md)
         self.assertEqual(len(list((self.base / 'Home Build' / 'Shelf').glob('*.png'))), 1)
-        raw = json.loads((self.base / 'Home Build' / 'Shelf' / 'raw.json').read_text())
+        raw = writer.read_raw(self.base / 'Home Build' / 'Shelf')
+        assert raw is not None
+        self.assertTrue((self.base / 'Home Build' / 'Shelf' / 'raw.json.gz').is_file())
         self.assertEqual(len(raw['thread']['files']), 2)
         ran = next(i for i in raw['items'] if i['type'] == 'CommandExecution')
         self.assertEqual(len(ran['aggregated_output']), 2000)
@@ -313,6 +319,93 @@ class TestCodex(unittest.TestCase):
             self.assertEqual(codex.data_dir(), Path('/x/codex'))
         with patch.dict(os.environ, {codex.ENV_DIR: '', 'CODEX_HOME': ''}):
             self.assertEqual(codex.data_dir(), Path.home() / '.codex')
+
+    def test_a_thread_with_only_bookkeeping_is_skipped_until_messages_arrive(self):
+        empty_id = '01a10000-0000-7000-8000-00000000000e'
+        day = self.root / 'sessions' / '2026' / '11' / '02'
+        rollout = day / f'rollout-2026-11-02T09-00-00-{empty_id}.jsonl.zst'
+        guardian_source = {'subagent': {'other': 'guardian'}}
+        write(rollout, [
+            meta(empty_id, '/home/u/Home Build', guardian_source),
+            {'type': 'response_item', 'payload': {'type': 'compaction'}},
+            {'type': 'event_msg', 'payload': {'type': 'thread_settings_applied'}},
+        ], compress=True)
+        con = sqlite3.connect(self.root / 'state_5.sqlite')
+        con.execute('INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    (empty_id, '', '/home/u/Home Build', 'Guardian review', 'Guardian review',
+                     '', 0, json.dumps(guardian_source), 400))
+        con.commit()
+        con.close()
+
+        session = codex.SPEC.open(None)
+        refs = codex.SPEC.listing(session)
+        self.assertNotIn(empty_id, [r.id for r in refs])
+        code, events = self.update()
+        self.assertEqual(code, 0)
+        self.assertFalse([e for e in events if e.kind == 'error'])
+        with self.assertRaisesRegex(RuntimeError, 'has no messages to save'):
+            codex.SPEC.from_url(session, empty_id)
+
+        # Once messages arrive, FileCache invalidates and the thread is saved.
+        write(rollout, [
+            meta(empty_id, '/home/u/Home Build', guardian_source),
+            user_message(1, 'review diff'),
+            agent(2, 'Looks safe.'),
+        ], compress=True)
+        code, events = self.update()
+        self.assertEqual(code, 0)
+        self.assertIn(empty_id, [r.id for r in codex.SPEC.listing(codex.SPEC.open(None))])
+        self.assertIn('Looks safe.', self.md('Home Build', 'Guardian review'))
+
+    def test_a_thought_only_thread_is_skipped_and_rejected_by_read_chat(self):
+        thought_id = '01a10000-0000-7000-8000-00000000000f'
+        day = self.root / 'sessions' / '2026' / '11' / '03'
+        rollout = day / f'rollout-2026-11-03T09-00-00-{thought_id}.jsonl.zst'
+        write(rollout, [
+            meta(thought_id, '/home/u/Home Build'),
+            item('Reasoning', 1, summary_text=[], raw_content=[]),
+        ], compress=True)
+        refs = codex.SPEC.listing(codex.SPEC.open(None))
+        self.assertNotIn(thought_id, [r.id for r in refs])
+        thread = codex.Thread(id=thought_id, files=[rollout], title='Thoughts',
+                              project='Home Build', updated_at='1')
+        with self.assertRaisesRegex(RuntimeError, 'has no messages to save'):
+            codex.read_chat(thread)
+
+    def test_unreadable_rollout_is_isolated_during_listing(self):
+        real_has_turns = codex._has_turns
+
+        def flaky(files, agent_path):
+            if any(B in f.name for f in files):
+                raise PermissionError('denied')
+            return real_has_turns(files, agent_path)
+
+        cache = codex.FileCache('test-codex-unreadable', version=2)
+        with patch.object(cache, 'save'), patch.object(codex, '_has_turns', side_effect=flaky):
+            ids = {t.id for t in codex.list_threads(self.root, cache=cache)}
+        self.assertIn(B, ids)
+        self.assertIn(A, ids)
+        self.assertFalse(any(B in k for k in cache._new))
+
+    def test_incomplete_or_malformed_rollout_is_not_filtered_as_empty(self):
+        bad_json_id = '01a10000-0000-7000-8000-000000000010'
+        trunc_zst_id = '01a10000-0000-7000-8000-000000000011'
+        empty_ok_id = '01a10000-0000-7000-8000-000000000012'
+        day = self.root / 'sessions' / '2026' / '11' / '04'
+        day.mkdir(parents=True, exist_ok=True)
+        bad_json = day / f'rollout-2026-11-04T09-00-00-{bad_json_id}.jsonl'
+        bad_json.write_text('{not valid json\n', encoding='utf-8')
+        trunc_zst = day / f'rollout-2026-11-04T09-01-00-{trunc_zst_id}.jsonl.zst'
+        trunc_zst.write_bytes(b'\x28\xb5\x2f\xfd\x00')  # truncated zstd frame
+        empty_ok = day / f'rollout-2026-11-04T09-02-00-{empty_ok_id}.jsonl'
+        write(empty_ok, [meta(empty_ok_id, '/home/u/Home Build')], compress=False)
+
+        cache = codex.FileCache('test-codex-incomplete', version=3)
+        with patch.object(cache, 'save'):
+            ids = {t.id for t in codex.list_threads(self.root, cache=cache)}
+        self.assertIn(bad_json_id, ids)
+        self.assertIn(trunc_zst_id, ids)
+        self.assertNotIn(empty_ok_id, ids)
 
 
 if __name__ == '__main__':

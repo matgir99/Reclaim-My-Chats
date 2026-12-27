@@ -54,4 +54,6 @@ jobs:
         timeout-minutes: 16
         run: bash scripts/apt_install.sh xvfb $(flet --version --json | python -c "import json,sys; print(' '.join(json.load(sys.stdin)['linux_dependencies']))")
       - name: Test controls in the Flet device host
-        run: xvfb-run -a flet test linux flet_integration --tests-dir tests --yes -v
+        # Unset GITHUB_ACTIONS in the shell so Flutter uses the expanded test
+        # reporter and prints full failure traces instead of truncating groups.
+        run: env -u GITHUB_ACTIONS xvfb-run -a flet test linux flet_integration --tests-dir tests --yes -v

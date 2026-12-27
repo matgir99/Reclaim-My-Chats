@@ -16,12 +16,13 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import browser, config, database, discover, locks, logs, status
+from . import browser, config, database, discover, locks, logs, releases, status
 from .events import EventSink, ProgressEvent
 from .render import TerminalRenderer, fanout
 
 OK, INFO, WARNING, PROBLEM = 'ok', 'info', 'warning', 'problem'
-_SYNCED_NAMES = {'Dropbox', 'OneDrive', 'Google Drive', 'iCloud Drive', 'Nextcloud', 'pCloud Drive'}
+_SYNCED_NAMES = {'Dropbox', 'OneDrive', 'Google Drive', 'iCloud Drive',
+                 'Nextcloud', 'pCloud Drive', 'MEGA'}
 
 
 @dataclass(frozen=True)
@@ -33,11 +34,8 @@ class Check:
 
 
 def _version() -> str:
-    from importlib.metadata import PackageNotFoundError, version
-    try:
-        return version('reclaimmychats')
-    except PackageNotFoundError:
-        return 'development checkout'
+    ver = releases.app_version()
+    return 'development checkout' if ver == 'dev' else ver
 
 
 def _synced_folder(path: Path) -> str | None:
@@ -72,7 +70,7 @@ def _database_checks(root: Path) -> list[Check]:
         return [Check('Database', PROBLEM, state.message(),
                       'Connect the drive or synced folder, or choose another folder in '
                       'Settings (reclaim init creates a new database).')]
-    infos = status.scan(path)
+    infos = status.scan(path, local_subdir=config.local_agents_subdir(root))
     total = sum(i.chats + i.archived_chats + i.deleted_chats for i in infos)
     stored = [f'{n:,} {state_name}' for n, state_name in
               ((sum(i.archived_chats for i in infos), 'archived'),
@@ -100,7 +98,8 @@ def _found_checks(root: Path) -> list[Check]:
     for found in found_here:
         login = f' · login data {found.profile}' if found.profile else ''
         checks.append(Check('Found database', INFO, f'{found.database} · {found.chats:,} chats{login}',
-                            'To use it: Setup in the window, or set "archive" (and "profile") '
+                            'To use it: Settings → Find existing database in the window, or set '
+                            '"archive" (and "profile") '
                             f'in {Path(root) / config.CONFIG_NAME}.'))
     return checks
 
@@ -135,6 +134,10 @@ def _profile_checks(root: Path) -> list[Check]:
 
 
 def _browser_check(root: Path) -> Check:
+    explicit = browser.configured_chrome(root)
+    if explicit and not browser.chrome_exists(explicit):
+        return Check('Browser', PROBLEM, f'Configured browser not found: {explicit}',
+                     'Update or clear Custom Chrome path in Settings, or unset RECLAIM_CHROME_PATH.')
     chrome = browser.find_chrome(root)
     if chrome:
         return Check('Browser', OK, chrome)

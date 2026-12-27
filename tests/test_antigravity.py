@@ -18,7 +18,7 @@ import warnings
 from pathlib import Path
 from unittest.mock import patch
 
-from reclaim.core import engine, locks
+from reclaim.core import engine, locks, writer
 from reclaim.core.events import ProgressEvent, routed
 from reclaim.core.manifest import SyncState
 from reclaim.core.service import ArchiveController, uses_browser
@@ -340,7 +340,9 @@ class TestProvider(unittest.TestCase):
         child = base / 'Home Server' / 'Code Auditor research subagent'
         child_md = next(child.glob('*.md')).read_text(encoding='utf-8')
         self.assertIn('*From the agent of “Audit”:*\n\nFind bugs.', child_md)
-        raw = json.loads((child / 'raw.json').read_text(encoding='utf-8'))
+        raw = writer.read_raw(child)
+        assert raw is not None
+        self.assertTrue((child / 'raw.json.gz').is_file())
         self.assertEqual([s['type'] for s in raw['steps']], ['system_message', 'planner_response'])
         # Nothing changed: the next update saves nothing.
         code, events = self.update()
@@ -495,7 +497,8 @@ class TestProvider(unittest.TestCase):
         self.assertEqual(saved, ['Screenshot'])
         self.assertIn('image file not found: screen shot.png', ' '.join(warned))
         self.assertTrue(link_saved())
-        raw = json.loads((folder / 'raw.json').read_text(encoding='utf-8'))
+        raw = writer.read_raw(folder)
+        assert raw is not None
         self.assertEqual(raw['steps'][0]['images'], [
             {'mime': 'image/png', 'inline_bytes': 0, 'uri': shot.as_uri()}])
         self.assertEqual(update(), ([], []))

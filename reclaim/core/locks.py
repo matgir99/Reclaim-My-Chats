@@ -21,6 +21,7 @@ import json
 import os
 import secrets
 import socket
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -30,6 +31,7 @@ LOCK_NAME = '.reclaim.lock'
 # processes can still read who holds the lock.
 _WINDOWS_REGION = 1 << 20
 _held: dict[str, tuple[int, str]] = {}  # lock file -> (descriptor, token)
+_held_lock = threading.Lock()
 
 
 class LockedError(RuntimeError):
@@ -124,8 +126,9 @@ def _held_key(lock: Path) -> str:
 def held_here(path: Path) -> bool:
     """True when a process on this computer holds the lock right now."""
     lock = Path(path) / LOCK_NAME
-    if _held_key(lock) in _held:
-        return True
+    with _held_lock:
+        if _held_key(lock) in _held:
+            return True
     try:
         fd = os.open(lock, os.O_RDWR)
     except OSError:
@@ -148,7 +151,9 @@ def acquire(path: Path, purpose: str) -> dict:
     key = _held_key(lock)
     fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        if key in _held or not _try_lock(fd):
+        with _held_lock:
+            already = key in _held
+        if already or not _try_lock(fd):
             raise LockedError(path, read_holder(path) or {}, removable=False, here=True)
         previous = _read_fd(fd)
         if previous and previous.get('host') not in (None, socket.gethostname()):
@@ -159,16 +164,21 @@ def acquire(path: Path, purpose: str) -> dict:
         mine = {'host': socket.gethostname(), 'pid': os.getpid(), 'purpose': purpose,
                 'started': time.strftime('%Y-%m-%d %H:%M:%S'), 'token': secrets.token_hex(8)}
         _write_fd(fd, json.dumps(mine))
+        with _held_lock:
+            if key in _held:
+                _unlock(fd)
+                raise LockedError(path, read_holder(path) or {}, removable=False, here=True)
+            _held[key] = (fd, mine['token'])
     except BaseException:
         os.close(fd)
         raise
-    _held[key] = (fd, mine['token'])
     return mine
 
 
 def release(path: Path, mine: dict) -> None:
     """Give the lock back: empty the file, then release the operating-system lock."""
-    entry = _held.pop(_held_key(Path(path) / LOCK_NAME), None)
+    with _held_lock:
+        entry = _held.pop(_held_key(Path(path) / LOCK_NAME), None)
     if entry is None:
         return
     fd, token = entry
@@ -191,9 +201,12 @@ def remove(path: Path) -> dict | None:
     if holder is None:
         return None
     lock = Path(path) / LOCK_NAME
+    key = _held_key(lock)
     fd = os.open(lock, os.O_RDWR)
     try:
-        if _held_key(lock) in _held or not _try_lock(fd):
+        with _held_lock:
+            already = key in _held
+        if already or not _try_lock(fd):
             raise LockedError(path, holder, removable=False, here=True)
         try:
             _write_fd(fd, '')

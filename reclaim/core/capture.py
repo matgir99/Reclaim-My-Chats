@@ -431,11 +431,8 @@ def _where(error: BaseException) -> str:
 
 
 def _app_version() -> str:
-    from importlib.metadata import PackageNotFoundError, version
-    try:
-        return version('reclaimmychats')
-    except PackageNotFoundError:
-        return 'dev'
+    from .releases import app_version
+    return app_version()
 
 
 def build(provider: str, responses: list[dict], error: BaseException | None = None,

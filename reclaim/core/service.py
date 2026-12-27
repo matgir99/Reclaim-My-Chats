@@ -182,7 +182,8 @@ class ArchiveController:
 
     def run(self, providers: list[str], mode: str = 'update',
             sink: EventSink | None = None, *, log: bool = False,
-            only_ids: list[str] | None = None) -> RunSummary:
+            only_ids: list[str] | None = None,
+            only_ids_by_provider: dict[str, list[str]] | None = None) -> RunSummary:
         """Run a selected set in one Playwright session, off the GUI loop."""
         if mode not in ('update', 'rebuild', 'dry-run', 'check'):
             raise ValueError(f'unknown mode: {mode}')
@@ -194,11 +195,14 @@ class ArchiveController:
         try:
             flags = {'update': [], 'rebuild': ['--rebuild'],
                      'dry-run': ['--dry-run'], 'check': ['--dry-run']}[mode]
-            only_flags = [arg for cid in (only_ids or ()) for arg in ('--only-id', cid)]
             archive = config.archive_root(self.root)
+            local_sub = config.local_agents_subdir(self.root)
             parsed = {}
             for name in chosen:
-                out_dir = archive / PROVIDER_DIRS[name]
+                ids = (only_ids_by_provider.get(name, ())
+                       if only_ids_by_provider is not None else (only_ids or ()))
+                only_flags = [arg for cid in ids for arg in ('--only-id', cid)]
+                out_dir = database.provider_dir(archive, name, local_subdir=local_sub)
                 parsed[name] = provider(name).parse_args(
                     [*flags, *only_flags, '-o', str(out_dir), *(['--log'] if log else [])])
             return self._execute(chosen, parsed, mode, sink, {archive},
@@ -248,9 +252,20 @@ class ArchiveController:
         if not self._lock.acquire(blocking=False):
             raise BusyOperationError(_BUSY)
         try:
-            parsed = {name: provider(name).parse_args(list(argv))
-                      for name in providers}
-            roots = {Path(args.output_dir).parent for args in parsed.values()}
+            with config.use_root(self.root):
+                archive = config.archive_root(self.root)
+                local_sub = config.local_agents_subdir(self.root)
+                parsed = {name: provider(name).parse_args(list(argv))
+                          for name in providers}
+            roots: set[Path] = set()
+            for name, args in parsed.items():
+                out = Path(args.output_dir)
+                expected = database.provider_dir(archive, name, local_subdir=local_sub)
+                try:
+                    same_target = out.resolve() == expected.resolve()
+                except OSError:
+                    same_target = out == expected
+                roots.add(archive if same_target else out.parent)
             readonly = all(_readonly(args) for args in parsed.values())
             # Bound to the terminal now: the log file only gets the events once.
             terminal = TerminalRenderer(sys.stdout, headers=headers,
@@ -322,6 +337,7 @@ class ArchiveController:
         emit(sink, 'provider_started', name, current=index, total=total)
         error = None
         reset_page = False
+        cancelled = False
         try:
             page = get_page()
             if mode == 'check':  # diagnostics: log in and list, nothing else
@@ -335,6 +351,7 @@ class ArchiveController:
                 code = provider(name).run_session(page, args, sink=sink)
         except browser.LoginCancelledError:
             code = 0
+            cancelled = True
             emit(sink, 'stopped', name, message='Stopped while waiting for login')
         except browser.LoginRequiredError as exc:
             code = 2
@@ -345,15 +362,17 @@ class ArchiveController:
             reset_page = isinstance(exc, browser.ProviderNavigationError)
             emit(sink, 'error', name, message=str(exc), detail=traceback.format_exc())
         if mode != 'dry-run' and not _readonly(args):
-            out = Path(getattr(args, 'output_dir',
-                               config.archive_root(self.root) / PROVIDER_DIRS[name]))
+            out = Path(getattr(args, 'output_dir', database.provider_dir(
+                config.archive_root(self.root), name,
+                local_subdir=config.local_agents_subdir(self.root))))
             try:
                 write_attempt(out, started, code, error)
             except OSError as save_error:
                 code = 2
                 emit(sink, 'error', name,
                      message=f'Could not save run status: {save_error}')
-        if code == 0 and mode in ('update', 'rebuild', 'dry-run', 'check', 'cli', 'cli-single'):
+        if (code == 0 and not cancelled and not self._stop.is_set()
+                and mode in ('update', 'rebuild', 'dry-run', 'check', 'cli', 'cli-single')):
             with contextlib.suppress(OSError):
                 record_check(self.root, name, started)
         emit(sink, 'provider_completed', name, current=index,

@@ -15,8 +15,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from reclaim.core import browser, engine
+from reclaim.core import browser, engine, render
 from reclaim.core.batchexecute import decode_response
+from reclaim.core.events import ProgressEvent, routed
 from reclaim.core.writer import write_chat
 from reclaim.providers import chatgpt, chatgpt_import, claude, deepseek, googlegemini, kimi
 
@@ -670,6 +671,204 @@ class TestDeepSeekCompatibility(unittest.TestCase):
             markdown = next(Path(directory).rglob('*.md')).read_text()
             self.assertIn('A remote question', markdown)
             self.assertIn('A remote answer', markdown)
+
+
+class TestChatGPTUpstreamDec2026(unittest.TestCase):
+    def test_interactive_image_group_resolves_async_images(self):
+        from reclaim.providers import chatgpt_references
+
+        text = 'Gallery:\n\ue200image_group\ue202{"query":["alpine lake"]}\ue201'
+        metadata = {
+            'model_dil_v2': {
+                'appData': {
+                    'opGenui': {
+                        'componentResults': {
+                            'w1': {
+                                'componentName': 'AsyncImage',
+                                'state': {
+                                    'images': [{
+                                        'image_search_query': 'alpine lake',
+                                        'title': 'Lake View',
+                                        'content_url': 'https://images.example/lake.jpg',
+                                        'url': 'https://example.invalid/lake',
+                                    }, {
+                                        'image_search_query': 'other query',
+                                        'title': 'Ignored',
+                                        'content_url': 'https://images.example/other.jpg',
+                                    }],
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        }
+        resolved = chatgpt_references.resolve(text, metadata)
+        self.assertIn('[![Lake View](<https://images.example/lake.jpg>)]'
+                      '(<https://example.invalid/lake>)', resolved)
+        self.assertNotIn('Ignored', resolved)
+
+    def test_octet_stream_image_is_saved_as_inline_image(self):
+        png = b'\x89PNG\r\n\x1a\n' + b'\x00' * 16
+        turn = chatgpt.Turn(role='user', text='See attached')
+        node = {'message': {'metadata': {'attachments': [{'id': 'file-old1', 'name': 'photo'}]}}}
+        with patch.object(chatgpt, '_download_asset',
+                          return_value=(png, {'mime_type': 'application/octet-stream'})):
+            chatgpt._add_files(object(), 'tok', turn, node, ['file-old1'])
+        self.assertEqual(turn.images, [png])
+        self.assertEqual(turn.attachments, [])
+
+    def test_interpreter_sandbox_image_file_and_missed_retry(self):
+        png = b'\x89PNG\r\n\x1a\n' + b'\x00' * 16
+        csv_data = b'a,b\n1,2\n'
+        conv = {
+            'title': 'Interpreter test',
+            'current_node': 'm2',
+            'mapping': {
+                'm1': {
+                    'id': 'm1', 'parent': None, 'children': ['m2'],
+                    'message': {'id': 'm1', 'author': {'role': 'user'},
+                                'content': {'content_type': 'text', 'parts': ['Plot this']}},
+                },
+                'm2': {
+                    'id': 'm2', 'parent': 'm1', 'children': [],
+                    'message': {
+                        'id': 'm2', 'author': {'role': 'assistant'}, 'recipient': 'all',
+                        'content': {
+                            'content_type': 'text',
+                            'parts': [(
+                                'Here is your chart:\n\n'
+                                '![Chart](sandbox:/mnt/data/chart.png)\n\n'
+                                'Download [table](sandbox:/mnt/data/summary (1).csv) '
+                                'and [missing](sandbox:/mnt/data/gone.pdf).'
+                            )],
+                        },
+                    },
+                },
+            },
+        }
+        calls = []
+
+        def fake_sandbox(_page, _tok, conv_id, msg_id, path):
+            calls.append((conv_id, msg_id, path))
+            if path.endswith('chart.png'):
+                return png, {'status': 'success', 'mime_type': 'image/png'}
+            if path.endswith('summary (1).csv'):
+                return csv_data, {'status': 'success', 'mime_type': 'text/csv',
+                                  'file_name': 'summary (1).csv'}
+            return None, {'status': 'error', 'error_code': 'ace_pod_expired'}
+
+        missed = []
+        events: list[ProgressEvent] = []
+        with (patch.object(chatgpt, '_get', return_value=conv),
+              patch.object(chatgpt, '_download_sandbox', side_effect=fake_sandbox),
+              patch.object(engine, 'missed', side_effect=lambda p, what: missed.append((p, what))),
+              routed(events.append)):
+            chat, _ = chatgpt.fetch_conversation(object(), 'tok', 'conv-42')
+
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[0], ('conv-42', 'm2', '/mnt/data/chart.png'))
+        self.assertEqual(calls[1], ('conv-42', 'm2', '/mnt/data/summary (1).csv'))
+        reply = chat.turns[1]
+        self.assertEqual(reply.images, [png])
+        self.assertNotIn('sandbox:/mnt/data/chart.png', reply.text)
+        self.assertEqual([a.filename for a in reply.attachments], ['summary (1).csv'])
+        self.assertEqual(reply.attachments[0].data, csv_data)
+        self.assertEqual(missed, [])
+        warnings = [e.message for e in events if e.kind == 'warning']
+        self.assertEqual(len(warnings), 1)
+        self.assertIn('generated file gone.pdf (ace_pod_expired)', warnings[0])
+
+    def test_googlegemini_signed_out_redirects_to_signin_and_waits(self):
+        class _Page:
+            def __init__(self):
+                self.url = 'about:blank'
+                self.html = '<html><body>Sign in</body></html>'
+                self.visits: list[str] = []
+                self.reloads = 0
+
+            def goto(self, url, **_kw):
+                self.url = url
+                self.visits.append(url)
+                return None
+
+            def reload(self, **_kw):
+                self.reloads += 1
+
+            def content(self):
+                return self.html
+
+            @staticmethod
+            def is_closed():
+                return False
+
+        page = _Page()
+
+        def finish_login(*_args, **_kw):
+            page.url = googlegemini.APP_URL
+            page.html = '<script>{"SNlM0e": "synthetic-at", "cfb2h": "synthetic-bl", "FdrFJe": "synthetic-sid"}</script>'
+
+        with (patch.object(googlegemini.time, 'sleep'),
+              patch.object(browser.time, 'sleep'),
+              patch.object(browser, 'set_window_bounds'),
+              patch.object(browser, 'ask_for_login', side_effect=finish_login) as ask,
+              patch.object(browser, 'login_done') as done):
+            tokens = googlegemini.ensure_logged_in(page)
+        self.assertEqual(tokens, {'SNlM0e': 'synthetic-at',
+                                  'cfb2h': 'synthetic-bl',
+                                  'FdrFJe': 'synthetic-sid'})
+        self.assertEqual(page.visits, [googlegemini.APP_URL, googlegemini.SIGN_IN_URL])
+        self.assertEqual(page.reloads, 1)
+        ask.assert_called_once()
+        done.assert_called_once()
+
+        signed_out = _Page()
+        with (patch.object(googlegemini.time, 'sleep'),
+              patch.object(browser, 'emit'),
+              browser.no_login_wait()):
+            with self.assertRaises(browser.LoginRequiredError):
+                googlegemini.ensure_logged_in(signed_out)
+        self.assertEqual(signed_out.visits, [googlegemini.APP_URL])
+
+    def test_multiline_titles_are_collapsed_for_chats_logs_and_markdown(self):
+        raw_title = 'Draft Plan\nPart 2\n'
+        conv = {
+            'id': 'conv-nl',
+            'title': raw_title,
+            'current_node': 'm1',
+            'mapping': {
+                'm1': {'id': 'm1', 'parent': None, 'children': [],
+                       'message': {'id': 'm1', 'author': {'role': 'user'},
+                                   'content': {'content_type': 'text', 'parts': ['Hello']}}},
+            },
+        }
+        with patch.object(chatgpt, '_get', return_value=conv):
+            chat, _ = chatgpt.fetch_conversation(object(), 'tok', 'conv-nl')
+        self.assertEqual(chat.title, 'Draft Plan Part 2')
+
+        with patch.object(chatgpt, 'list_all_conversations',
+                          return_value=[{'id': 'conv-nl', 'title': raw_title, 'update_time': 10}]):
+            refs = chatgpt.SPEC.listing(SimpleNamespace(page=object(), token='tok', listing_complete=False))
+        self.assertEqual(refs[0].title, 'Draft Plan Part 2')
+
+        imported = chatgpt_import.parse_conversation(conv)
+        assert imported is not None
+        self.assertEqual(imported.title, 'Draft Plan Part 2')
+
+        self.assertEqual(
+            render.describe(ProgressEvent('chat_completed', 'chatgpt',
+                                         title='Line 1\nLine 2\n', message='2 turns')),
+            'Line 1 Line 2 — saved (2 turns)',
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = chatgpt.Chat(
+                id='c-nl', title='Line 1\nLine 2\n',
+                source_url='https://chatgpt.com/c/c-nl',
+                turns=[chatgpt.Turn(role='user', text='Hello')], provider='chatgpt',
+            )
+            stats = write_chat(bad, Path(tmp))
+            first_line = Path(stats['md']).read_text(encoding='utf-8').splitlines()[0]
+            self.assertEqual(first_line, '# Line 1 Line 2')
 
 
 if __name__ == '__main__':
