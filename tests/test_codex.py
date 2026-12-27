@@ -400,7 +400,9 @@ class TestCodex(unittest.TestCase):
         empty_ok = day / f'rollout-2026-11-04T09-02-00-{empty_ok_id}.jsonl'
         write(empty_ok, [meta(empty_ok_id, '/home/u/Home Build')], compress=False)
 
-        ids = {t.id for t in codex.list_threads(self.root)}
+        cache = codex.FileCache('test-codex-incomplete', version=3)
+        with patch.object(cache, 'save'):
+            ids = {t.id for t in codex.list_threads(self.root, cache=cache)}
         self.assertIn(bad_json_id, ids)
         self.assertIn(trunc_zst_id, ids)
         self.assertNotIn(empty_ok_id, ids)

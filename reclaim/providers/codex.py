@@ -508,7 +508,7 @@ class Codex(engine.Provider):
 
     def _threads(self, s) -> list[Thread]:
         if s.threads is None:
-            s.threads = list_threads(s.root, FileCache('codex-threads', version=2))
+            s.threads = list_threads(s.root, FileCache('codex-threads', version=3))
         return s.threads
 
     def listing_text(self) -> str:

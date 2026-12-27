@@ -1494,3 +1494,26 @@ class TestAllProviderConfirmAndSubsetAndAutostart(unittest.TestCase):
                 engine.run_session(prov, None, engine.parse_args(prov, ['-o', str(out), 'Alpha']))
             self.assertFalse((out / 'Alpha').exists())
             self.assertFalse((out / '_Archived').exists())
+
+        # Default archived_action='move' on --limit still transitions an unchanged active chat.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = root / 'chats'
+            database.init(db)
+            config.save(root, providers=['chatgpt'], archive=str(db), archived_action='move')
+            out = db / 'ChatGPT'
+            sync = SyncState(out, 'chatgpt')
+            save_chat(_chat('c1', 'Alpha'), out, sync, 'c1', '1', state='active')
+
+            class _SameVersionArchProv(_ArchProv):
+                def listing(self, s):
+                    return [engine.ChatRef('c1', 'Alpha', '1', state='archived')]
+
+            prov = _SameVersionArchProv()
+            with config.use_root(root):
+                engine.run_session(prov, None,
+                                   engine.parse_args(prov, ['-o', str(out), '--limit', '1']))
+            rec = SyncState(out, 'chatgpt').known('c1')
+            assert rec is not None
+            self.assertEqual(rec['state'], 'archived')
+            self.assertTrue((out / '_Archived' / 'Alpha' / 'chat.json').is_file())
