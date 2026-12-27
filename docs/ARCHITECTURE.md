@@ -191,7 +191,11 @@ These rules exist because an API change can make every chat look deleted;
 in November 2026 a DeepSeek and a Kimi listing change each made complete
 listings look broken.
 
-1. **Never delete.** Updates only move folders within the provider folder.
+1. **No unrequested deletions.** By default, updates only move folders
+   within the provider folder (`archived_action: "move"`, `deleted_action:
+   "move"`). Permanent deletion during Sync occurs only when the user
+   explicitly chooses `"delete"` for `archived_action` (active chats only;
+   pre-existing `_Archived/` backups are kept) or `deleted_action`.
 2. **Only complete listings count.** Absence is evaluated only after a
    provider listing finished every page without errors, rate limits or
    truncation. Otherwise no lifecycle move happens and the run says why.

@@ -41,7 +41,7 @@ class _SafeFileHandler(logging.handlers.RotatingFileHandler):
 _handler: _SafeFileHandler | None = None
 _handler_path: Path | None = None
 _capture_depth = 0
-_capture_lock = threading.Lock()
+_capture_lock = threading.RLock()
 _local = threading.local()
 
 
@@ -57,31 +57,33 @@ def get_logger(root: Path | None = None) -> logging.Logger:
     """The app logger, writing to this data folder's log file."""
     global _handler, _handler_path
     path = log_file(root)
-    log = logging.getLogger('reclaim')
-    log.setLevel(logging.INFO)
-    log.propagate = False
-    if _handler_path != path or (_handler is not None and _handler.broken):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # Opened now, not on the first message, so a file that cannot be
-        # opened raises OSError here, before any output is redirected.
-        handler = _SafeFileHandler(path, maxBytes=1_000_000, backupCount=5, encoding='utf-8')
-        handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)-7s %(message)s'))
-        if _handler is not None:
-            log.removeHandler(_handler)
-            _handler.close()
-        log.addHandler(handler)
-        _handler, _handler_path = handler, path
-    return log
+    with _capture_lock:
+        log = logging.getLogger('reclaim')
+        log.setLevel(logging.INFO)
+        log.propagate = False
+        if _handler_path != path or (_handler is not None and _handler.broken):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # Opened now, not on the first message, so a file that cannot be
+            # opened raises OSError here, before any output is redirected.
+            handler = _SafeFileHandler(path, maxBytes=1_000_000, backupCount=5, encoding='utf-8')
+            handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)-7s %(message)s'))
+            if _handler is not None:
+                log.removeHandler(_handler)
+                _handler.close()
+            log.addHandler(handler)
+            _handler, _handler_path = handler, path
+        return log
 
 
 def close_logger() -> None:
     """Close and detach the active log file handler so Windows does not keep the file locked."""
     global _handler, _handler_path
-    if _handler is not None:
-        logging.getLogger('reclaim').removeHandler(_handler)
-        with suppress(Exception):
-            _handler.close()
-        _handler, _handler_path = None, None
+    with _capture_lock:
+        if _handler is not None:
+            logging.getLogger('reclaim').removeHandler(_handler)
+            with suppress(Exception):
+                _handler.close()
+            _handler, _handler_path = None, None
 
 
 class _Tee(io.TextIOBase):

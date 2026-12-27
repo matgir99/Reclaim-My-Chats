@@ -182,7 +182,8 @@ class ArchiveController:
 
     def run(self, providers: list[str], mode: str = 'update',
             sink: EventSink | None = None, *, log: bool = False,
-            only_ids: list[str] | None = None) -> RunSummary:
+            only_ids: list[str] | None = None,
+            only_ids_by_provider: dict[str, list[str]] | None = None) -> RunSummary:
         """Run a selected set in one Playwright session, off the GUI loop."""
         if mode not in ('update', 'rebuild', 'dry-run', 'check'):
             raise ValueError(f'unknown mode: {mode}')
@@ -194,10 +195,12 @@ class ArchiveController:
         try:
             flags = {'update': [], 'rebuild': ['--rebuild'],
                      'dry-run': ['--dry-run'], 'check': ['--dry-run']}[mode]
-            only_flags = [arg for cid in (only_ids or ()) for arg in ('--only-id', cid)]
             archive = config.archive_root(self.root)
             parsed = {}
             for name in chosen:
+                ids = (only_ids_by_provider.get(name, ())
+                       if only_ids_by_provider is not None else (only_ids or ()))
+                only_flags = [arg for cid in ids for arg in ('--only-id', cid)]
                 out_dir = archive / PROVIDER_DIRS[name]
                 parsed[name] = provider(name).parse_args(
                     [*flags, *only_flags, '-o', str(out_dir), *(['--log'] if log else [])])

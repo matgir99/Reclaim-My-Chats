@@ -24,7 +24,8 @@ import urllib.request
 from pathlib import Path
 
 SIZES = ((1200, 900), (800, 720))
-_SERVE = ('import sys, flet as ft\n'
+_SERVE = ('import sys, webbrowser, flet as ft\n'
+          'webbrowser.open = lambda *a, **k: True\n'
           'from reclaim import gui\n'
           'ft.run(gui.app, view=ft.AppView.WEB_BROWSER, port=int(sys.argv[1]))\n')
 
@@ -39,7 +40,7 @@ def _wait_for(url: str, seconds: float) -> None:
     end = time.time() + seconds
     while time.time() < end:
         try:
-            with urllib.request.urlopen(url, timeout=2):  # noqa: S310 - our own local server
+            with urllib.request.urlopen(url, timeout=2):
                 return
         except OSError:
             time.sleep(0.5)

@@ -5,7 +5,8 @@ Optional keys (settings version 2):
     {"version": 2, "providers": ["googleaistudio", "chatgpt"],
      "archive": "/path/to/database", "profile": "/path/to/login-data",
      "kimi_region": "international", "chrome_path": "/usr/bin/google-chrome",
-     "login_timeout": 120}
+     "login_timeout": 120, "archived_action": "move",
+     "deleted_action": "move"}
 
 - "providers" restricts which providers `reclaim all` and the window use.
   Providers not listed are skipped entirely: no browser window, no login
@@ -19,6 +20,9 @@ Optional keys (settings version 2):
   `RECLAIM_CHROME_PATH` overrides it for one command.
 - "login_timeout" is the seconds to wait for a manual login (minimum 30,
   default 120). `RECLAIM_LOGIN_TIMEOUT` overrides it for one command.
+- "archived_action" and "deleted_action" control what sync does when a chat is
+  archived or deleted at a provider: "move" (move to _Archived / _Deleted,
+  default), "keep" (keep in active folder), or "delete" (delete local copy).
 
 A missing file means defaults. An unreadable or invalid file raises
 `SettingsError`: falling back to defaults would silently use another
@@ -46,7 +50,10 @@ KIMI_REGIONS = {
     'international': 'https://www.kimi.ai',
     'mainland': 'https://www.kimi.com',
 }
+THEMES = ('system', 'light', 'dark')
+LIFECYCLE_ACTIONS = ('move', 'keep', 'delete')
 DEFAULT_LOGIN_TIMEOUT = 120
+_UNSET = object()
 
 
 class SettingsError(ValueError):
@@ -217,16 +224,25 @@ def _flag_problem(data: dict) -> str | None:
     return None
 
 
+def _lifecycle_problem(data: dict) -> str | None:
+    for key in ('archived_action', 'deleted_action'):
+        if key in data and data[key] not in LIFECYCLE_ACTIONS:
+            return f'has an invalid "{key}" value (expected "move", "keep", or "delete")'
+    return None
+
+
 def _runtime_problem(data: dict) -> str | None:
     if 'chrome_path' in data and not isinstance(data['chrome_path'], str):
         return 'has an invalid "chrome_path" value (expected a file path)'
     if 'kimi_region' in data and data['kimi_region'] not in KIMI_REGIONS:
         return 'has an invalid "kimi_region" value (expected "international" or "mainland")'
+    if 'theme' in data and data['theme'] not in THEMES:
+        return 'has an invalid "theme" value (expected "system", "light", or "dark")'
     if 'login_timeout' in data:
         timeout = data['login_timeout']
         if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout < 30:
             return 'has an invalid "login_timeout" value (expected at least 30 seconds)'
-    return _flag_problem(data)
+    return _lifecycle_problem(data) or _flag_problem(data)
 
 
 def _problem(data) -> str | None:
@@ -265,16 +281,26 @@ def login_timeout(root: Path | None = None) -> int:
     """Seconds to wait for a browser login; `RECLAIM_LOGIN_TIMEOUT` overrides it."""
     override = os.environ.get('RECLAIM_LOGIN_TIMEOUT', '').strip()
     if override:
-        return int(override)
+        try:
+            seconds = int(override)
+        except ValueError as exc:
+            raise ValueError(
+                'RECLAIM_LOGIN_TIMEOUT must be a whole number of at least 30 seconds'
+            ) from exc
+        if seconds < 30:
+            raise ValueError(
+                'RECLAIM_LOGIN_TIMEOUT must be a whole number of at least 30 seconds'
+            )
+        return seconds
     base = Path(root) if root is not None else default_root()
     configured = load(base).get('login_timeout')
     return int(configured) if isinstance(configured, int) else DEFAULT_LOGIN_TIMEOUT
 
 
 def check_on_startup(root: Path | None = None) -> bool:
-    """True when the GUI should check for updates non-interactively on startup."""
+    """True when the GUI checks for updates non-interactively on startup (on by default)."""
     base = Path(root) if root is not None else default_root()
-    return bool(load(base).get('check_on_startup', False))
+    return bool(load(base).get('check_on_startup', True))
 
 
 def start_at_login(root: Path | None = None) -> bool:
@@ -284,17 +310,36 @@ def start_at_login(root: Path | None = None) -> bool:
 
 
 def retire_older_copies(root: Path | None = None) -> bool:
-    """True when an update should replace older copies of a chat by the current one.
-
-    Off by default: it removes files, so the owner of the database chooses it."""
+    """True when an update replaces older copies of a chat with the current one (on by default)."""
     base = Path(root) if root is not None else default_root()
-    return bool(load(base).get('retire_older_copies', False))
+    return bool(load(base).get('retire_older_copies', True))
 
 
 def compress_raw(root: Path | None = None) -> bool:
-    """True when a chat's response is saved as raw.json.gz instead of raw.json."""
+    """True when a chat's response is saved compressed as raw.json.gz (on by default)."""
     base = Path(root) if root is not None else default_root()
-    return bool(load(base).get('compress_raw', False))
+    return bool(load(base).get('compress_raw', True))
+
+
+def theme(root: Path | None = None) -> str:
+    """Preferred desktop appearance ('system', 'light', or 'dark')."""
+    base = Path(root) if root is not None else default_root()
+    value = load(base).get('theme')
+    return value if isinstance(value, str) and value in THEMES else 'system'
+
+
+def archived_action(root: Path | None = None) -> str:
+    """What sync does when a chat is archived at a provider ('move', 'keep', or 'delete')."""
+    base = Path(root) if root is not None else default_root()
+    value = load(base).get('archived_action')
+    return value if isinstance(value, str) and value in LIFECYCLE_ACTIONS else 'move'
+
+
+def deleted_action(root: Path | None = None) -> str:
+    """What sync does when a chat is deleted at a provider ('move', 'keep', or 'delete')."""
+    base = Path(root) if root is not None else default_root()
+    value = load(base).get('deleted_action')
+    return value if isinstance(value, str) and value in LIFECYCLE_ACTIONS else 'move'
 
 
 def uses_default_database(root: Path | None = None) -> bool:
@@ -321,9 +366,18 @@ def reset(root: Path) -> Path | None:
     return backup
 
 
-def _validate_extra(*, kimi_region: str | None, login_timeout: int | None) -> None:
+def _validate_extra(*, kimi_region: str | None, login_timeout: int | None,
+                    theme: str | None = None,
+                    archived_action: str | None = None,
+                    deleted_action: str | None = None) -> None:
     if kimi_region is not None and kimi_region not in KIMI_REGIONS:
         raise ValueError('invalid Kimi region')
+    if theme is not None and theme not in THEMES:
+        raise ValueError('invalid theme')
+    if archived_action is not None and archived_action not in LIFECYCLE_ACTIONS:
+        raise ValueError('invalid archived_action')
+    if deleted_action is not None and deleted_action not in LIFECYCLE_ACTIONS:
+        raise ValueError('invalid deleted_action')
     if login_timeout is not None and (
             not isinstance(login_timeout, int) or isinstance(login_timeout, bool)
             or login_timeout < 30):
@@ -335,24 +389,35 @@ def _apply_optional(data: dict, *, profile: str | None, kimi_region: str | None,
                     check_on_startup: bool | None = None,
                     start_at_login: bool | None = None,
                     retire_older_copies: bool | None = None,
-                    compress_raw: bool | None = None) -> None:
+                    compress_raw: bool | None = None,
+                    theme: str | None = None,
+                    archived_action: str | None = None,
+                    deleted_action: str | None = None) -> None:
     if profile is not None:
         _set_or_drop(data, 'profile', profile if profile.strip() else None)
-    if kimi_region is not None:
-        _set_or_drop(data, 'kimi_region', None if kimi_region == 'international' else kimi_region)
     if chrome_path is not None:
         _set_or_drop(data, 'chrome_path', chrome_path.strip() or None)
     if login_timeout is not None:
         _set_or_drop(data, 'login_timeout',
                      None if login_timeout == DEFAULT_LOGIN_TIMEOUT else login_timeout)
-    if check_on_startup is not None:
-        _set_or_drop(data, 'check_on_startup', True if check_on_startup else None)
-    if start_at_login is not None:
-        _set_or_drop(data, 'start_at_login', True if start_at_login else None)
-    if retire_older_copies is not None:
-        _set_or_drop(data, 'retire_older_copies', True if retire_older_copies else None)
-    if compress_raw is not None:
-        _set_or_drop(data, 'compress_raw', True if compress_raw else None)
+    for key, val, default in (
+        ('kimi_region', kimi_region, 'international'),
+        ('theme', theme, 'system'),
+        ('archived_action', archived_action, 'move'),
+        ('deleted_action', deleted_action, 'move'),
+        ('check_on_startup', check_on_startup, True),
+        ('start_at_login', start_at_login, False),
+        ('retire_older_copies', retire_older_copies, True),
+        ('compress_raw', compress_raw, True),
+    ):
+        if val is not None:
+            _set_or_drop(data, key, None if val == default else val)
+
+
+def _write_settings(root: Path, data: dict) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(data, indent=2, ensure_ascii=False) + '\n'
+    atomic_write_text(root / CONFIG_NAME, text, mode=0o600)
 
 
 def save(root: Path, *, providers: list[str], archive: str | None,
@@ -361,7 +426,10 @@ def save(root: Path, *, providers: list[str], archive: str | None,
          check_on_startup: bool | None = None,
          start_at_login: bool | None = None,
          retire_older_copies: bool | None = None,
-         compress_raw: bool | None = None) -> None:
+         compress_raw: bool | None = None,
+         theme: str | None = None,
+         archived_action: str | None = None,
+         deleted_action: str | None = None) -> None:
     """Atomically update settings without discarding other config keys.
 
     `archive=None` removes the database choice, so the default location
@@ -375,7 +443,8 @@ def save(root: Path, *, providers: list[str], archive: str | None,
         raise ValueError('profile must be a path')
     if chrome_path is not None and not isinstance(chrome_path, str):
         raise ValueError('chrome_path must be a path')
-    _validate_extra(kimi_region=kimi_region, login_timeout=login_timeout)
+    _validate_extra(kimi_region=kimi_region, login_timeout=login_timeout, theme=theme,
+                    archived_action=archived_action, deleted_action=deleted_action)
     root = Path(root)
     data = migrate(_existing_for_update(root / CONFIG_NAME))
     data['providers'] = providers
@@ -383,10 +452,47 @@ def save(root: Path, *, providers: list[str], archive: str | None,
     _apply_optional(data, profile=profile, kimi_region=kimi_region,
                     chrome_path=chrome_path, login_timeout=login_timeout,
                     check_on_startup=check_on_startup, start_at_login=start_at_login,
-                    retire_older_copies=retire_older_copies, compress_raw=compress_raw)
-    root.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(data, indent=2, ensure_ascii=False) + '\n'
-    atomic_write_text(root / CONFIG_NAME, text, mode=0o600)
+                    retire_older_copies=retire_older_copies, compress_raw=compress_raw,
+                    theme=theme, archived_action=archived_action,
+                    deleted_action=deleted_action)
+    _write_settings(root, data)
+
+
+def update(root: Path, *, providers: list[str] | None = None,
+           archive: Any = _UNSET, profile: str | None = None,
+           kimi_region: str | None = None, chrome_path: str | None = None,
+           login_timeout: int | None = None,
+           check_on_startup: bool | None = None,
+           start_at_login: bool | None = None,
+           retire_older_copies: bool | None = None,
+           compress_raw: bool | None = None,
+           theme: str | None = None,
+           archived_action: str | None = None,
+           deleted_action: str | None = None) -> None:
+    """Atomically update only the given settings fields, preserving all others."""
+    if providers is not None and (not providers or not all(isinstance(p, str) for p in providers)):
+        raise ValueError('select at least one provider')
+    if archive is not _UNSET and archive is not None and not isinstance(archive, str):
+        raise ValueError('archive must be a path')
+    if profile is not None and not isinstance(profile, str):
+        raise ValueError('profile must be a path')
+    if chrome_path is not None and not isinstance(chrome_path, str):
+        raise ValueError('chrome_path must be a path')
+    _validate_extra(kimi_region=kimi_region, login_timeout=login_timeout, theme=theme,
+                    archived_action=archived_action, deleted_action=deleted_action)
+    root = Path(root)
+    data = migrate(_existing_for_update(root / CONFIG_NAME))
+    if providers is not None:
+        data['providers'] = list(providers)
+    if archive is not _UNSET:
+        _set_or_drop(data, 'archive', archive, keep_empty=True)
+    _apply_optional(data, profile=profile, kimi_region=kimi_region,
+                    chrome_path=chrome_path, login_timeout=login_timeout,
+                    check_on_startup=check_on_startup, start_at_login=start_at_login,
+                    retire_older_copies=retire_older_copies, compress_raw=compress_raw,
+                    theme=theme, archived_action=archived_action,
+                    deleted_action=deleted_action)
+    _write_settings(root, data)
 
 
 def not_offered(root: Path, available: list[str], present: Callable[[str], bool]) -> list[str]:

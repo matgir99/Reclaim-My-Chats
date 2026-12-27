@@ -177,6 +177,30 @@ class TestDoctor(unittest.TestCase):
             existing.remove(local_chrome)
             self.assertEqual(doctor.browser.find_chrome(self.root), edge)
 
+    def test_find_chrome_falls_back_to_brave_and_vivaldi_and_labels_browsers(self):
+        brave = str(self.root / 'BraveSoftware' / 'Brave-Browser' / 'Application' / 'brave.exe')
+        vivaldi = str(self.root / 'Vivaldi' / 'Application' / 'vivaldi.exe')
+        existing = {brave, vivaldi}
+
+        def fake_exists(path_obj: Path) -> bool:
+            return str(path_obj) in existing
+
+        with (patch.dict(os.environ, {'LOCALAPPDATA': str(self.root), 'RECLAIM_CHROME_PATH': ''},
+                         clear=False),
+              patch.object(doctor.browser, '_is_windows', return_value=True),
+              patch.object(doctor.browser.Path, 'exists', autospec=True, side_effect=fake_exists),
+              patch.object(doctor.browser.shutil, 'which', return_value=None)):
+            self.assertEqual(doctor.browser.find_chrome(self.root), brave)
+            existing.remove(brave)
+            self.assertEqual(doctor.browser.find_chrome(self.root), vivaldi)
+
+        self.assertEqual(doctor.browser.browser_label(r'C:\Edge\msedge.exe'), 'Microsoft Edge')
+        self.assertEqual(doctor.browser.browser_label('/usr/bin/microsoft-edge'), 'Microsoft Edge')
+        self.assertEqual(doctor.browser.browser_label(brave), 'Brave')
+        self.assertEqual(doctor.browser.browser_label(vivaldi), 'Vivaldi')
+        self.assertEqual(doctor.browser.browser_label('/usr/bin/chromium'), 'Chromium')
+        self.assertEqual(doctor.browser.browser_label('/usr/bin/google-chrome'), 'Chrome')
+
     def test_database_locks_and_synced_login_data(self):
         db = self.root / 'chats'
         write_chat(Chat(id='a', title='A', source_url='', provider='test',
@@ -221,6 +245,56 @@ class TestDoctor(unittest.TestCase):
             (self.root / '.reclaim.json').write_text('{bad')
             self.assertEqual(cli.main(['doctor']), 1)
         self.assertIn('Reclaim My Chats diagnostics', out.getvalue())
+
+    def test_missing_explicit_chrome_path_reports_problem_and_fails_launch(self):
+        missing = str(self.root / 'no-such-chrome')
+        config.save(self.root, providers=['chatgpt'], archive=None, chrome_path=missing)
+        checks = {c.area: c for c in doctor.run_checks(self.root)}
+        self.assertEqual(checks['Browser'].status, doctor.PROBLEM)
+        self.assertIn(missing, checks['Browser'].detail)
+        with self.assertRaisesRegex(doctor.browser.BrowserUnavailableError, 'not found'):
+            doctor.browser.launch(object(), profile_dir=self.root / 'prof', root=self.root)
+
+    def test_invalid_login_timeout_env_raises_value_error(self):
+        with patch.dict(os.environ, {'RECLAIM_LOGIN_TIMEOUT': 'abc'}):
+            with self.assertRaisesRegex(ValueError, 'RECLAIM_LOGIN_TIMEOUT'):
+                config.login_timeout(self.root)
+        with patch.dict(os.environ, {'RECLAIM_LOGIN_TIMEOUT': '5'}):
+            with self.assertRaisesRegex(ValueError, 'RECLAIM_LOGIN_TIMEOUT'):
+                config.login_timeout(self.root)
+
+    def test_tidy_ignores_undownloaded_raw_gz_attachment(self):
+        from reclaim.core import tidy
+
+        db = self.root / 'chats'
+        database.init(db)
+        chat_dir = db / 'ChatGPT' / 'With Gz Att'
+        chat_dir.mkdir(parents=True)
+        (chat_dir / 'raw.json').write_text('{}', encoding='utf-8')
+        (chat_dir / 'chat.json').write_text(json.dumps({
+            'id': 'g1', 'title': 'With Gz Att',
+            'turns': [{'role': 'user', 'text': 'hi', 'images': [],
+                       'attachments': [{'filename': 'raw.json.gz', 'saved': False}]}],
+        }), encoding='utf-8')
+        self.assertEqual(tidy.plain_raw_files(db), [])
+
+    def test_haevn_md_export_includes_project_subfolders(self):
+        import zipfile
+        from reclaim.exporters import haevn_md
+
+        db = self.root / 'chats'
+        chat_dir = db / 'ChatGPT' / 'My Project' / 'Project Chat'
+        chat_dir.mkdir(parents=True)
+        (chat_dir / 'chat.json').write_text(json.dumps({
+            'id': 'p1', 'title': 'Project Chat', 'provider': 'chatgpt',
+            'source_url': 'https://chatgpt.com/c/p1',
+            'turns': [{'role': 'user', 'text': 'Hello project', 'images': [], 'attachments': []}],
+        }), encoding='utf-8')
+        out_zip = self.root / 'export.zip'
+        stats = haevn_md.export_zip(db, out_zip)
+        self.assertEqual(stats['chats'], 1)
+        with zipfile.ZipFile(out_zip) as zf:
+            self.assertIn('ChatGPT/My Project/Project Chat.md', zf.namelist())
 
 
 if __name__ == '__main__':

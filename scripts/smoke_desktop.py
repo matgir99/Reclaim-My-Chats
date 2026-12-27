@@ -69,7 +69,7 @@ def _prepare_binary(archive: Path, root: Path) -> Path:
     raise RuntimeError(f'unsupported desktop artifact: {archive}')
 
 
-def smoke(archive: Path) -> None:
+def smoke(archive: Path, *, expected_version: str | None = None) -> None:
     """Launch `archive` in an isolated RECLAIM_HOME and verify providers + startup."""
     with tempfile.TemporaryDirectory(prefix='reclaim-desktop-smoke-') as temp:
         root = Path(temp)
@@ -100,14 +100,21 @@ def smoke(archive: Path) -> None:
             raise RuntimeError('packaged application is missing providers')
         if Path(data['archive']).resolve() != (root / 'data' / 'chats').resolve():
             raise RuntimeError('packaged application used the wrong archive directory')
+        if expected_version is not None and data.get('version') != expected_version:
+            raise RuntimeError(
+                f'packaged application reported version {data.get("version")!r}, '
+                f'expected {expected_version!r}'
+            )
         print(f'Packaged GUI and Playwright driver started successfully: {archive.name}')
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--version', default=None, help='expected bundled app version')
     parser.add_argument('archives', nargs='+', type=Path)
-    for archive in parser.parse_args().archives:
-        smoke(archive.resolve())
+    args = parser.parse_args()
+    for archive in args.archives:
+        smoke(archive.resolve(), expected_version=args.version)
 
 
 if __name__ == '__main__':

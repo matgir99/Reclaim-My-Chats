@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from reclaim.core import engine, filecache
+from reclaim.core import engine, filecache, writer
 from reclaim.core.events import ProgressEvent
 from reclaim.core.manifest import SyncState
 from reclaim.core.service import ArchiveController
@@ -172,7 +172,9 @@ class TestClaudeCode(unittest.TestCase):
         sub = (base / 'Inspect logs subagent' / 'Inspect logs subagent.md').read_text(
             encoding='utf-8')
         self.assertIn('*From the session “Printer Fix”:*\n\nLook at the printer logs.', sub)
-        raw = json.loads((base / 'Printer Fix' / 'raw.json').read_text(encoding='utf-8'))
+        raw = writer.read_raw(base / 'Printer Fix')
+        assert raw is not None
+        self.assertTrue((base / 'Printer Fix' / 'raw.json.gz').is_file())
         self.assertEqual(raw['session']['cwd'], '/home/u/Home Server')
         self.assertNotIn(base64.b64encode(PNG).decode(), json.dumps(raw))
         # Nothing changed: the next update saves nothing.

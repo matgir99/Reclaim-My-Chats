@@ -1,8 +1,9 @@
 """Browser helpers shared by scrape-mode providers.
 
 Wraps Playwright persistent-context launch (shared profile, anti-detection
-flags, off-screen window) and CDP window management so the window only ever
-appears when a human login is needed.
+flags, on-screen window minimized until login needed) and CDP window management
+so the window stays out of the way by default while opening on screen when
+clicked on the taskbar or when a human login is needed.
 """
 
 from __future__ import annotations
@@ -80,7 +81,7 @@ LAUNCH_ARGS = [
     '--disable-blink-features=AutomationControlled',
     '--disable-features=AutomationControlled',
     '--disable-dev-shm-usage',
-    '--window-position=-3000,-3000',   # off-screen until login needed
+    '--window-position=100,100',        # on-screen bounds; minimized below until login needed
 ]
 
 
@@ -114,6 +115,52 @@ def _windows_edge_candidates() -> list[str]:
     ]
 
 
+def _windows_chromium_fallback_candidates(localappdata: str | None = None) -> list[str]:
+    base = os.environ.get('LOCALAPPDATA') if localappdata is None else localappdata
+    candidates = [*_windows_edge_candidates()]
+    for rel in (
+        Path('BraveSoftware') / 'Brave-Browser' / 'Application' / 'brave.exe',
+        Path('Vivaldi') / 'Application' / 'vivaldi.exe',
+    ):
+        candidates.extend([
+            str(Path(r'C:\Program Files') / rel),
+            str(Path(r'C:\Program Files (x86)') / rel),
+        ])
+        if base:
+            candidates.append(str(Path(base) / rel))
+    return candidates
+
+
+def _other_chromium_candidates() -> list[str]:
+    if _is_windows():
+        return _windows_chromium_fallback_candidates()
+    return [
+        '/usr/bin/microsoft-edge',
+        '/usr/bin/microsoft-edge-stable',
+        '/usr/bin/brave-browser',
+        '/usr/bin/brave',
+        '/usr/bin/vivaldi',
+        '/usr/bin/vivaldi-stable',
+        '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+        '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+        '/Applications/Vivaldi.app/Contents/MacOS/Vivaldi',
+    ]
+
+
+def browser_label(path: str) -> str:
+    """Friendly name for a detected Chromium-based browser executable."""
+    basename = path.replace('\\', '/').rsplit('/', 1)[-1].lower()
+    if basename.startswith(('msedge', 'microsoft-edge')):
+        return 'Microsoft Edge'
+    if basename.startswith('brave'):
+        return 'Brave'
+    if basename.startswith('vivaldi'):
+        return 'Vivaldi'
+    if basename.startswith('chromium'):
+        return 'Chromium'
+    return 'Chrome'
+
+
 def _first_existing(paths: list[str]) -> str | None:
     for candidate in paths:
         if Path(candidate).exists():
@@ -121,12 +168,8 @@ def _first_existing(paths: list[str]) -> str | None:
     return None
 
 
-def find_chrome(root: Path | None = None) -> str | None:
-    """Locate a system Chrome/Chromium binary, or None to use Playwright's bundled one.
-
-    Order: RECLAIM_CHROME_PATH env var -> saved settings -> known OS paths -> PATH lookup
-    -> Windows Microsoft Edge fallback.
-    """
+def configured_chrome(root: Path | None = None) -> str | None:
+    """Explicit browser path from `RECLAIM_CHROME_PATH` or saved settings."""
     env = os.environ.get('RECLAIM_CHROME_PATH', '').strip()
     if env:
         return env
@@ -134,6 +177,30 @@ def find_chrome(root: Path | None = None) -> str | None:
         configured = config.chrome_path(root)
         if configured:
             return configured
+    return None
+
+
+def chrome_exists(path: str) -> bool:
+    """True when `path` exists as a file or resolves on `PATH`."""
+    return Path(path).is_file() or bool(shutil.which(path))
+
+
+def _which_first(names: tuple[str, ...]) -> str | None:
+    for name in names:
+        if found := shutil.which(name):
+            return found
+    return None
+
+
+def find_chrome(root: Path | None = None) -> str | None:
+    """Locate a system Chromium-based binary, or None to use Playwright's bundled one.
+
+    Order: RECLAIM_CHROME_PATH env var -> saved settings -> Chrome/Chromium OS paths
+    -> Chrome/Chromium on PATH -> Edge/Brave/Vivaldi OS paths -> Edge/Brave/Vivaldi on PATH.
+    """
+    explicit = configured_chrome(root)
+    if explicit:
+        return explicit
     candidates = [
         '/usr/bin/google-chrome-stable',
         '/usr/bin/google-chrome',
@@ -146,13 +213,15 @@ def find_chrome(root: Path | None = None) -> str | None:
     found = _first_existing(candidates)
     if found:
         return found
-    for name in ('google-chrome-stable', 'google-chrome', 'chromium',
-                 'chromium-browser', 'chrome'):
-        if p := shutil.which(name):
-            return p
-    if _is_windows() and (edge := _first_existing(_windows_edge_candidates())):
-        return edge
-    return shutil.which('msedge')
+    found = _which_first(('google-chrome-stable', 'google-chrome', 'chromium',
+                          'chromium-browser', 'chrome'))
+    if found:
+        return found
+    found = _first_existing(_other_chromium_candidates())
+    if found:
+        return found
+    return _which_first(('msedge', 'microsoft-edge', 'microsoft-edge-stable',
+                         'brave-browser', 'brave', 'vivaldi', 'vivaldi-stable'))
 
 
 def _playwright_package_dir() -> Path | None:
@@ -259,6 +328,12 @@ def launch(p, headless: bool = False, profile_dir: Path | None = None, *,
     """Launch the shared persistent profile. Returns (ctx, page)."""
     profile = Path(profile_dir) if profile_dir is not None else config.profile_root(root)
     profile.mkdir(parents=True, exist_ok=True, mode=0o700)
+    explicit = configured_chrome(root)
+    if explicit and not chrome_exists(explicit):
+        raise BrowserUnavailableError(
+            f'Configured browser was not found: {explicit}. Update or clear Custom Chrome '
+            'path in Settings, or unset RECLAIM_CHROME_PATH.'
+        )
     exe = find_chrome(root)
     if exe:
         emit(None, 'notice', message=f'Using system browser: {exe}')
@@ -278,25 +353,39 @@ def launch(p, headless: bool = False, profile_dir: Path | None = None, *,
         kwargs['executable_path'] = exe
     ctx = p.chromium.launch_persistent_context(**kwargs)
     page = ctx.pages[0] if ctx.pages else ctx.new_page()
+    if not headless:
+        set_window_bounds(page, state='minimized')
     _register_active_page(page)
     return ctx, page
 
 
 def set_window_bounds(page, state='normal', left=None, top=None):
-    """Set browser window state via CDP ('normal' to show, 'minimized' to hide)."""
+    """Set browser window state via CDP ('normal' to show, 'minimized' to hide).
+
+    Restoring from 'minimized' and repositioning are sent as two separate CDP
+    calls because Chromium silently ignores left/top when combined with a state
+    transition from minimized.
+    """
+    cdp = None
     try:
         cdp = page.context.new_cdp_session(page)
         target = cdp.send('Browser.getWindowForTarget')
-        bounds = {'windowState': state}
-        if left is not None:
-            bounds['left'] = left
-        if top is not None:
-            bounds['top'] = top
+        wid = target['windowId']
         cdp.send('Browser.setWindowBounds',
-                 {'windowId': target['windowId'], 'bounds': bounds})
-        cdp.detach()
+                 {'windowId': wid, 'bounds': {'windowState': state}})
+        if state == 'normal' and (left is not None or top is not None):
+            pos: dict[str, int] = {}
+            if left is not None:
+                pos['left'] = left
+            if top is not None:
+                pos['top'] = top
+            cdp.send('Browser.setWindowBounds', {'windowId': wid, 'bounds': pos})
     except Exception:
         pass
+    finally:
+        if cdp is not None:
+            with contextlib.suppress(Exception):
+                cdp.detach()
 
 
 def on_host(host: str) -> Callable[[str], bool]:
@@ -351,8 +440,8 @@ def clear_active_page() -> None:
 
 def _focus_page(page) -> bool:
     with contextlib.suppress(Exception):
-        page.bring_to_front()
         set_window_bounds(page, state='normal', left=100, top=100)
+        page.bring_to_front()
         return True
     return False
 

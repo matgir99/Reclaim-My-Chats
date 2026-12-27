@@ -178,8 +178,7 @@ def plain_raw_files(db: Path) -> list[Path]:
 
 
 def _gz_is_attachment(chat_dir: Path) -> bool:
-    return ((chat_dir / writer.RAW_GZ).exists()
-            and writer.raw_gz_is_attachment(writer.read_chat_json(chat_dir)))
+    return writer.raw_gz_is_attachment(writer.read_chat_json(chat_dir))
 
 
 def compress_raw_files(db: Path, files: list[Path] | None = None) -> tuple[int, int]:
@@ -220,8 +219,8 @@ def main(argv=None) -> int:
                     help='retire duplicate folders that have no unique turns '
                          '(with --compress-raw: compress)')
     ap.add_argument('--compress-raw', action='store_true',
-                    help="compress every chat's raw.json to raw.json.gz (the same content); "
-                         'set "compress_raw": true to save new ones that way')
+                    help="compress every chat's plain raw.json to raw.json.gz "
+                         '(new syncs compress by default)')
     ap.add_argument('-o', '--output-dir', default=None,
                     help='database folder (default: the configured one)')
     args = ap.parse_args(argv)

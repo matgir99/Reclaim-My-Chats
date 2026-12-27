@@ -21,6 +21,7 @@ copied verbatim unless explicitly stated below.
 | [EricAndrechek/gemini-usage](https://github.com/EricAndrechek/gemini-usage) | Gemini RPC framing, authentication tokens and result-field documentation | MIT |
 | [Lumjiel/deepseek-mindtrace](https://github.com/Lumjiel/deepseek-mindtrace) | DeepSeek pinned/unpinned pagination and older-history limit research | MIT |
 | [EdgeTypE/better-deepseek](https://github.com/EdgeTypE/better-deepseek) | Confirmation of current DeepSeek history endpoints and cache format | MIT |
+| [lobehub/lobe-icons](https://github.com/lobehub/lobe-icons) | Provider brand vector icons rasterized into `reclaim/gui/icons.py` (carries LobeHub's MIT copyright and permission notice) | MIT |
 
 The [provider compatibility review](docs/UPSTREAM_REVIEW.md) pins the inspected
 upstream revisions and records adopted changes and remaining limits.

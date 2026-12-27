@@ -86,22 +86,31 @@ class TestCompressRaw(unittest.TestCase):
         count, _ = tidy.compress_raw_files(self.db, listed)
         self.assertEqual(count, 1)
 
-    def test_an_update_saves_it_compressed_when_the_setting_is_on(self):
-        config.save(self.root, providers=['chatgpt'], archive=None, compress_raw=True)
+    def test_an_update_saves_it_compressed_by_default_and_plain_when_disabled(self):
         args = engine.parse_args(_Provider(), ['-o', str(self.out)])
         with config.use_root(self.root), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(engine.run_session(_Provider(), None, args), 0)
         folder = self.out / 'Saved'
         self.assertFalse((folder / 'raw.json').exists())
+        self.assertTrue((folder / 'raw.json.gz').is_file())
         self.assertEqual(writer.read_raw(folder), RESPONSE)
         self.assertLess((folder / 'raw.json.gz').stat().st_size,
                         len(json.dumps(RESPONSE)) // 5)
 
-    def test_the_setting_is_off_until_chosen_and_must_be_true_or_false(self):
-        self.assertFalse(config.compress_raw(self.root))
-        config.save(self.root, providers=['chatgpt'], archive=None, compress_raw=True)
+        config.save(self.root, providers=['chatgpt'], archive=None, compress_raw=False)
+        args2 = engine.parse_args(_Provider(), ['--rebuild', '-o', str(self.out)])
+        with config.use_root(self.root), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(engine.run_session(_Provider(), None, args2), 0)
+        self.assertTrue((folder / 'raw.json').is_file())
+        self.assertFalse((folder / 'raw.json.gz').exists())
+
+    def test_the_setting_is_on_by_default_and_must_be_true_or_false(self):
         self.assertTrue(config.compress_raw(self.root))
         config.save(self.root, providers=['chatgpt'], archive=None, compress_raw=False)
+        self.assertFalse(config.compress_raw(self.root))
+        self.assertIs(json.loads((self.root / '.reclaim.json').read_text())['compress_raw'], False)
+        config.save(self.root, providers=['chatgpt'], archive=None, compress_raw=True)
+        self.assertTrue(config.compress_raw(self.root))
         self.assertNotIn('compress_raw', json.loads((self.root / '.reclaim.json').read_text()))
         (self.root / '.reclaim.json').write_text('{"compress_raw": "yes"}')
         with self.assertRaisesRegex(config.SettingsError, 'compress_raw'):

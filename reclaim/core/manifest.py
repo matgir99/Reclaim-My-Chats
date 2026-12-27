@@ -227,7 +227,7 @@ class SyncState:
         return True, payload.get('project') or None
 
     def _metadata_changed(self, chat_id: str, prev: dict, title: str | None,
-                          project: str | None | _Keep) -> bool:
+                          project: str | _Keep | None) -> bool:
         if title is not None and prev.get('title') and prev.get('title') != title:
             return True
         if project is KEEP:
@@ -236,7 +236,7 @@ class SyncState:
         return known and saved != (project or None)
 
     def classify(self, chat_id: str, updated_at, *, title: str | None = None,
-                 project: str | None | _Keep = KEEP, state: str = 'active') -> str:
+                 project: str | _Keep | None = KEEP, state: str = 'active') -> str:
         """'new', 'restored', 'archived', 'changed', or 'unchanged'."""
         prev = self._state.get(chat_id)
         if prev is None:
@@ -255,7 +255,7 @@ class SyncState:
         return 'changed' if prev.get('updated_at') != updated_at else 'unchanged'
 
     def is_unchanged(self, chat_id: str, updated_at, *, title: str | None = None,
-                     project: str | None | _Keep = KEEP, state: str = 'active') -> bool:
+                     project: str | _Keep | None = KEEP, state: str = 'active') -> bool:
         return self.classify(chat_id, updated_at, title=title, project=project,
                              state=state) == 'unchanged'
 
@@ -263,7 +263,7 @@ class SyncState:
         return locate_recorded(self.path.parent, md, chat_id)
 
     def mark(self, chat_id: str, updated_at, md_path: str, *,
-             title: str | None = None, project: str | None | _Keep = KEEP,
+             title: str | None = None, project: str | _Keep | None = KEEP,
              state: str = 'active', computer: str | _Keep = KEEP):
         """Record a written chat and save at once; retire its previous
         folder if it moved. Read-only states only update memory.
@@ -347,7 +347,7 @@ def save_chat(chat: Chat, out_dir: Path, sync: SyncState, sync_id: str, updated_
     if raw is not None:
         try:
             write_raw(stats['dir'], raw, compress=compress_raw)
-        except Exception as exc:  # noqa: BLE001 - reported, never hidden
+        except Exception as exc:
             warnings.append(f'raw.json was not saved: {exc}')
     for warning in warnings:
         emit(sink, 'warning', provider, chat.title, message=warning)
@@ -383,7 +383,7 @@ def plan_fetch(chats: list[dict], updated_map: dict | None, sync: SyncState,
         st = _classify_chat(c, updated_map, sync)
         if st == 'new':
             n_new += 1
-        elif st in ('changed', 'restored'):
+        elif st != 'unchanged':
             n_changed += 1
         else:
             n_unchanged += 1
