@@ -972,6 +972,9 @@ class TestGuiLoginRequest(unittest.IsolatedAsyncioTestCase):
             nav_sync = win._nav_items['sync']
             self.assertEqual(nav_sync.badge.bgcolor, gui.ft.Colors.TERTIARY_CONTAINER)
             self.assertEqual(nav_sync.badge_text.color, gui.ft.Colors.ON_TERTIARY_CONTAINER)
+            nav_db = win._nav_items['database']
+            self.assertEqual(nav_db.badge.bgcolor, gui.ft.Colors.SURFACE_CONTAINER_HIGHEST)
+            self.assertEqual(nav_db.badge_text.color, gui.ft.Colors.ON_SURFACE_VARIANT)
 
             await win.runs.run(['chatgpt'], 'update')
             self.assertEqual(win.sync_view.rows['chatgpt'].pill_text.value, 'Synced')

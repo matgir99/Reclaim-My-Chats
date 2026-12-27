@@ -51,17 +51,24 @@ class Controller(Protocol):
 class _NavItem:
     """One rounded sidebar navigation pill with optional live badge."""
 
-    def __init__(self, key: str, label: str, icon: Any, on_click: Any):
+    def __init__(self, key: str, label: str, icon: Any, on_click: Any, *,
+                 badge_tone: str = 'neutral'):
         assert ft is not None
         self.key = key
         self.icon = ft.Icon(icon, size=18, color=ft.Colors.ON_SURFACE_VARIANT)
         self.label = ft.Text(label, size=13, weight=ft.FontWeight.W_500,
                              color=ft.Colors.ON_SURFACE_VARIANT, expand=True)
+        if badge_tone == 'warning':
+            badge_bg = ft.Colors.TERTIARY_CONTAINER
+            badge_fg = ft.Colors.ON_TERTIARY_CONTAINER
+        else:
+            badge_bg = ft.Colors.SURFACE_CONTAINER_HIGHEST
+            badge_fg = ft.Colors.ON_SURFACE_VARIANT
         self.badge_text = ft.Text('', size=11, weight=ft.FontWeight.W_600,
-                                  color=ft.Colors.ON_TERTIARY_CONTAINER)
+                                  color=badge_fg)
         self.badge = ft.Container(
             content=self.badge_text,
-            bgcolor=ft.Colors.TERTIARY_CONTAINER,
+            bgcolor=badge_bg,
             padding=ft.Padding.symmetric(horizontal=7, vertical=2),
             border_radius=ft.BorderRadius.all(10),
             visible=False,
@@ -162,7 +169,8 @@ class ReclaimWindow:
         self.notice_actions = self.sync_view.notice_actions
 
         self._nav_items: dict[str, _NavItem] = {
-            'sync': _NavItem('sync', 'Sync', ft.Icons.SYNC, self._nav_handler('sync')),
+            'sync': _NavItem('sync', 'Sync', ft.Icons.SYNC, self._nav_handler('sync'),
+                             badge_tone='warning'),
             'database': _NavItem('database', 'Database', ft.Icons.STORAGE,
                                  self._nav_handler('database')),
             'settings': _NavItem('settings', 'Settings', ft.Icons.SETTINGS,
