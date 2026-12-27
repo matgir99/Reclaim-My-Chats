@@ -157,12 +157,13 @@ def _iter_export_dirs(provider_dir: Path) -> list[tuple[Path, str]]:
             continue
         found.append((cj.parent, rel.as_posix()))
         seen_dirs.add(cj.parent.resolve())
-    if provider_dir.name in _DIR_PROVIDER:
-        for chat_dir in sorted(provider_dir.iterdir()):
-            if (not chat_dir.is_dir() or chat_dir.name in _LIFECYCLE_DIRS
-                    or chat_dir.resolve() in seen_dirs):
-                continue
-            found.append((chat_dir, chat_dir.name))
+    for chat_dir in sorted(provider_dir.iterdir()):
+        if (not chat_dir.is_dir() or chat_dir.name in _LIFECYCLE_DIRS
+                or chat_dir.resolve() in seen_dirs):
+            continue
+        if provider_dir.name not in _DIR_PROVIDER and not any(chat_dir.glob('*.md')):
+            continue
+        found.append((chat_dir, chat_dir.name))
     return found
 
 

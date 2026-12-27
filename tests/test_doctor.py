@@ -312,12 +312,19 @@ class TestDoctor(unittest.TestCase):
                 'id': cid, 'title': title, 'provider': 'codex', 'source_url': '',
                 'turns': [{'role': 'user', 'text': 'Hello', 'images': [], 'attachments': []}],
             }), encoding='utf-8')
+        legacy_dir = db / 'Custom output' / 'Old Chat'
+        legacy_dir.mkdir(parents=True)
+        (legacy_dir / 'Old Chat.md').write_text(
+            '# Old Chat\n\n## User\n\nHello legacy\n', encoding='utf-8')
         out_zip = self.root / 'export-nested.zip'
         stats = haevn_md.export_zip(db, out_zip)
-        self.assertEqual(stats['chats'], 1)
+        self.assertEqual(stats['chats'], 2)
         self.assertEqual(stats['skipped'], 0)
         with zipfile.ZipFile(out_zip) as zf:
-            self.assertEqual(zf.namelist(), ['Work computer/Codex/Active Thread.md'])
+            self.assertEqual(sorted(zf.namelist()), [
+                'Custom output/Old Chat.md',
+                'Work computer/Codex/Active Thread.md',
+            ])
 
     def test_local_agents_subdir_config_paths_status_lifecycle_tidy_discover_and_mega(self):
         from reclaim.core import discover, lifecycle, status, tidy
