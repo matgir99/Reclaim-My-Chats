@@ -22,7 +22,7 @@ class OnboardingView:
     def __init__(self, window: ReclaimWindow):
         assert ft is not None
         self.window = window
-        self._chosen_discovery: tuple[Path, str] | None = None
+        self._chosen_discovery: tuple[Path, str, str | None] | None = None
 
         self.found_column = ft.Column([], spacing=6, visible=False, key='setup-found-list')
         self.archive_field = ft.TextField(
@@ -188,6 +188,7 @@ class OnboardingView:
                     profile = str(entry.profile) if entry.profile else ''
                     self._chosen_discovery = (
                         config.resolve_folder(window.root, str(entry.database)), profile,
+                        entry.local_agents_subdir,
                     )
                     window.page.update()
                 return handler
@@ -220,14 +221,18 @@ class OnboardingView:
             chosen = [n for n in DISPLAY_ORDER if self.provider_switches[n].value]
             archive = (self.archive_field.value or '').strip()
             profile = ''
+            local_sub: str | None = None
             if self._chosen_discovery is not None and archive:
-                chosen_db, chosen_profile = self._chosen_discovery
+                chosen_db, chosen_profile, chosen_sub = self._chosen_discovery
                 if config.resolve_folder(self.window.root, archive) == chosen_db:
                     profile = chosen_profile
-            await self.apply(chosen, archive, profile, sync_now=sync_now)
+                    local_sub = chosen_sub
+            await self.apply(chosen, archive, profile, local_agents_subdir=local_sub,
+                             sync_now=sync_now)
         return handler
 
     async def apply(self, enabled: list[str], archive: str, profile: str = '', *,
+                    local_agents_subdir: str | None = None,
                     sync_now: bool = False) -> None:
         window = self.window
         if not enabled or not archive:
@@ -242,7 +247,8 @@ class OnboardingView:
         try:
             if state.kind in ('missing', 'empty'):
                 await asyncio.to_thread(database.init, target)
-            config.save(window.root, providers=enabled, archive=choice, profile=profile)
+            config.save(window.root, providers=enabled, archive=choice, profile=profile,
+                        local_agents_subdir=local_agents_subdir)
             window.decided(enabled)
         except (database.DatabaseError, OSError, ValueError) as exc:
             window.error(str(exc))

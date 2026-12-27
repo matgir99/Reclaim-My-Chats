@@ -303,6 +303,8 @@ class SettingsView:
                     self.archive_field.value = str(entry.database)
                     if entry.profile is not None:
                         self.profile_field.value = str(entry.profile)
+                    if entry.local_agents_subdir is not None or entry.home is not None:
+                        self.local_subdir_field.value = entry.local_agents_subdir or ''
                     self._mark_dirty()
                     window.page.update()
                 return handler

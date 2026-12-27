@@ -299,8 +299,10 @@ class TestDoctor(unittest.TestCase):
     def test_local_agents_subdir_config_paths_status_lifecycle_tidy_discover_and_mega(self):
         from reclaim.core import discover, lifecycle, status, tidy
 
-        # Validation rejects absolute paths, drive colons, empty segments, and dot segments.
-        for bad in ('/abs', r'\abs', 'C:drive', '../escape', 'a/../b', 'a//b', '.'):
+        # Validation rejects absolute paths, drive colons, empty/dot segments,
+        # and top-level names overlapping provider or lifecycle folders.
+        for bad in ('/abs', r'\abs', 'C:drive', '../escape', 'a/../b', 'a//b', '.',
+                    'ChatGPT', 'chatgpt/Work', 'Codex', '_Archived', '_deleted/pc'):
             with self.assertRaises(ValueError, msg=bad):
                 config.save(self.root, providers=['codex'], archive=None, local_agents_subdir=bad)
         config.save(self.root, providers=['chatgpt', 'codex'], archive=None,
@@ -387,6 +389,12 @@ class TestDoctor(unittest.TestCase):
         with patch.object(ctrl, '_execute', side_effect=fake_exec):
             ctrl.run_cli(['codex'], ['--dry-run'], headers=False)
         self.assertEqual(seen['out'], expected)
+        self.assertEqual(seen['roots'], {db})
+
+        # Equivalent relative path to the configured local-agent folder still locks db root.
+        rel_out = os.path.relpath(expected, Path.cwd())
+        with patch.object(ctrl, '_execute', side_effect=fake_exec):
+            ctrl.run_cli(['codex'], ['--dry-run', '-o', rel_out], headers=False)
         self.assertEqual(seen['roots'], {db})
 
 

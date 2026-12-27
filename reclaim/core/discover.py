@@ -33,8 +33,9 @@ class Found:
     """A database on this computer, with the login data folder used with it."""
     database: Path
     chats: int
-    profile: Path | None = None   # a login data folder that exists
-    home: Path | None = None      # the Reclaim My Chats folder whose settings use them
+    profile: Path | None = None              # a login data folder that exists
+    home: Path | None = None                 # the Reclaim My Chats folder whose settings use them
+    local_agents_subdir: str | None = None   # per-computer subfolder for local coding agents
 
 
 def _same(a: Path, b: Path) -> bool:
@@ -73,13 +74,14 @@ def _folders(start: Path, depth: int, deadline: float):
             queue.append((Path(entry.path), level + 1))
 
 
-def _from_home(home: Path) -> tuple[Path, Path | None] | None:
-    """The database and login data folder a Reclaim My Chats folder's settings name."""
+def _from_home(home: Path) -> tuple[Path, Path | None, str | None] | None:
+    """The database, login data folder, and local subfolder a home's settings name."""
     try:
         db, profile = config.archive_root(home), config.profile_root(home)
+        local_sub = config.local_agents_subdir(home)
     except (config.SettingsError, OSError):
         return None
-    return db, profile if os.path.isdir(profile) else None
+    return db, profile if os.path.isdir(profile) else None, local_sub
 
 
 def _usable(db: Path) -> bool:
@@ -125,11 +127,11 @@ def find(root: Path, *, search: Path | None = None, depth: int = DEPTH,
             homes.append(folder)
         if _is_file(folder / database.MARKER):
             databases.append(folder)
-    profiles: dict[Path, tuple[Path | None, Path]] = {}
+    profiles: dict[Path, tuple[Path | None, Path, str | None]] = {}
     for home in homes:
         named = None if _same(home, root) else _from_home(home)
         if named and _usable(named[0]):
-            profiles.setdefault(named[0].resolve(), (named[1], home))
+            profiles.setdefault(named[0].resolve(), (named[1], home, named[2]))
             databases.append(named[0])
     try:
         own = config.archive_root(root)
@@ -140,6 +142,6 @@ def find(root: Path, *, search: Path | None = None, depth: int = DEPTH,
         key = db.resolve()
         if key in found or _same(db, own) or not _usable(db):
             continue
-        profile, home = profiles.get(key, (None, None))
-        found[key] = Found(db, _chats(db), profile, home)
+        profile, home, local_sub = profiles.get(key, (None, None, None))
+        found[key] = Found(db, _chats(db), profile, home, local_sub)
     return sorted(found.values(), key=lambda f: (-f.chats, str(f.database)))

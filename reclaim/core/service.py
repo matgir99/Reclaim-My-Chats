@@ -261,7 +261,11 @@ class ArchiveController:
             for name, args in parsed.items():
                 out = Path(args.output_dir)
                 expected = database.provider_dir(archive, name, local_subdir=local_sub)
-                roots.add(archive if out == expected else out.parent)
+                try:
+                    same_target = out.resolve() == expected.resolve()
+                except OSError:
+                    same_target = out == expected
+                roots.add(archive if same_target else out.parent)
             readonly = all(_readonly(args) for args in parsed.values())
             # Bound to the terminal now: the log file only gets the events once.
             terminal = TerminalRenderer(sys.stdout, headers=headers,

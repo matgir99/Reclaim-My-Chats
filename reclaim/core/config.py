@@ -221,6 +221,11 @@ def _validate_local_subdir(value: Any) -> str | None:
     parts = normalized.split('/')
     if any(part in ('', '.', '..') for part in parts):
         return 'has an invalid "local_agents_subdir" value (cannot contain empty, "." or ".." segments)'
+    from .database import PROVIDER_DIRS
+    reserved = {name.casefold() for name in PROVIDER_DIRS.values()} | {'_archived', '_deleted'}
+    if parts[0].casefold() in reserved:
+        return (f'has an invalid "local_agents_subdir" value '
+                f'("{parts[0]}" overlaps a provider or lifecycle folder)')
     return None
 
 
