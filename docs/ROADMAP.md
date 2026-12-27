@@ -63,6 +63,17 @@ history hold the details.
   no browser ([format notes](FORMATS.md#google-antigravity)).
 - **Claude Code and Codex** (November 2026): read from their folders; one
   database shared by several computers ([format notes](FORMATS.md#claude-code)).
+- **Desktop GUI redesign & reliability** (December 2026, PRs #86 & #87):
+  left-sidebar workspace (**Sync**, **Database**, **Settings**, **Help &
+  Diagnostics**) with guided first-run onboarding; separate archived/deleted
+  handling policies; default-on `raw.json` compression and startup check;
+  per-text selection and custom `collapsible_section` controls; minimized
+  on-screen Chromium browser launches with two-step CDP restore and
+  Edge/Brave/Vivaldi auto-detection; Gemini login-wait resilience, Codex rollout
+  filtering, binary download retries, and ChatGPT link/image handling.
+- **Per-computer local-agent subfolder** (December 2026, PR #88): optional
+  `local_agents_subdir` routing for Antigravity, Claude Code, and Codex across
+  core storage, discovery, CLI lock resolution, GUI, and HAEVN export.
 
 ## Still open from earlier phases
 
@@ -160,11 +171,12 @@ Organisation:
 Performance and storage:
 
 - [ ] Try two or three downloads at once on one web provider, measuring
-      errors and speed (12).
+      errors and speed (12; implementation plan lives in
+      `docs/PARALLEL_SYNC_PLAN.md` on `feat/parallel-sync-engine`).
 - [x] Cache local providers' listings by file size and time (13; Claude Code: 0.52 s to
       0.001 s on the owner's 14 sessions; Codex and Antigravity are fast already).
 - [x] An option to compress `raw.json`, or keep it only for chats that failed
-      to parse (14): compression, off by default (`compress_raw`; 390 MB of
+      to parse (14): compression, on by default (`compress_raw`; 390 MB of
       `raw.json` in the owner's 691 MB database compress to about a sixth).
       Keeping it only for failed chats was not built: compressed, every
       chat's response stays available for a later parser fix.

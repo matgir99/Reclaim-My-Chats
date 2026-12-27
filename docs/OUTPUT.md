@@ -271,6 +271,12 @@ Chats/
 - Keep `.playwright-profile` **outside** any synced folder (MEGA, Syncthing,
   Dropbox, OneDrive, Google Drive, iCloud Drive, Nextcloud, pCloud Drive).
   `reclaim doctor` warns if it detects a synced login data folder.
+- `local_agents_subdir` must be a relative folder name without empty, `.`, or
+  `..` segments, and its first segment cannot start with `.` or `__` or overlap
+  any provider folder or `_Archived`/`_Deleted` (case-insensitive).
+  `reclaim export haevn-md` excludes nested `_Archived`/`_Deleted` folders
+  under local-agent subfolders while preserving Markdown-only fallback for
+  custom provider folder names.
 - Only one computer should run an update against the same synced database at a
   time (`.reclaim.lock` guards against overlapping runs).
 - To link a source checkout's `chats/` folder to a cloud-synced directory:

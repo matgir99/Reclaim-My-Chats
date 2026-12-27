@@ -44,13 +44,16 @@ Reclaim My Chats uses a left-sidebar desktop shell with four focused views
   plus a **Compress existing files** action).
 
 ### Settings
-- **Storage:** Choose the database folder or click **Find existing database on
-  this computer** (`core/discover.py`) to reuse an existing database and saved
-  logins with one click.
+- **Storage:** Choose the database folder, optionally set **Local coding agents
+  subfolder** (`local_agents_subdir`) to keep local coding-agent chats in a
+  per-computer subfolder inside a shared database, or click **Find existing
+  database on this computer** (`core/discover.py`) to reuse an existing database,
+  saved logins, and local-agent subfolder with one click.
 - **Archived & deleted chats:** Choose separately what **Sync** does when a
   source app archives or deletes a chat — move it to `_Archived` / `_Deleted`
   (default), keep the backup in the active folder, or delete the local copy too.
-- **Browser & sign-in:** Shows detected Chrome/Edge/Playwright Chromium, offers
+- **Browser & sign-in:** Shows detected Chrome, Microsoft Edge, Brave, Vivaldi,
+  Chromium, or Playwright Chromium, offers
   **Download Chromium** when missing, custom browser path, sign-in wait timeout,
   and a collapsible **Advanced: Browser session folder** setting.
 - **Behavior & appearance:** Start at system login, check quietly on startup
@@ -94,7 +97,7 @@ The window lives in `reclaim/gui/`:
 - `icons.py`: Embedded 3x Retina PNG brand icons for the app and all nine
   providers (from MIT-licensed `lobehub/lobe-icons`).
 - `theme.py`: Material 3 indigo/teal/amber theme, semantic status pills, cards,
-  and folder opening.
+  collapsible sections, and folder opening.
 - `text.py`: Plain-English copy, display order, relative times, and review
   grouping (no Flet dependency).
 
