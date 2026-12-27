@@ -193,7 +193,11 @@ New features (19–25), each its own decision:
 
 - [ ] GitHub Copilot Chat in VS Code (26 sessions on the owner's computer).
 - [ ] Search across the database in the window.
-- [ ] Scheduled updates while the app runs.
+- [ ] Automatic change detection and background auto-sync (#89): event-driven
+      filesystem watching with debounced auto-sync for local coding agents
+      (Google Antigravity, Claude Code, Codex), plus timer-based background
+      polling with optional auto-sync for cloud services (pausing quietly on
+      expired logins and keeping the mass-change safety brake active).
 - [ ] Codex cloud tasks and Claude Code on the web (live, with the owner).
 - [ ] Earlier versions of a chat kept when it changes at the provider.
 - [ ] Perplexity, Grok, Microsoft Copilot, Le Chat.
