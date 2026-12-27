@@ -182,6 +182,23 @@ def names_text(names: list[str]) -> str:
     return names[0] if len(names) == 1 else f'{", ".join(names[:-1])} and {names[-1]}'
 
 
+def startup_text(pending: int, unchecked: list[str], *, any_checked: bool) -> str:
+    """The status line after the quiet startup check: `pending` chats to sync, and the
+    sources (display names) that failed, were stopped or never started. It says
+    everything is synced only when every source was checked."""
+    if not any_checked and not pending:
+        return 'No sources were checked'
+    if pending:
+        text = f'{pending:,} new or updated {"chat" if pending == 1 else "chats"} ready to sync'
+    elif unchecked:
+        text = 'No new or changed chats found'
+    else:
+        return 'Everything is synced'
+    if unchecked:
+        text += f' · {names_text(unchecked)} {"was" if len(unchecked) == 1 else "were"} not checked'
+    return text
+
+
 def friendly_action(raw: str) -> str:
     """Translate internal engine plan text into plain English."""
     if raw in _ACTION_LABELS:

@@ -556,6 +556,53 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.page.dialog)  # quiet startup check never ambushes with a modal
         self.assertEqual(self.window.sync_view.rows['chatgpt'].pill_text.value, '1 new')
         self.assertEqual(self.window.sync_view.rows['claude'].pill_text.value, 'Needs login')
+        self.assertEqual(self.window.current.value,
+                         '1 new or updated chat ready to sync · Claude was not checked')
+
+    async def test_startup_check_claims_synced_only_when_every_source_was_checked(self):
+        class _Outcomes(_Controller):
+            def __init__(self):
+                super().__init__()
+                self.codes: dict[str, int] = {}
+                self.cancelled = ''
+
+            def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None,
+                    only_ids_by_provider=None):
+                assert sink is not None
+                sink(ProgressEvent('run_started', total=len(providers), message=mode))
+                for i, (name, code) in enumerate(self.codes.items(), 1):
+                    sink(ProgressEvent('provider_started', name, current=i, total=len(providers)))
+                    if name == self.cancelled:
+                        sink(ProgressEvent('stopped', name, message='Stopped'))
+                    sink(ProgressEvent('provider_completed', name, current=i,
+                                       total=len(providers), message=f'exit {code}'))
+                return RunSummary(tuple(self.codes.items()))
+
+        ctrl = self.window.controller = _Outcomes()
+        for codes, cancelled, pending, expected in (
+                ({'chatgpt': 0, 'claude': 0}, '', {}, 'Everything is synced'),
+                ({'chatgpt': 0, 'claude': 2}, '', {},
+                 'No new or changed chats found · Claude was not checked'),
+                ({'chatgpt': 2, 'claude': 2}, '', {}, 'No sources were checked'),
+                # Stopped during the first source: the second never started.
+                ({'chatgpt': 0}, 'chatgpt', {}, 'No sources were checked'),
+                # A count from an earlier check stays for the source that was stopped.
+                ({'chatgpt': 0, 'claude': 0}, 'claude', {'claude': 3},
+                 '3 new or updated chats ready to sync · Claude was not checked')):
+            with self.subTest(codes=codes, cancelled=cancelled):
+                ctrl.codes, ctrl.cancelled = codes, cancelled
+                self.window.runs.pending = dict(pending)
+                await self.window.runs.run(['chatgpt', 'claude'], 'dry-run', silent_startup=True)
+                self.assertEqual(self.window.current.value, expected)
+
+    async def test_startup_check_that_cannot_start_keeps_its_own_message(self):
+        class _Locked(_Controller):
+            def run(self, *args, **kwargs):
+                raise RuntimeError('Synthetic failure')
+
+        self.window.controller = _Locked()
+        await self.window.runs.run(['chatgpt'], 'dry-run', silent_startup=True)
+        self.assertEqual(self.window.current.value, 'Preview failed')
 
     async def test_database_view_archived_deleted_restores_and_deletes(self):
         archive = self.root / 'chats'
@@ -823,6 +870,58 @@ class TestGuiDiagnostics(unittest.IsolatedAsyncioTestCase):
                          ['chatgpt', 'antigravity'])
         self.assertEqual(self.window.sync_view.rows['chatgpt'].pill_text.value, 'Connected')
         self.assertEqual(self.window.sync_view.rows['antigravity'].pill_text.value, 'Checked')
+
+    async def test_run_controls_stay_visible_on_every_screen(self):
+        win, seen = self.window, {}
+
+        class _LoginWait(_CheckController):
+            def run(self, providers, mode='update', sink=None, **kwargs):
+                assert sink is not None
+                sink(ProgressEvent('login_needed', 'chatgpt', message='Sign in to ChatGPT.'))
+                return super().run(providers, mode, sink, **kwargs)
+
+        def on_event(event):
+            show(event)
+            if event.kind == 'login_needed':
+                seen['diagnostics'] = (win.login_banner.visible, win.progress.visible,
+                                       win.runs.stop_button.visible)
+                win.navigate('sync')  # which has its own Stop
+                seen['sync'] = (win.runs.stop_button.visible, win.sync_view.stop_button.visible)
+                win.navigate('database')
+                by_key(win.shell, 'activity-stop').on_click(None)
+                seen['stopped'] = (ctrl.stopped, win.runs.stop_button.disabled)
+
+        ctrl = win.controller = _LoginWait()
+        show = win.runs.event
+        win.navigate('diagnostics')
+        with patch.object(win.runs, 'event', on_event):
+            await press(win.diagnostics_view.test_btn)
+        self.assertEqual(seen, {'diagnostics': (True, True, True), 'sync': (False, True),
+                                'stopped': (True, True)})
+        self.assertFalse(win.runs.stop_button.visible)
+        for key in ('login-banner', 'activity-bar', 'activity-stop'):
+            by_key(win.shell, key)
+            for view in win._views.values():  # a hidden view would hide them
+                with self.assertRaises(LookupError):
+                    by_key(view, key)
+
+    async def test_database_work_shows_progress_but_no_stop_that_would_do_nothing(self):
+        win, seen = self.window, []
+
+        def work():
+            for view in ('database', 'sync'):
+                win.navigate(view)
+                seen.append((win.progress.visible, win.progress.value, win.current.value,
+                             win.runs.stop_button.visible, win.sync_view.stop_button.visible,
+                             win.sync_view.sync_all_btn.visible,
+                             win.sync_view.sync_all_btn.disabled))
+            win.runs.stop()
+
+        await win.database_view._run_locked(work, status_text='Compressing…')
+        self.assertEqual(seen, [(True, None, 'Compressing…', False, False, True, True)] * 2)
+        self.assertFalse(self.controller.stopped)
+        self.assertFalse(win.progress.visible)
+        self.assertFalse(win.sync_view.sync_all_btn.disabled)
 
     async def test_copy_report_copies_diagnostics_text(self):
         _Clipboard.copied.clear()

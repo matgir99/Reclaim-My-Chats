@@ -6,6 +6,16 @@ Reclaim My Chats uses a left-sidebar desktop shell with four focused views
 
 ## Views and workflows
 
+Two parts of the shell stay in place on every view, because a run goes on
+while you look at another one:
+
+- **Live activity footer:** Stays a compact single line when idle, expands with a
+  progress bar and **Stop** while running (on Sync, **Stop** is beside the other
+  buttons at the top; restoring, deleting and compressing on Database cannot be
+  stopped), and toggles the run log on demand.
+- **Sign-in prompt:** Shown at the top while a cloud service waits for a login,
+  with **Bring browser forward**.
+
 ### Sync (Home)
 - **Grouped sources:** Cloud services (ChatGPT, Claude, Google Gemini, Google AI
   Studio, DeepSeek, Kimi) and local coding agents (Google Antigravity, Claude
@@ -16,8 +26,7 @@ Reclaim My Chats uses a left-sidebar desktop shell with four focused views
   and default off. A *Hide inactive* toggle declutters sources you do not use.
 - **One-click sync:** **Sync all** syncs all active sources; each row also has a
   direct **Sync** button (usable even when the source is switched off for a
-  one-off run). Browser sign-in happens automatically when needed, showing an
-  inline prompt with **Bring browser forward**.
+  one-off run). The browser opens for a sign-in when one is needed.
 - **Preview & safety review:** **Preview changes** scans without writing and
   opens **Changes found** (*Apply selected* / *Apply all*) when updates exist, or
   marks rows *Synced* when nothing changed. If a normal **Sync** trips the
@@ -27,8 +36,6 @@ Reclaim My Chats uses a left-sidebar desktop shell with four focused views
   connection* (or *Check local folder*), *Open saved folder*, *Re-download all
   chats…*, and (on Kimi) switching between International (`kimi.ai`) and Mainland
   China (`kimi.com`).
-- **Live activity footer:** Stays a compact single line when idle, expands with a
-  progress bar while running, and toggles the run log on demand.
 
 ### Database
 - **Overview card:** Total active, archived, and deleted chat counts, disk size,
@@ -58,7 +65,8 @@ Reclaim My Chats uses a left-sidebar desktop shell with four focused views
   and a collapsible **Advanced: Browser session folder** setting.
 - **Behavior & appearance:** Start at system login, check quietly on startup
   (on by default; updates new-chat badges on Sync without interrupting with a
-  modal), and **System / Light / Dark** theme switcher.
+  modal, and names the sources it could not check), and **System / Light / Dark**
+  theme switcher.
 
 ### Help & Diagnostics
 - **System health** (`reclaim doctor` checks), **Test active connections**
@@ -85,8 +93,8 @@ reclaim-gui
 
 The window lives in `reclaim/gui/`:
 
-- `window.py`: sidebar shell, navigation, startup/error notices, lock & database
-  creation dialogs.
+- `window.py`: sidebar shell with the sign-in prompt and activity footer around
+  the views, navigation, startup/error notices, lock & database creation dialogs.
 - `sync_view.py`: Sync home view and source cards.
 - `database_view.py`: Database overview, Archived & deleted, Storage & cleanup.
 - `settings_view.py`: Settings cards and existing-database discovery.

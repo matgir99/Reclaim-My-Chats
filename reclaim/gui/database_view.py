@@ -422,7 +422,7 @@ class DatabaseView:
         if runs.running or window.controller.busy:
             window.error('Another sync operation is already running.')
             return None
-        runs.set_running(True)
+        runs.set_running(True, can_stop=False)
         if status_text:
             runs.current.value = status_text
         window.page.update()

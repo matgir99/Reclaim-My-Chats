@@ -64,3 +64,5 @@ async def test_navigate_diagnostics(flet_app: ftt.FletTestApp):
     await tester.pump_and_settle()
     assert (await tester.find_by_key('diagnostics-live')).count == 1
     assert (await tester.find_by_key('diagnostics-copy')).count == 1
+    # Progress and results of a run stay in sight here, as on every screen.
+    assert (await tester.find_by_key('activity-bar')).count == 1

@@ -1,4 +1,4 @@
-"""Sync (Home) view: unified sources list, single-click sync, and live activity."""
+"""Sync (Home) view: unified sources list and single-click sync."""
 
 from __future__ import annotations
 
@@ -142,7 +142,7 @@ class _SourceRow:
 
 
 class SyncView:
-    """Primary workspace: grouped sources, top action bar, alerts, and activity strip."""
+    """Primary workspace: grouped sources, top action bar, and alerts."""
 
     def __init__(self, window: ReclaimWindow):
         assert ft is not None
@@ -281,7 +281,6 @@ class SyncView:
         scrollable = ft.Column([
             self.notice,
             self.browser_banner,
-            self.window.runs.login_banner,
             self.offer_banner,
             self.release_notice,
             cloud_header,
@@ -295,7 +294,6 @@ class SyncView:
         return ft.Column([
             header,
             scrollable,
-            self.window.runs.activity_bar,
         ], spacing=10, expand=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
            key='view-sync')
 
@@ -415,11 +413,12 @@ class SyncView:
 
     def set_busy(self, busy: bool, running: bool) -> None:
         has_active = bool(self.window.enabled)
-        self.sync_all_btn.visible = not running
+        can_stop = self.window.runs.can_stop
+        self.sync_all_btn.visible = not can_stop
         self.sync_all_btn.disabled = busy or not has_active
         self.preview_btn.disabled = busy or not has_active
-        self.stop_button.visible = running
-        self.stop_button.disabled = not running or self.window.runs.stopping
+        self.stop_button.visible = can_stop
+        self.stop_button.disabled = not can_stop or self.window.runs.stopping
         self.download_chromium_button.disabled = running
         for name, row in self.rows.items():
             row.switch.disabled = running or self.window.settings_error is not None

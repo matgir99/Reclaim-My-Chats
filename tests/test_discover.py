@@ -84,6 +84,29 @@ class TestDiscover(unittest.TestCase):
         fill(self.home / 'Sync' / 'chats', 1)
         self.assertEqual(self.find(budget=0), [])
 
+    def test_local_agents_chats_are_counted_in_nested_computer_folders(self):
+        shared = fill(self.home / 'Sync' / 'chats', 1)
+        for sub in ('Desktop', 'Computers/Laptop', 'Computers/Home/Linux',
+                    'ChatGPT/Not a computer', '_Archived/Old'):
+            codex = shared / sub / 'Codex'
+            codex.mkdir(parents=True)
+            (codex / '.last_sync_codex.json').write_text(json.dumps({sub: {}, f'{sub} 2': {}}))
+        # Found by its marker alone, as on a new computer: no settings name the folders.
+        self.assertEqual([(f.database, f.chats) for f in self.find()], [(shared, 7)])
+
+    def test_a_computer_folder_the_settings_name_is_counted_however_deep(self):
+        shared = fill(self.home / 'Sync' / 'chats', 0)
+        sub = 'a/b/c/d/e/f'
+        codex = shared / sub / 'Codex'
+        codex.mkdir(parents=True)
+        (codex / '.last_sync_codex.json').write_text(json.dumps({'t1': {}}))
+        checkout = self.home / 'checkout'
+        checkout.mkdir()
+        (checkout / '.reclaim.json').write_text(json.dumps(
+            {'version': 2, 'providers': ['codex'], 'archive': str(shared),
+             'local_agents_subdir': sub}))
+        self.assertEqual([(f.chats, f.local_agents_subdir) for f in self.find()], [(1, sub)])
+
     def test_settings_naming_a_missing_or_broken_database_offer_nothing(self):
         (self.installed / '.reclaim.json').write_text('{broken')
         elsewhere = self.home / 'Projects' / 'checkout'
