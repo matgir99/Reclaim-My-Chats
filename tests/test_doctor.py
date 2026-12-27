@@ -423,8 +423,8 @@ class TestDoctor(unittest.TestCase):
         self.assertEqual(seen['roots'], {db})
 
         # Equivalent relative path to the configured local-agent folder still locks db root.
-        rel_out = os.path.relpath(expected, Path.cwd())
-        with patch.object(ctrl, '_execute', side_effect=fake_exec):
+        rel_out = str(expected.relative_to(self.root))
+        with contextlib.chdir(self.root), patch.object(ctrl, '_execute', side_effect=fake_exec):
             ctrl.run_cli(['codex'], ['--dry-run', '-o', rel_out], headers=False)
         self.assertEqual(seen['roots'], {db})
 
