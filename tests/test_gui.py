@@ -812,7 +812,7 @@ class TestGuiDiagnostics(unittest.IsolatedAsyncioTestCase):
 
     async def test_diagnostics_view_runs_health_checks_and_connection_tests(self):
         await self.window.diagnostics_view.refresh()
-        self.assertTrue(len(self.window.diagnostics_view.health_rows.controls) >= 5)
+        self.assertGreaterEqual(len(self.window.diagnostics_view.health_rows.controls), 5)
         await press(self.window.diagnostics_view.test_btn)
         self.assertEqual(self.controller.calls[-1], (['chatgpt', 'antigravity'], 'check'))
         self.assertEqual([c.area for c in self.window.runs.live_results],
@@ -1213,22 +1213,23 @@ class TestGuiModuleExports(unittest.TestCase):
                 return RunSummary(tuple((p, 0) for p in providers))
 
         async def run():
-            with tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                archive = root / 'chats'
-                database.init(archive)
-                config.save(root, providers=['chatgpt'], archive=str(archive))
-                win = gui.ReclaimWindow(_Page(), root, _DryThenUpdate())
-                await win.refresh_archive()
-                await win.runs.run(['chatgpt'], 'dry-run')
-                self.assertEqual(win.sync_view.rows['chatgpt'].pill_text.value, '1 new')
-                self.assertEqual(win._nav_items['sync'].badge_text.value, '1')
-                win.page.pop_dialog()
+            for mode in ('update', 'rebuild'):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    archive = root / 'chats'
+                    database.init(archive)
+                    config.save(root, providers=['chatgpt'], archive=str(archive))
+                    win = gui.ReclaimWindow(_Page(), root, _DryThenUpdate())
+                    await win.refresh_archive()
+                    await win.runs.run(['chatgpt'], 'dry-run')
+                    self.assertEqual(win.sync_view.rows['chatgpt'].pill_text.value, '1 new')
+                    self.assertEqual(win._nav_items['sync'].badge_text.value, '1')
+                    win.page.pop_dialog()
 
-                await win.runs.run(['chatgpt'], 'update')
-                self.assertNotIn('chatgpt', win.runs.pending)
-                self.assertEqual(win._nav_items['sync'].badge_text.value, '')
-                self.assertNotEqual(win.sync_view.rows['chatgpt'].pill_text.value, '1 new')
+                    await win.runs.run(['chatgpt'], mode)
+                    self.assertNotIn('chatgpt', win.runs.pending)
+                    self.assertEqual(win._nav_items['sync'].badge_text.value, '')
+                    self.assertNotEqual(win.sync_view.rows['chatgpt'].pill_text.value, '1 new')
 
         asyncio.run(run())
 

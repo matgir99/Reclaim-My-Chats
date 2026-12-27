@@ -206,7 +206,7 @@ class Runs:
         except Exception as exc:
             self._handle_run_error(exc, mode)
         finally:
-            if mode == 'update':
+            if mode in ('update', 'rebuild'):
                 for name in (*ok_providers, *failed_providers):
                     self.pending.pop(name, None)
                 self.window.sync_view.update_badges(self.pending)
@@ -242,7 +242,7 @@ class Runs:
                    failed_providers: list[str] | None = None, *,
                    stopped: bool = False, silent_startup: bool = False) -> None:
         failed = list(failed_providers or ())
-        if mode in ('dry-run', 'update'):
+        if mode in ('dry-run', 'update', 'rebuild'):
             for name in failed:
                 self.pending.pop(name, None)
         if not ok_providers:

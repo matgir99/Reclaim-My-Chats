@@ -357,7 +357,7 @@ class SettingsView:
         return timeout if timeout >= 30 else None
 
     async def _commit_settings(self, *, choice: str | None, profile: str, chrome_path: str,
-                               timeout: int, check_on_startup: bool | None,
+                               login_timeout: int, check_on_startup: bool | None,
                                start_at_login: bool | None, theme: str | None,
                                archived_action: str | None,
                                deleted_action: str | None) -> None:
@@ -365,7 +365,7 @@ class SettingsView:
         try:
             config.update(
                 window.root, archive=choice, profile=profile, chrome_path=chrome_path,
-                login_timeout=timeout, check_on_startup=check_on_startup,
+                login_timeout=login_timeout, check_on_startup=check_on_startup,
                 start_at_login=start_at_login, theme=theme,
                 archived_action=archived_action, deleted_action=deleted_action,
             )
@@ -410,7 +410,7 @@ class SettingsView:
 
         async def commit() -> None:
             await self._commit_settings(
-                choice=choice, profile=profile, chrome_path=chrome_path, timeout=timeout,
+                choice=choice, profile=profile, chrome_path=chrome_path, login_timeout=timeout,
                 check_on_startup=check_on_startup, start_at_login=start_at_login,
                 theme=theme, archived_action=archived_action, deleted_action=deleted_action,
             )
