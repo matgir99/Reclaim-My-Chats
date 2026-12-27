@@ -329,6 +329,24 @@ def _brake_reason(moves: list[PlannedMove], downward: int, total_known: int) -> 
     return f'Mass-change brake: {downward} of {total_known} chats would {verb}; review required.'
 
 
+def _brake(moves: list[PlannedMove], known: dict[str, dict], seen_ids: set[str], *,
+           has_account: bool) -> str:
+    """Why these moves need a review first, or '' when they can go ahead.
+
+    Many at once is one reason. The other is a service that lists none of the
+    two or more chats saved from it: that is what signing in with another
+    account looks like. (A single missing chat is more likely just deleted.)"""
+    downward = sum(1 for m in moves if m.to_state in ('archived', 'deleted', PERMANENTLY_DELETED))
+    if not downward:
+        return ''
+    saved = {cid for cid, prev in known.items() if (prev.get('state') or 'active') != 'deleted'}
+    if has_account and len(saved) > 1 and not saved & seen_ids:
+        return (f'Mass-change brake: this account lists none of the {len(saved)} saved chats, so it '
+                'may not be the account they came from. They were left in place; review required.')
+    limit = min(BRAKE_MAX, max(1, int(len(known) * BRAKE_SHARE)))
+    return _brake_reason(moves, downward, len(known)) if len(known) >= 5 and downward > limit else ''
+
+
 def plan_lifecycle(out_dir: Path, provider: str, refs: list[ChatRef], sync: SyncState, *,
                    archived_refs: list[ChatRef] | None = None,
                    complete: bool | None = None,
@@ -359,15 +377,12 @@ def plan_lifecycle(out_dir: Path, provider: str, refs: list[ChatRef], sync: Sync
             check_archived=archived_refs is not None,
             archived_action=archived_action, deleted_action=deleted_action)
         moves.extend(absent_moves)
-    total_known = len(known)
-    downward = sum(1 for m in moves if m.to_state in ('archived', 'deleted', PERMANENTLY_DELETED))
-    limit = min(BRAKE_MAX, max(1, int(total_known * BRAKE_SHARE)))
-    brake = total_known >= 5 and downward > limit
-    reason = _brake_reason(moves, downward, total_known) if brake else ''
+    reason = _brake(moves, known, seen_ids,
+                    has_account=provider_obj is None or provider_obj.uses_browser)
     return LifecyclePlan(
         provider=provider, to_download=to_download, moves=moves,
         unconfirmed=unconfirmed, complete=is_complete,
-        brake_triggered=brake, brake_reason=reason,
+        brake_triggered=bool(reason), brake_reason=reason,
     )
 
 

@@ -216,7 +216,9 @@ listings look broken.
 4. **Mass-change brake.** If a run would move more than 10% of a provider's
    saved chats, or more than 20 (whichever is smaller; only once it has at
    least five), it moves nothing until the user confirms in the review
-   (`lifecycle.BRAKE_SHARE`, `BRAKE_MAX`).
+   (`lifecycle.BRAKE_SHARE`, `BRAKE_MAX`). The same holds when a web service
+   lists none of the two or more chats saved from it, which is what signing in
+   with another account looks like.
 5. **Audit trail.** Each move is appended to a per-provider event log
    (time, chat id, from, to, reason), and `chat.json` records the state
    (`active`, `archived`, `deleted`).
