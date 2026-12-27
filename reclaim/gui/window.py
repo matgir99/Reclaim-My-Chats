@@ -1,10 +1,13 @@
 """Main desktop application shell: left sidebar navigation and four focused views.
 
 Views:
-  - `sync`: grouped Cloud & Local sources, direct toggles, one-click Sync, live activity bar
+  - `sync`: grouped Cloud & Local sources, direct toggles, one-click Sync
   - `database`: overview, archived & deleted manager, duplicates & storage compression
   - `settings`: storage folders (with existing-DB discovery), browser, startup & appearance
   - `diagnostics`: system health, connection tests, logs, and bug-report capture
+
+The login prompt and the live activity bar surround the views, because a run
+started on one screen goes on while any of them is open.
 
 A genuine first run (neither settings nor database yet) displays the guided
 `OnboardingView` instead of cluttering the workspace with setup banners.
@@ -194,7 +197,8 @@ class ReclaimWindow:
                                      key='sidebar-total')
         sidebar = self._build_sidebar()
         content_host = ft.Container(
-            content=ft.Column(list(self._views.values()), expand=True),
+            content=ft.Column([self.runs.login_banner, *self._views.values(),
+                               self.runs.activity_bar], expand=True),
             padding=ft.Padding.symmetric(horizontal=24, vertical=18),
             expand=True,
         )
@@ -258,6 +262,7 @@ class ReclaimWindow:
         for name, view in self._views.items():
             view.visible = name == target
             self._nav_items[name].set_selected(name == target)
+        self.runs.refresh_stop_button()
         if target == 'settings' and not self.settings_view.dirty:
             self.settings_view.load_values()
         self.page.update()
@@ -552,6 +557,7 @@ class ReclaimWindow:
         self.settings_view.set_busy(running)
         self.diagnostics_view.set_busy(busy)
         self.onboarding.set_busy(running)
+        self.runs.refresh_stop_button()
         self.page.update()
 
     def refresh_browser_banner(self, *, probe: bool = True) -> None:

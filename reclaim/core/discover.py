@@ -28,6 +28,10 @@ _SKIP = frozenset({'node_modules', '__pycache__', 'site-packages', 'venv', 'env'
                    'Movies', 'go', 'miniconda3', 'anaconda3', 'opt'})
 
 
+# Folders in a database that are never a computer's `local_agents_subdir`.
+_NOT_SUBDIRS = frozenset({*database.PROVIDER_DIRS.values(), '_Archived', '_Deleted'})
+
+
 @dataclass(frozen=True)
 class Found:
     """A database on this computer, with the login data folder used with it."""
@@ -99,19 +103,37 @@ def _sync_record_count(path: Path) -> int:
     return len(records) if isinstance(records, dict) else 0
 
 
-def _chats(db: Path) -> int:
+def _subdirs(db: Path, depth: int):
+    """The folders in `db`, to `depth` levels, that can be a computer's
+    `local_agents_subdir`, such as `Computers/Laptop`. Provider folders are not entered."""
+    queue = deque([(db, 0)])
+    while queue:
+        folder, level = queue.popleft()
+        if level:
+            yield folder
+        if level >= depth:
+            continue
+        try:
+            queue.extend((entry, level + 1) for entry in sorted(folder.iterdir())
+                         if entry.name not in _NOT_SUBDIRS and not entry.name.startswith('.')
+                         and os.path.isdir(entry))
+        except OSError:
+            continue
+
+
+def _chats(db: Path, local_subdir: str | None = None) -> int:
     """The chats a database holds, from its sync records (one small file per
-    provider; the chat folders are not read)."""
+    provider; the chat folders are not read). Local agents' chats are counted
+    for every computer that shares the database: in folders to `DEPTH` levels,
+    or as deep as `local_subdir`, the one named by the settings found with it."""
     count = 0
     for provider, folder in database.PROVIDER_DIRS.items():
         count += _sync_record_count(db / folder / f'.last_sync_{provider}.json')
-    if db.is_dir():
-        for entry in db.iterdir():
-            if not entry.is_dir() or entry.name.startswith('.') or entry.name in ('_Archived', '_Deleted'):
-                continue
-            for provider in database.LOCAL_PROVIDERS:
-                folder = database.PROVIDER_DIRS[provider]
-                count += _sync_record_count(entry / folder / f'.last_sync_{provider}.json')
+    depth = max(DEPTH, len(Path(local_subdir or '').parts))
+    for subdir in _subdirs(db, depth):
+        for provider in database.LOCAL_PROVIDERS:
+            folder = database.PROVIDER_DIRS[provider]
+            count += _sync_record_count(subdir / folder / f'.last_sync_{provider}.json')
     return count
 
 
@@ -143,5 +165,5 @@ def find(root: Path, *, search: Path | None = None, depth: int = DEPTH,
         if key in found or _same(db, own) or not _usable(db):
             continue
         profile, home, local_sub = profiles.get(key, (None, None, None))
-        found[key] = Found(db, _chats(db), profile, home, local_sub)
+        found[key] = Found(db, _chats(db, local_sub), profile, home, local_sub)
     return sorted(found.values(), key=lambda f: (-f.chats, str(f.database)))

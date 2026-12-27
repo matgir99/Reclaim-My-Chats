@@ -12,7 +12,7 @@ from ..core import autostart, browser, config, database, doctor, locks, render
 from ..core.events import EventSink, ProgressEvent
 from ..core.service import BusyOperationError, RunSummary
 from .text import (CHAT_PROGRESS, DISPLAY_NAMES, DISPLAY_ORDER, names_text, pending_counts,
-                   percent, review_items)
+                   percent, review_items, startup_text)
 from .theme import banner_row, brand_badge, ft, status_pill
 
 if TYPE_CHECKING:
@@ -52,10 +52,16 @@ class Runs:
             'Show log', icon=ft.Icons.EXPAND_MORE, on_click=self._toggle_log,
             key='toggle-activity-log', visible=False,
         )
+        # Sync has its own Stop beside its other buttons; this one is for the other screens.
+        self.stop_button = ft.OutlinedButton(
+            'Stop', icon=ft.Icons.STOP, on_click=lambda _=None: self.stop(),
+            key='activity-stop', visible=False,
+        )
         self.activity_bar = ft.Container(
             content=ft.Column([
                 ft.Row([
                     ft.Column([self.current, self.summary], spacing=2, expand=True),
+                    self.stop_button,
                     self.log_toggle,
                 ], vertical_alignment=ft.CrossAxisAlignment.CENTER),
                 self.progress,
@@ -85,6 +91,7 @@ class Runs:
             key='login-banner',
         )
         self.running = False
+        self.can_stop = False
         self.stopping = False
         self.downloading = False
         self.mode = ''
@@ -105,13 +112,21 @@ class Runs:
         self.log_toggle.icon = ft.Icons.EXPAND_LESS if self._log_visible else ft.Icons.EXPAND_MORE
         self.window.page.update()
 
-    def set_running(self, running: bool) -> None:
+    def set_running(self, running: bool, *, can_stop: bool = True) -> None:
+        """`can_stop=False`: work that Stop cannot interrupt and that reports no progress."""
         self.running = running
+        self.can_stop = running and can_stop
         self.progress.visible = running
+        if running and not can_stop:
+            self.progress.value = None  # a moving bar
         if not running:
             self.stopping = False
             self.login_banner.visible = False
         self.window.selection_changed()
+
+    def refresh_stop_button(self) -> None:
+        self.stop_button.visible = self.can_stop and self.window.active_view != 'sync'
+        self.stop_button.disabled = self.stopping
 
     def cannot_start(self, providers: list[str]) -> str | None:
         if not providers:
@@ -123,10 +138,11 @@ class Runs:
         return None
 
     def stop(self) -> None:
-        if not self.running or self.stopping:
+        if not self.can_stop or self.stopping:
             return
         self.stopping = True
         self.window.sync_view.stop_button.disabled = True
+        self.stop_button.disabled = True
         self.current.value = ('Stopping download…' if self.downloading
                               else 'Stopping after current chat…')
         self.window.controller.stop()
@@ -214,12 +230,14 @@ class Runs:
         self._mark_run_started(providers, mode)
         ok_providers: list[str] = []
         failed_providers: list[str] = []
+        unchecked: list[str] = []
         stopped = False
         try:
             result = await self._execute(providers, mode, url=url, only_ids=only_ids,
                                          only_ids_by_provider=only_ids_by_provider,
                                          no_login_wait=no_login_wait)
             ok_providers, failed_providers, stopped = self._classify_result(result)
+            unchecked = [name for name in providers if name not in ok_providers]
             self.show_result(result, mode, silent_startup=silent_startup)
         except Exception as exc:
             self._handle_run_error(exc, mode)
@@ -236,6 +254,8 @@ class Runs:
             await self._finish_run_ui(mode)
         self._after_run(mode, ok_providers, failed_providers,
                         stopped=stopped, silent_startup=silent_startup)
+        if silent_startup and (ok_providers or unchecked):  # neither: the run could not start
+            self._apply_startup_summary(ok_providers, unchecked)
 
     def _after_dry_run(self, ok_providers: list[str], failed: list[str], *,
                        stopped: bool, silent_startup: bool) -> None:
@@ -245,7 +265,6 @@ class Runs:
         self.window.sync_view.apply_pending(self.pending, ok_providers)
         self.window.page.update()
         if silent_startup:
-            self._apply_startup_summary(counts)
             return
         self._open_review(ok_providers, title='Changes found', brake_only=False,
                           failed_providers=failed, stopped=stopped)
@@ -274,13 +293,11 @@ class Runs:
         elif mode == 'update':
             self._after_update(ok_providers)
 
-    def _apply_startup_summary(self, counts: dict[str, int]) -> None:
-        total = sum(counts.values())
-        if total:
-            plural = 'chat' if total == 1 else 'chats'
-            self.current.value = f'{total:,} new or updated {plural} ready to sync'
-        else:
-            self.current.value = 'Everything is synced'
+    def _apply_startup_summary(self, checked: list[str], unchecked: list[str]) -> None:
+        # `pending` still holds what an earlier check found for a source stopped this time.
+        total = sum(self.pending.get(name, 0) for name in (*checked, *unchecked))
+        self.current.value = startup_text(total, [DISPLAY_NAMES.get(p, p) for p in unchecked],
+                                          any_checked=bool(checked))
         self.window.page.update()
 
     async def _execute(self, providers: list[str], mode: str, *, url: str = '',
