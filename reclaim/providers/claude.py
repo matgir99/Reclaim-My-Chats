@@ -36,6 +36,7 @@ _GET_JS = """async (args) => {
     const resp = await fetch(args.url, {
         headers: {'accept': 'application/json'},
         credentials: 'include',
+        signal: AbortSignal.timeout(60000),
     });
     const text = await resp.text();
     return {status: resp.status, text, retryAfter: resp.headers.get('retry-after')};
@@ -182,6 +183,8 @@ def _uploads(m: dict) -> list[Attachment]:
     for f in m.get('files') or []:
         if isinstance(f, dict):
             url = (f.get('preview_asset') or {}).get('url') or f.get('preview_url') or ''
+            if url.startswith('/'):
+                url = BASE_URL + url
             name = f.get('file_name') or 'image'
             attachments.append(Attachment(filename=name, kind='image', data=None,
                                           source_url=url, description=name))
@@ -240,7 +243,7 @@ def fetch_conversation(page, org: str, conv_id: str, title: str = '') -> tuple[C
 def _download_image(page, att: Attachment) -> str:
     """Fill `att.data` from its link; '' when done, else what went wrong."""
     try:
-        resp = page.request.get(att.source_url, timeout=120000)
+        resp = retry.fetch_binary(page, att.source_url, timeout=120000)
         body = resp.body() if resp.status == 200 else b''
     except Exception as exc:
         return str(exc) or type(exc).__name__

@@ -46,13 +46,12 @@ import zlib
 from collections.abc import Collection
 from pathlib import Path
 
-from .fsutil import atomic_write_bytes, atomic_write_text
+from .fsutil import atomic_write_bytes, atomic_write_text, windows_retry_op
 from .model import Chat
 
 CHAT_FORMAT = 1  # chat.json format written by this version
 
-_IMG_MAGIC = [(b'\x89PNG', '.png'), (b'\xff\xd8\xff', '.jpg'),
-              (b'GIF8', '.gif'), (b'RIFF', '.webp')]
+_IMG_MAGIC = [(b'\x89PNG', '.png'), (b'\xff\xd8\xff', '.jpg'), (b'GIF8', '.gif')]
 
 ROLE_LABEL = {'user': 'User', 'model': 'Assistant', 'assistant': 'Assistant'}
 
@@ -71,20 +70,23 @@ def img_ext(data: bytes) -> str:
     for magic, ext in _IMG_MAGIC:
         if data.startswith(magic):
             return ext
+    if len(data) >= 12 and data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        return '.webp'
     return '.bin'
 
 
 def _portable(name: str, *, folder: bool) -> str:
     """One path component that Windows, macOS and Linux all accept."""
     name = name.rstrip(' .')
-    stem = name.split('.', 1)[0].upper()
+    stem = name.split('.', 1)[0].rstrip(' ').upper()
     if stem in _WINDOWS_RESERVED or (folder and name.upper() in _DATABASE_RESERVED):
         name = f'{name}_' if folder else f'_{name}'
     return name
 
 
 def slugify(title: str) -> str:
-    return _portable(re.sub(r'[^\w\s-]', '', title)[:60].strip(), folder=True)
+    clean = re.sub(r'[\r\n\t]+', ' ', title)
+    return _portable(re.sub(r'[^\w\s-]', '', clean)[:60].strip(), folder=True)
 
 
 def sanitize_filename(name: str) -> str:
@@ -318,7 +320,7 @@ def _hand_over(entries: list[Path], new_dir: Path, *, generated: set[str]) -> No
         if entry.name in generated:
             entry.unlink()
         elif not target.exists():
-            entry.rename(target)
+            windows_retry_op(lambda src=entry, dst=target: src.rename(dst))
         elif target.is_file() and target.read_bytes() == entry.read_bytes():
             entry.unlink()
 
@@ -504,9 +506,11 @@ class _Media:
 
 
 def _header(chat: Chat) -> list[str]:
-    out = [f'# {chat.title}\n\n']
+    heading = re.sub(r'[\r\n\t]+', ' ', chat.title or '').strip() or '(untitled)'
+    out = [f'# {heading}\n\n']
     if chat.project:
-        out.append(f'**Project:** {chat.project}\n\n')
+        project = re.sub(r'[\r\n\t]+', ' ', chat.project).strip()
+        out.append(f'**Project:** {project}\n\n')
     if chat.source_url:
         out.append(f'**Source:** {chat.source_url}\n\n')
     out.append(f'**Scraped:** {time.strftime("%Y-%m-%d %H:%M:%S")}\n\n---\n\n')

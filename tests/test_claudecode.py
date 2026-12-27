@@ -243,6 +243,15 @@ class TestClaudeCode(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'RECLAIM_CLAUDE_CODE_DIR'):
                 claudecode.SPEC.open(None)
 
+    def test_thought_only_session_raises_in_read_chat(self):
+        path = self.root / 'projects' / 'p1' / 'thought-only.jsonl'
+        w = Writer(path, '/home/u/Proj')
+        w.message('assistant', [{'type': 'thinking', 'thinking': 'silent'}])
+        session = claudecode.Session(id='thought-only', path=path, title='Thoughts',
+                                     project='Proj', updated_at='1', cwd='/home/u/Proj')
+        with self.assertRaisesRegex(RuntimeError, 'has no messages to save'):
+            claudecode.read_chat(session)
+
 
 class TestUserText(unittest.TestCase):
     def test_wrappers_are_removed_and_commands_kept(self):

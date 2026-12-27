@@ -249,6 +249,14 @@ without widget metadata. The official import now renders those drafts using
 the same subject and body formatting as interactive drafts. The userscript's
 folder export and release changes are specific to its browser interface.
 
+**9 December 2026.** Reviewed upstream updates since 28 November:
+
+| Project and inspected revision | Findings and decision |
+|---|---|
+| [chatgpt-exporter, 8a79b85](https://github.com/pionxzh/chatgpt-exporter/tree/8a79b8509a157a28fc7094cd3400de62ba5658ac) | Pinned-project listings, `file-service://` pointers, uploaded files, missed-file reporting, and skipping `context_stuff` tool messages were already handled here. Adopted three additions: resolving interactive `AsyncImage` carousels (`image_group` markers backed by `model_dil_v2.appData.opGenui.componentResults`), sniffing image bytes when downloads report `application/octet-stream`, and downloading code-interpreter `sandbox:/mnt/data/...` images and files via `/backend-api/conversation/<id>/interpreter/download`. Locale/RTL, HTML, and userscript UI changes do not apply. |
+| [HAEVN, eae2dce](https://github.com/aiamblichus/haevn/tree/eae2dce7618c1e82f73d5f38cb72e04560c8c39a) | Extension viewer (LaTeX, folding), Starmap similarity search, OpenRouter import, CLI packaging, and a Claude Code attachment-chain fix that `providers/claudecode.py` already handles. No code changes needed. |
+| [better-deepseek, f916205](https://github.com/EdgeTypE/better-deepseek/tree/f91620501701c6b6b485709a30c3b76cc413b947) | Telemetry alignment, auto-send pause/timing, and extension UI tests only. No DeepSeek history API changes; nothing to adopt. |
+
 ## Runtime and bot updates
 
 Playwright uses a version range rather than vendored provider code. The

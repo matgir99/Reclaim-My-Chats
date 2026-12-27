@@ -57,6 +57,7 @@ _FETCH_JS = """async (args) => {
                   'authorization': 'Bearer ' + args.token},
         body: JSON.stringify(args.body),
         credentials: 'include',
+        signal: AbortSignal.timeout(60000),
     });
     const text = await resp.text();
     return {status: resp.status, text, retryAfter: resp.headers.get('retry-after')};
@@ -230,7 +231,7 @@ def parse_chat(meta: dict, messages: list[dict]) -> tuple[Chat, dict]:
 def _download_image(page, url: str) -> tuple[bytes, str]:
     """An image's bytes, or b'' and what went wrong."""
     try:
-        resp = page.request.get(url, timeout=60000)
+        resp = retry.fetch_binary(page, url, timeout=60000)
         body = resp.body() if resp.status == 200 else b''
     except Exception as exc:
         return b'', str(exc) or type(exc).__name__
