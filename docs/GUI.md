@@ -26,7 +26,10 @@ while you look at another one:
   and default off. A *Hide inactive* toggle declutters sources you do not use.
 - **One-click sync:** **Sync all** syncs all active sources; each row also has a
   direct **Sync** button (usable even when the source is switched off for a
-  one-off run). The browser opens for a sign-in when one is needed.
+  one-off run). The browser opens for a sign-in when one is needed, also when
+  the service has ended a saved login. A source marked *Needs login* has
+  **Sign in** in place of **Sync**. A failed source shows the reason on its row;
+  hover over it for the full message.
 - **Preview & safety review:** **Preview changes** scans without writing and
   opens **Changes found** (*Apply selected* / *Apply all*) when updates exist, or
   marks rows *Synced* when nothing changed. If a normal **Sync** trips the

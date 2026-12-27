@@ -22,7 +22,8 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Browser, Playwright, Route, sync_playwright
 
 from reclaim.core import browser as reclaim_browser
-from reclaim.core.events import ProgressEvent
+from reclaim.core import retry
+from reclaim.core.events import ProgressEvent, routed
 from reclaim.core.service import ArchiveController
 from reclaim.providers import chatgpt, claude, deepseek
 
@@ -126,6 +127,89 @@ class TestBrowserProtocols(unittest.TestCase):
         self.assertFalse(any(urlsplit(request['url']).path == '/backend-api/conversations'
                              for request in self.requests))
 
+    def _refuse_until_login(self, pattern: str, header: str, valid: str) -> None:
+        """Answer `pattern` with HTTP 401 unless the request carries the new login."""
+        def answer(route: Route):
+            accepted = valid in (route.request.all_headers().get(header) or '')
+            route.fulfill(status=200 if accepted else 401, content_type='application/json',
+                          body=json.dumps({'items': []} if accepted else
+                                          {'detail': 'Synthetic: the login has ended'}))
+        self.context.route(pattern, answer)
+
+    def test_chatgpt_login_the_server_has_ended_asks_for_a_new_one(self):
+        # Live failure: the page kept giving a token that every request then got a 401 for,
+        # so the app reported a login and never asked for a new one.
+        self._refuse_until_login('**/backend-api/conversations?*', 'authorization', 'new-token')
+        self.responses['/api/auth/session'] = {'accessToken': 'ended-token'}
+        events: list[ProgressEvent] = []
+
+        def log_in(_interval, _page=None):
+            self.responses['/api/auth/session'] = {'accessToken': 'new-token'}
+            return False
+
+        with (patch.object(chatgpt.time, 'sleep'), routed(events.append),
+              patch.object(reclaim_browser, '_sleep_stopping', side_effect=log_in) as waits):
+            with reclaim_browser.no_login_wait(), self.assertRaises(reclaim_browser.LoginRequiredError):
+                chatgpt.ensure_logged_in(self.page)
+            self.assertEqual(chatgpt.ensure_logged_in(self.page), 'new-token')
+        self.assertEqual(waits.call_count, 1)
+        self.assertEqual([e.kind for e in events], ['login_needed', 'login_needed', 'logged_in'])
+        self.assertIn('no longer accepts the saved login', events[1].message)
+
+    def test_chatgpt_refused_workspace_lookup_also_asks_for_a_login(self):
+        self.context.add_cookies([{'name': '_account', 'value': 'personal',
+                                   'domain': 'chatgpt.com', 'path': '/'}])
+        self._refuse_until_login('**/backend-api/accounts/check/**', 'authorization', 'new-token')
+        self.responses['/api/auth/session'] = {'accessToken': 'ended-token'}
+        with (patch.object(chatgpt.time, 'sleep'), routed(lambda _: None),
+              reclaim_browser.no_login_wait(),
+              self.assertRaises(reclaim_browser.LoginRequiredError)):
+            chatgpt.ensure_logged_in(self.page)
+        with self.assertRaisesRegex(retry.AuthError, 'Synthetic: the login has ended'):
+            chatgpt._get(self.page, 'ended-token', 'https://chatgpt.com/backend-api/conversations')
+
+    def test_claude_login_the_server_has_ended_asks_for_a_new_one(self):
+        self._refuse_until_login('**/api/organizations', 'cookie', 'sessionKey=new-session')
+
+        def save(name: str, value: str) -> None:
+            self.context.add_cookies([{'name': name, 'value': value,
+                                       'domain': 'claude.ai', 'path': '/'}])
+        save('sessionKey', 'ended-session')
+        save('lastActiveOrg', 'synthetic-org')
+
+        def log_in(_interval, _page=None):
+            save('sessionKey', 'new-session')
+            return False
+
+        events: list[ProgressEvent] = []
+        with (patch.object(claude.time, 'sleep'), routed(events.append),
+              patch.object(reclaim_browser, '_sleep_stopping', side_effect=log_in)):
+            self.assertEqual(claude.ensure_logged_in(self.page), 'synthetic-org')
+        self.assertEqual([e.kind for e in events], ['login_needed', 'logged_in'])
+
+    def test_deepseek_login_the_server_has_ended_asks_for_a_new_one(self):
+        # DeepSeek refuses a login inside an HTTP 200 answer.
+        def answer(route: Route):
+            accepted = 'new-token' in (route.request.all_headers().get('authorization') or '')
+            route.fulfill(status=200, content_type='application/json', body=json.dumps(
+                {'code': 0, 'data': {'biz_code': 0, 'biz_data': {}}} if accepted
+                else {'code': 40003, 'msg': 'Authorization Failed', 'data': None}))
+        self.context.route('**/api/v0/chat_session/fetch_page?*', answer)
+        save = "value => localStorage.setItem('userToken', JSON.stringify({value}))"
+        self.page.goto('https://chat.deepseek.com/')
+        self.page.evaluate(save, 'ended-token')
+
+        def log_in(_interval, _page=None):
+            self.page.evaluate(save, 'new-token')
+            return False
+
+        events: list[ProgressEvent] = []
+        with (patch.object(deepseek.time, 'sleep'), routed(events.append),
+              patch.object(reclaim_browser, '_sleep_stopping', side_effect=log_in) as waits):
+            deepseek.ensure_logged_in(self.page)
+        self.assertEqual(waits.call_count, 1)
+        self.assertEqual([e.kind for e in events], ['login_needed', 'logged_in'])
+
     def test_claude_existing_session_opens_claude_before_page_requests(self):
         # Live failure: with a saved session the page stayed on about:blank.
         self.context.add_cookies([
@@ -133,6 +217,7 @@ class TestBrowserProtocols(unittest.TestCase):
             {'name': 'lastActiveOrg', 'value': 'synthetic-org', 'domain': 'claude.ai', 'path': '/'}])
         path = '/api/organizations/synthetic-org/chat_conversations'
         self.responses[path] = []
+        self.responses['/api/organizations'] = []
         self.assertEqual(self.page.url, 'about:blank')
         with patch.object(claude.time, 'sleep'):
             self.assertEqual(claude.ensure_logged_in(self.page), 'synthetic-org')
@@ -147,6 +232,7 @@ class TestBrowserProtocols(unittest.TestCase):
             {'name': 'sessionKey', 'value': 'synthetic-session', 'domain': 'claude.ai', 'path': '/'},
             {'name': 'lastActiveOrg', 'value': 'synthetic-org', 'domain': 'claude.ai', 'path': '/'}])
         self.responses['/api/organizations/synthetic-org/chat_conversations'] = []
+        self.responses['/api/organizations'] = []
         events: list[ProgressEvent] = []
         with (TemporaryDirectory() as root,
               patch('playwright.sync_api.sync_playwright', return_value=nullcontext()),

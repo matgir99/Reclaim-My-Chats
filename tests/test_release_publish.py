@@ -221,7 +221,8 @@ class TestDesktopPackaging(unittest.TestCase):
         )
         script_text = iss.read_text(encoding='utf-8')
         self.assertIn('PrivilegesRequired=lowest', script_text)
-        self.assertIn('runasoriginaluser', script_text)
+        # An app started by Setup cannot open a database behind a folder link (WinError 448).
+        self.assertNotIn('[Run]', script_text)
         self.assertIn(r'Software\Microsoft\Windows\CurrentVersion\Run', script_text)
         self.assertIn('ValueName: "ReclaimMyChats"', script_text)
 

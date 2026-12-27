@@ -420,7 +420,12 @@ def write_inno_script(
     output_exe: Path,
     iss_path: Path,
 ) -> Path:
-    """Write an Inno Setup `.iss` script for a per-user, non-admin installer."""
+    """Write an Inno Setup `.iss` script for a per-user, non-admin installer.
+
+    It does not offer to start the app. A program started by Setup inherits its
+    protection against folder links made without admin rights, so a database
+    behind one (a junction to a synced folder, for example) could not be opened
+    until the app was started again (WinError 448)."""
     output_exe.parent.mkdir(parents=True, exist_ok=True)
     iss_path.parent.mkdir(parents=True, exist_ok=True)
     lines = [
@@ -455,11 +460,6 @@ def write_inno_script(
         (r'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; '
          r'ValueType: string; ValueName: "ReclaimMyChats"; '
          r'ValueData: """{app}\ReclaimMyChats.exe"""; Flags: uninsdeletevalue; Tasks: autostart'),
-        '',
-        '[Run]',
-        (f'Filename: "{{app}}\\{APP_NAME}.exe"; '
-         f'Description: "Launch {PRODUCT_NAME}"; '
-         'Flags: nowait postinstall skipifsilent runasoriginaluser'),
         '',
     ]
     iss_path.write_text('\n'.join(lines), encoding='utf-8')

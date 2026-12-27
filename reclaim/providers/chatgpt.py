@@ -46,7 +46,8 @@ _GET_JS = """async (args) => {
             const check = await fetch('/backend-api/accounts/check/v4-2023-04-27', {
                 headers, credentials: 'include', signal: AbortSignal.timeout(60000),
             });
-            if (!check.ok) return {status: check.status, text: 'workspace lookup failed'};
+            if (!check.ok) return {status: check.status,
+                                   text: (await check.text()) || 'workspace lookup failed'};
             const accounts = (await check.json()).accounts || {};
             // The cookie can be an accounts key, an account id, or "personal"
             // while accounts are keyed by id and "default". Require one match.
@@ -102,12 +103,20 @@ def get_session_token(page) -> str:
     return token
 
 
+def _token_status(page, token: str) -> int:
+    """The HTTP status ChatGPT gives this token for the smallest chat listing."""
+    url = f'{BASE_URL}/backend-api/conversations?offset=0&limit=1&order=updated'
+    return page.evaluate(_GET_JS, {'url': url, 'token': token})['status']
+
+
 def ensure_logged_in(page):
     """Return an access token, asking the user to log in in the browser
-    window first when the session has none."""
+    window first when the session has none, or has one ChatGPT refuses: the
+    page keeps handing out its token after ChatGPT has ended the login."""
     browser.open_login_page(page, BASE_URL)
     time.sleep(4)
-    return browser.wait_for_login(page, PROVIDER, 'ChatGPT', lambda: get_session_token(page))
+    return browser.wait_for_login(page, PROVIDER, 'ChatGPT', browser.LoginProbe(
+        lambda: get_session_token(page), lambda token: _token_status(page, token)))
 
 
 def list_conversations(page, token: str, *, archived: bool = False) -> list[dict]:

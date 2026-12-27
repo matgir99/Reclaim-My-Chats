@@ -19,7 +19,7 @@ install either to run the download.
 | Linux (AppImage) | `Reclaim-My-Chats-*-linux-x86_64.AppImage` | Mark executable (`chmod +x`) and open or run it |
 | Linux (Debian/Ubuntu/Mint) | `Reclaim-My-Chats-*-linux-x86_64.deb` | Install with `sudo apt install ./Reclaim-My-Chats-*-linux-x86_64.deb` |
 | Linux (portable tarball) | `Reclaim-My-Chats-*-linux-x86_64.tar.gz` | Extract it and run `ReclaimMyChats/ReclaimMyChats` |
-| Windows (installer) | `Reclaim-My-Chats-*-windows-x86_64-setup.exe` | Run the per-user installer (no admin rights required) |
+| Windows (installer) | `Reclaim-My-Chats-*-windows-x86_64-setup.exe` | Run the per-user installer (no admin rights required), then open the app from the Start menu |
 | Windows (portable zip) | `Reclaim-My-Chats-*-windows-x86_64.zip` | Extract it and open `ReclaimMyChats/ReclaimMyChats.exe` |
 | macOS (Apple Silicon & Intel) | `Reclaim-My-Chats-*-macos-{arm64,x86_64}.dmg` (or `.zip`) | Open the `.dmg` and drag `ReclaimMyChats.app` to Applications |
 

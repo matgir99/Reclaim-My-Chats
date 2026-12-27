@@ -473,14 +473,18 @@ def bring_browser_forward(page=None) -> bool:
     return _focus_page(target)
 
 
-def ask_for_login(page, provider: str, service: str, seconds: int) -> None:
+def ask_for_login(page, provider: str, service: str, seconds: int, *,
+                  refused: bool = False) -> None:
     """Bring the browser window forward and ask the user to log in to
-    `service` (a login_needed event: the window and the terminal show it)."""
+    `service` (a login_needed event: the window and the terminal show it).
+    `refused`: there is a saved login, but the service no longer accepts it."""
     _register_active_page(page)
     bring_browser_forward(page)
+    request = (f'{service} no longer accepts the saved login. Log in again in the browser window '
+               '(if it still shows you as logged in, log out there first).' if refused
+               else f'Log in to {service} in the browser window.')
     emit(None, 'login_needed', provider,
-         message=f'Log in to {service} in the browser window. '
-                 f'Waiting up to {seconds} seconds...')
+         message=f'{request} Waiting up to {seconds} seconds...')
 
 
 def login_done(page, provider: str) -> None:
@@ -538,6 +542,36 @@ def _login_timeout_error(page, service: str, seconds: int) -> RuntimeError:
                         'Retry or increase the login wait in Settings or with RECLAIM_LOGIN_TIMEOUT.')
 
 
+class LoginProbe:
+    """A login check for `wait_for_login` that asks the service itself.
+
+    A site can go on holding a saved login (a cookie, a token) after the service
+    has ended it. Every request then fails with HTTP 401, and since the login
+    looks present, nobody is asked to log in again. `find` returns the saved
+    login, or nothing; `ask` sends one small request with it and returns the
+    HTTP status."""
+
+    def __init__(self, find: Callable[[], Any], ask: Callable[[Any], int]):
+        self._find = find
+        self._ask = ask
+        self.refused = False
+
+    def __call__(self) -> Any:
+        login = self._find()
+        if not login:
+            return None
+        try:
+            status = self._ask(login)
+        except Exception:
+            if self.refused:
+                raise  # such as a page that is changing during the login: ask again
+            return login  # no answer about the login; the listing reports the problem
+        if status == 200:
+            return login
+        self.refused = self.refused or status == 401
+        return None if self.refused else login
+
+
 def wait_for_login(page, provider: str, service: str,
                    probe: Callable[[], Any], *, interval: float = 3.0) -> Any:
     """Return `probe()` once authenticated, waiting in the browser window if needed."""
@@ -548,7 +582,7 @@ def wait_for_login(page, provider: str, service: str,
         emit(None, 'login_needed', provider, message=f'{service} requires a login.')
         raise LoginRequiredError(f'{service} login required')
     timeout = login_timeout()
-    ask_for_login(page, provider, service, timeout)
+    ask_for_login(page, provider, service, timeout, refused=getattr(probe, 'refused', False))
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if _should_stop() or _page_closed(page):

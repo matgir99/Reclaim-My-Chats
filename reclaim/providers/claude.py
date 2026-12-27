@@ -63,7 +63,7 @@ def ensure_logged_in(page) -> str:
 
     Org id from the `lastActiveOrg` cookie; fallback: GET
     /api/organizations and take the first org's uuid. Waits for a human
-    login (window shown) if the sessionKey cookie is missing.
+    login (window shown) if the sessionKey cookie is missing or refused.
     """
     # Page-side fetch() needs a claude.ai page even when the session cookie
     # already exists: from about:blank or another provider's page in
@@ -71,8 +71,9 @@ def ensure_logged_in(page) -> str:
     if urlsplit(page.url).hostname != urlsplit(BASE_URL).hostname:
         browser.open_login_page(page, BASE_URL)
         time.sleep(4)
-    browser.wait_for_login(page, PROVIDER, 'Claude',
-                           lambda: bool(_cookies(page).get('sessionKey')))
+    browser.wait_for_login(page, PROVIDER, 'Claude', browser.LoginProbe(
+        lambda: bool(_cookies(page).get('sessionKey')),
+        lambda _: page.evaluate(_GET_JS, {'url': f'{BASE_URL}/api/organizations'})['status']))
     org = _cookies(page).get('lastActiveOrg')
     if not org:
         data = _get(page, f'{BASE_URL}/api/organizations', record=False)

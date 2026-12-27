@@ -348,6 +348,34 @@ class TestEngine(unittest.TestCase):
               self.assertRaisesRegex(RuntimeError, 'Login timeout')):
             browser.wait_for_login(page, 'kimi', 'Kimi', lambda: None)
 
+    def test_login_probe_believes_the_service_not_the_saved_login(self):
+        def probe(*answers, login: str | None = 'saved'):
+            asked = iter(answers)
+
+            def ask(_login):
+                answer = next(asked)
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+            return browser.LoginProbe(lambda: login, ask)
+
+        self.assertIsNone(probe(login=None)())  # nothing saved: the service is not asked
+        self.assertEqual(probe(200)(), 'saved')
+        # Not an answer about the login: the listing reports what is wrong.
+        for answer in (403, 429, 500, RuntimeError('Failed to fetch')):
+            with self.subTest(answer=answer):
+                unclear = probe(answer)
+                self.assertEqual(unclear(), 'saved')
+                self.assertFalse(unclear.refused)
+        # Once refused, only a clear yes ends the wait.
+        ended = probe(401, 500, RuntimeError('Execution context was destroyed'), 200)
+        self.assertIsNone(ended())
+        self.assertTrue(ended.refused)
+        self.assertIsNone(ended())
+        with self.assertRaisesRegex(RuntimeError, 'context was destroyed'):
+            ended()
+        self.assertEqual(ended(), 'saved')
+
     def test_login_polling_does_not_sleep_past_the_deadline(self):
         page = object()
         with (patch.object(browser, 'login_timeout', return_value=30),

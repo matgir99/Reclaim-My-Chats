@@ -82,6 +82,12 @@ def inactive_text(name: str) -> str:
     return 'Off · toggle on to include in Sync all'
 
 
+def error_text(message: str) -> str:
+    """A failure with its reason first. A failed request starts with its address, which
+    fills a source's one line; the full message stays in the tooltip and the log."""
+    return re.sub(r'^[\w ]*https?://\S+?(?:: | failed: )', '', message, count=1)
+
+
 def when(text: str | None, now: datetime | None = None) -> str:
     """A saved time as people say it: today 15:15, yesterday 09:02, 29 Nov 15:15."""
     if not text:

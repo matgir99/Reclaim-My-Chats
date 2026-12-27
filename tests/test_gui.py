@@ -963,6 +963,51 @@ class TestGuiLoginRequest(unittest.IsolatedAsyncioTestCase):
             win.runs.event(ProgressEvent('logged_in', 'chatgpt'))
             self.assertFalse(win.login_banner.visible)
 
+    async def test_a_source_that_needs_a_login_offers_sign_in_on_its_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            database.init(root / 'chats')
+            ctrl = _Controller()
+            win = gui.ReclaimWindow(_Page(), root, ctrl)
+            await win.refresh_archive()
+            row = win.sync_view.rows['chatgpt']
+            self.assertEqual(row.sync_btn.content, 'Sync')
+            win.runs.event(ProgressEvent('login_needed', 'chatgpt',
+                                         message='ChatGPT requires a login.'))
+            win.runs.event(ProgressEvent('provider_completed', 'chatgpt', current=1, total=1,
+                                         message='exit 2'))
+            await win.refresh_archive(keep=win.sync_view.kept_prefixes())
+            self.assertEqual(row.sync_btn.content, 'Sign in')
+            await press(row.sync_btn)
+            self.assertEqual(ctrl.calls, [(['chatgpt'], 'check')])
+            self.assertEqual(row.sync_btn.content, 'Sync')  # signed in
+            await press(row.sync_btn)
+            self.assertEqual(ctrl.calls[-1], (['chatgpt'], 'update'))
+
+    async def test_a_failed_request_shows_its_reason_before_its_address(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            database.init(root / 'chats')
+            win = gui.ReclaimWindow(_Page(), root, _Controller())
+            await win.refresh_archive()
+            row = win.sync_view.rows['chatgpt']
+            for message, reason in (
+                ('ChatGPT GET https://chatgpt.com/backend-api/x?y=0: HTTP 403, the login was refused.',
+                 'HTTP 403, the login was refused.'),
+                ('ChatGPT GET https://chatgpt.com/backend-api/x?y=0 failed: HTTP 500: Oops',
+                 'HTTP 500: Oops'),
+                ('Gemini RPC list failed: HTTP 500', 'Gemini RPC list failed: HTTP 500'),
+            ):
+                with self.subTest(message=message):
+                    win.runs.event(ProgressEvent('error', 'chatgpt', message=message))
+                    self.assertEqual(row.status.value, f'Error: {reason}')
+                    await win.refresh_archive(keep=win.sync_view.kept_prefixes())
+                    self.assertEqual(row.status.tooltip, message)
+            win.runs.event(ProgressEvent('checked', 'chatgpt', message='logged in'))
+            await win.refresh_archive(keep=win.sync_view.kept_prefixes())
+            self.assertEqual(row.status.value, 'Connection test: logged in')
+            self.assertNotIn('HTTP', str(row.status.tooltip))
+
     async def test_row_labels_distinguish_dry_run_check_and_update(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
