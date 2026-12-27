@@ -410,7 +410,10 @@ def _run_lifecycle(provider: Provider, session, refs: list[ChatRef], out_dir: Pa
         sync = SyncState(out_dir, provider.name, migrate=False)
         return _apply_archived_ref_policy(refs, sync, on_archived, rebuild=True), False
     if args.title or args.skip or args.limit:
-        return refs, False
+        sync = SyncState(out_dir, provider.name, migrate=False)
+        # Lifecycle reconciliation is skipped for filtered runs, so keep
+        # archived refs whose state transitioned for download() to handle.
+        return _apply_archived_ref_policy(refs, sync, on_archived, rebuild=True), False
     from . import lifecycle
     sync = SyncState(out_dir, provider.name, migrate=not dry_run)
     if not sync.records():

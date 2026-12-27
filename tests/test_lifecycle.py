@@ -1444,3 +1444,76 @@ class TestAllProviderConfirmAndSubsetAndAutostart(unittest.TestCase):
                                    sink=events.append)
             self.assertTrue(any('Mass-change brake' in e.message for e in events if e.kind == 'warning'))
             self.assertFalse((out / '_Archived').exists())
+
+    def test_filtered_sync_applies_archived_action_policy(self):
+        class _ArchProv(engine.Provider):
+            name = 'chatgpt'
+            folder = 'ChatGPT'
+            pace = 0.0
+            uses_browser = False
+
+            def open(self, page):
+                return object()
+
+            def listing(self, s):
+                return [engine.ChatRef('c1', 'Alpha', '2', state='archived')]
+
+            def from_url(self, s, url):
+                return engine.ChatRef(id=url)
+
+            def fetch(self, s, ref):
+                return engine.Fetched(_chat(ref.id, ref.title), raw={'id': ref.id})
+
+        for flag in ('Alpha', '--limit',):
+            with self.subTest(flag=flag), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                db = root / 'chats'
+                database.init(db)
+                config.save(root, providers=['chatgpt'], archive=str(db), archived_action='keep')
+                out = db / 'ChatGPT'
+                sync = SyncState(out, 'chatgpt')
+                save_chat(_chat('c1', 'Alpha'), out, sync, 'c1', '1', state='active')
+                argv = ['-o', str(out), *(['Alpha'] if flag == 'Alpha' else ['--limit', '1'])]
+                prov = _ArchProv()
+                with config.use_root(root):
+                    engine.run_session(prov, None, engine.parse_args(prov, argv))
+                rec = SyncState(out, 'chatgpt').known('c1')
+                assert rec is not None
+                self.assertEqual(rec['state'], 'active')
+                self.assertFalse((out / '_Archived').exists())
+                self.assertTrue((out / 'Alpha' / 'chat.json').is_file())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = root / 'chats'
+            database.init(db)
+            config.save(root, providers=['chatgpt'], archive=str(db), archived_action='delete')
+            out = db / 'ChatGPT'
+            prov = _ArchProv()
+            with config.use_root(root):
+                engine.run_session(prov, None, engine.parse_args(prov, ['-o', str(out), 'Alpha']))
+            self.assertFalse((out / 'Alpha').exists())
+            self.assertFalse((out / '_Archived').exists())
+
+        # Default archived_action='move' on --limit still transitions an unchanged active chat.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = root / 'chats'
+            database.init(db)
+            config.save(root, providers=['chatgpt'], archive=str(db), archived_action='move')
+            out = db / 'ChatGPT'
+            sync = SyncState(out, 'chatgpt')
+            save_chat(_chat('c1', 'Alpha'), out, sync, 'c1', '1', state='active')
+
+            class _SameVersionArchProv(_ArchProv):
+                def listing(self, s):
+                    return [engine.ChatRef('c1', 'Alpha', '1', state='archived')]
+
+            prov = _SameVersionArchProv()
+            with config.use_root(root):
+                engine.run_session(prov, None,
+                                   engine.parse_args(prov, ['-o', str(out), '--limit', '1']))
+            rec = SyncState(out, 'chatgpt').known('c1')
+            assert rec is not None
+            self.assertEqual(rec['state'], 'archived')
+            self.assertTrue((out / '_Archived' / 'Alpha' / 'chat.json').is_file())

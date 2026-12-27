@@ -985,6 +985,50 @@ class TestGuiLoginRequest(unittest.IsolatedAsyncioTestCase):
             await win.runs.run(['chatgpt', 'claude'], 'dry-run', silent_startup=True)
             self.assertEqual(win.sync_view.rows['claude'].pill_text.value, 'Never synced')
 
+    async def test_cancelled_preview_provider_with_exit_zero_keeps_pending_badge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            database.init(root / 'chats')
+            config.save(root, providers=['chatgpt', 'claude'], archive=None)
+
+            class _CancelledPreview(_Controller):
+                cancelled = False
+
+                def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None,
+                        only_ids_by_provider=None):
+                    assert sink is not None
+                    sink(ProgressEvent('run_started', total=len(providers), message=mode))
+                    sink(ProgressEvent('provider_started', 'chatgpt', current=1,
+                                       total=len(providers)))
+                    sink(ProgressEvent('provider_completed', 'chatgpt', current=1,
+                                       total=len(providers), message='exit 0'))
+                    sink(ProgressEvent('provider_started', 'claude', current=2,
+                                       total=len(providers)))
+                    if self.cancelled:
+                        sink(ProgressEvent('stopped', 'claude',
+                                           message='Stopped while waiting for login'))
+                    else:
+                        sink(ProgressEvent('chat_planned', 'claude', 'Pending chat', 1, 1,
+                                           'fetch (new)', detail='cl-1'))
+                    sink(ProgressEvent('provider_completed', 'claude', current=2,
+                                       total=len(providers), message='exit 0'))
+                    sink(ProgressEvent('run_completed', current=len(providers),
+                                       total=len(providers), message='exit 0'))
+                    return RunSummary((('chatgpt', 0), ('claude', 0)))
+
+            ctrl = _CancelledPreview()
+            win = gui.ReclaimWindow(_Page(), root, ctrl)
+            await win.refresh_archive()
+            await win.runs.run(['chatgpt', 'claude'], 'dry-run', silent_startup=True)
+            self.assertEqual(win.sync_view.rows['claude'].pill_text.value, '1 new')
+
+            ctrl.cancelled = True
+            await win.runs.run(['chatgpt', 'claude'], 'dry-run', silent_startup=False)
+            self.assertEqual(win.sync_view.rows['chatgpt'].pill_text.value, 'Synced')
+            self.assertEqual(win.sync_view.rows['claude'].pill_text.value, '1 new')
+            self.assertEqual(win.runs.pending.get('claude'), 1)
+            self.assertNotIn('no new or changed chats', win.current.value)
+
 
 class TestOptionalGui(unittest.TestCase):
     def test_cli_entry_explains_missing_extra(self):

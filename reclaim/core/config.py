@@ -310,6 +310,18 @@ def local_agents_subdir(root: Path | None = None) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+def is_configured_archive(path: Path, root: Path | None = None) -> bool:
+    """Whether `path` resolves to the configured database folder."""
+    try:
+        configured = archive_root(root)
+    except SettingsError:
+        return False
+    try:
+        return path.expanduser().resolve() == configured.expanduser().resolve()
+    except OSError:
+        return path == configured
+
+
 def chrome_path(root: Path | None = None) -> str | None:
     """Configured browser executable; `RECLAIM_CHROME_PATH` overrides it."""
     override = os.environ.get('RECLAIM_CHROME_PATH', '').strip()

@@ -225,7 +225,8 @@ def main(argv=None) -> int:
                     help='database folder (default: the configured one)')
     args = ap.parse_args(argv)
     db = Path(args.output_dir).expanduser().resolve() if args.output_dir else config.archive_root()
-    local_sub = None if args.output_dir else config.local_agents_subdir()
+    local_sub = (config.local_agents_subdir()
+                 if (not args.output_dir or config.is_configured_archive(db)) else None)
     state = database.inspect(db)
     if not state.usable:
         print(f'error: {state.message()}')

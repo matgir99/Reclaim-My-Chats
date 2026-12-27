@@ -337,6 +337,7 @@ class ArchiveController:
         emit(sink, 'provider_started', name, current=index, total=total)
         error = None
         reset_page = False
+        cancelled = False
         try:
             page = get_page()
             if mode == 'check':  # diagnostics: log in and list, nothing else
@@ -350,6 +351,7 @@ class ArchiveController:
                 code = provider(name).run_session(page, args, sink=sink)
         except browser.LoginCancelledError:
             code = 0
+            cancelled = True
             emit(sink, 'stopped', name, message='Stopped while waiting for login')
         except browser.LoginRequiredError as exc:
             code = 2
@@ -369,7 +371,8 @@ class ArchiveController:
                 code = 2
                 emit(sink, 'error', name,
                      message=f'Could not save run status: {save_error}')
-        if code == 0 and mode in ('update', 'rebuild', 'dry-run', 'check', 'cli', 'cli-single'):
+        if (code == 0 and not cancelled and not self._stop.is_set()
+                and mode in ('update', 'rebuild', 'dry-run', 'check', 'cli', 'cli-single')):
             with contextlib.suppress(OSError):
                 record_check(self.root, name, started)
         emit(sink, 'provider_completed', name, current=index,
