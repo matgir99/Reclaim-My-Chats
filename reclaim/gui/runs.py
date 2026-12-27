@@ -186,6 +186,16 @@ class Runs:
                               else 'Checking connections…')
         self.window.page.update()
 
+    def _classify_result(self, result: RunSummary) -> tuple[list[str], list[str], bool]:
+        stopped_providers = {e.provider for e in self.events
+                             if e.kind == 'stopped' and e.provider}
+        ok = [name for name, code in result.codes
+              if code == 0 and name not in stopped_providers]
+        failed = [name for name, code in result.codes if code != 0]
+        stopped = self.stopping or bool(stopped_providers) or any(
+            e.kind == 'stopped' for e in self.events)
+        return ok, failed, stopped
+
     async def run(self, providers: list[str], mode: str, *, url: str = '',
                   only_ids: list[str] | None = None,
                   only_ids_by_provider: dict[str, list[str]] | None = None,
@@ -209,9 +219,7 @@ class Runs:
             result = await self._execute(providers, mode, url=url, only_ids=only_ids,
                                          only_ids_by_provider=only_ids_by_provider,
                                          no_login_wait=no_login_wait)
-            ok_providers = [name for name, code in result.codes if code == 0]
-            failed_providers = [name for name, code in result.codes if code != 0]
-            stopped = self.stopping or any(e.kind == 'stopped' for e in self.events)
+            ok_providers, failed_providers, stopped = self._classify_result(result)
             self.show_result(result, mode, silent_startup=silent_startup)
         except Exception as exc:
             self._handle_run_error(exc, mode)

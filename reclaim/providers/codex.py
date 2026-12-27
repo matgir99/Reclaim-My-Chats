@@ -182,7 +182,7 @@ def _version(files: list[Path], row: dict) -> str:
 
 
 def _has_turns(files: list[Path], agent_path: str) -> bool:
-    """True as soon as any completed item in `files` produces a visible turn."""
+    """True if any completed item produces a visible turn, or reading was incomplete."""
     transcript = ThreadTranscript()
     state = {'complete': True}
     for path in files:
@@ -192,7 +192,7 @@ def _has_turns(files: list[Path], agent_path: str) -> bool:
                 transcript.add(item)
                 if any(not t.thought for t in transcript.turns()):
                     return True
-    return False
+    return not state['complete']
 
 
 def _thread_has_turns(files: list[Path], agent_path: str,

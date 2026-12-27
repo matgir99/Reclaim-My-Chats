@@ -387,6 +387,24 @@ class TestCodex(unittest.TestCase):
         self.assertIn(A, ids)
         self.assertFalse(any(B in k for k in cache._new))
 
+    def test_incomplete_or_malformed_rollout_is_not_filtered_as_empty(self):
+        bad_json_id = '01a10000-0000-7000-8000-000000000010'
+        trunc_zst_id = '01a10000-0000-7000-8000-000000000011'
+        empty_ok_id = '01a10000-0000-7000-8000-000000000012'
+        day = self.root / 'sessions' / '2026' / '11' / '04'
+        day.mkdir(parents=True, exist_ok=True)
+        bad_json = day / f'rollout-2026-11-04T09-00-00-{bad_json_id}.jsonl'
+        bad_json.write_text('{not valid json\n', encoding='utf-8')
+        trunc_zst = day / f'rollout-2026-11-04T09-01-00-{trunc_zst_id}.jsonl.zst'
+        trunc_zst.write_bytes(b'\x28\xb5\x2f\xfd\x00')  # truncated zstd frame
+        empty_ok = day / f'rollout-2026-11-04T09-02-00-{empty_ok_id}.jsonl'
+        write(empty_ok, [meta(empty_ok_id, '/home/u/Home Build')], compress=False)
+
+        ids = {t.id for t in codex.list_threads(self.root)}
+        self.assertIn(bad_json_id, ids)
+        self.assertIn(trunc_zst_id, ids)
+        self.assertNotIn(empty_ok_id, ids)
+
 
 if __name__ == '__main__':
     unittest.main()

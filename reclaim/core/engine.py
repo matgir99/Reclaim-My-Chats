@@ -410,7 +410,9 @@ def _run_lifecycle(provider: Provider, session, refs: list[ChatRef], out_dir: Pa
         sync = SyncState(out_dir, provider.name, migrate=False)
         return _apply_archived_ref_policy(refs, sync, on_archived, rebuild=True), False
     if args.title or args.skip or args.limit:
-        return refs, False
+        sync = SyncState(out_dir, provider.name, migrate=False)
+        return _apply_archived_ref_policy(refs, sync, on_archived,
+                                          rebuild=bool(args.title)), False
     from . import lifecycle
     sync = SyncState(out_dir, provider.name, migrate=not dry_run)
     if not sync.records():

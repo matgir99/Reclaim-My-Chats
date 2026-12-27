@@ -205,13 +205,15 @@ def main(argv=None):
     ap.add_argument('-o', '--output-dir', default=None,
                     help='database folder (default: the configured one)')
     args = ap.parse_args(argv)
-    root = Path(args.output_dir) if args.output_dir else archive_root()
+    root = Path(args.output_dir).expanduser() if args.output_dir else archive_root()
     state = database.inspect(root)
     if state.kind in ('missing', 'file', 'foreign'):
         print(f'error: {state.message()}')
         return 2
+    checks_root = (default_root()
+                   if (not args.output_dir or config.is_configured_archive(root)) else None)
     print(f'ReclaimMyChats database status — scan root: {root}\n')
-    for info in scan(root, checks_root=None if args.output_dir else default_root()):
+    for info in scan(root, checks_root=checks_root):
         print(format_status(info))
         print()
     return 0

@@ -275,5 +275,47 @@ class TestADamagedCompressedResponse(unittest.TestCase):
             self.assertEqual(len(tidy.find_duplicates(db)), 1)
 
 
+class TestLocalSubdirExplicitOutput(unittest.TestCase):
+    def test_tidy_and_status_preserve_local_subdir_for_configured_database(self):
+        from reclaim.core import status
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            db = root / 'chats'
+            other_db = root / 'other-chats'
+            database.init(db)
+            database.init(other_db)
+            config.save(root, providers=['codex'], archive=str(db),
+                        local_agents_subdir='Work computer')
+
+            codex_dir = db / 'Work computer' / 'Codex'
+            saved = writer.write_chat(chat('cx1', 'Nested'), codex_dir, updated_at='1')
+            writer.write_raw(saved['dir'], RESPONSE)
+
+            other_codex = other_db / 'Work computer' / 'Codex'
+            other_saved = writer.write_chat(chat('cx2', 'Other'), other_codex, updated_at='1')
+            writer.write_raw(other_saved['dir'], RESPONSE)
+
+            with config.use_root(root), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(tidy.main(['--compress-raw', '--apply', '-o', str(db)]), 0)
+            self.assertFalse((saved['dir'] / 'raw.json').exists())
+            self.assertTrue((saved['dir'] / 'raw.json.gz').is_file())
+
+            buf = io.StringIO()
+            with patch.dict(os.environ, {'RECLAIM_HOME': str(root)}), contextlib.redirect_stdout(buf):
+                self.assertEqual(status.main(['-o', str(db)]), 0)
+            self.assertIn('Work computer', buf.getvalue())
+            self.assertIn('chats in database: 1', buf.getvalue())
+
+            # An unrelated database passed via -o must NOT inherit local_agents_subdir.
+            other_buf = io.StringIO()
+            with patch.dict(os.environ, {'RECLAIM_HOME': str(root)}), contextlib.redirect_stdout(other_buf):
+                self.assertEqual(tidy.main(['--compress-raw', '--apply', '-o', str(other_db)]), 0)
+                self.assertEqual(status.main(['-o', str(other_db)]), 0)
+            self.assertTrue((other_saved['dir'] / 'raw.json').is_file())
+            self.assertFalse((other_saved['dir'] / 'raw.json.gz').exists())
+            self.assertNotIn('Work computer', other_buf.getvalue())
+
+
 if __name__ == '__main__':
     unittest.main()
