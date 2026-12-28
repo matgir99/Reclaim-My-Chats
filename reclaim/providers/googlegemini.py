@@ -326,9 +326,13 @@ def _attachment(page, file: gemini_blocks.Picture, chat_url: str) -> Attachment:
 def _with_file_names(parsed: list[dict]) -> list[dict]:
     """The entries with each file's name as it will be saved. The writer keeps
     80 characters, so a longer name is cut before its extension. A web image is
-    named after its caption; a repeated caption gets a number here, so that an
+    named after its caption, and its extension is known only once downloaded. So
+    a name that another file has, whatever its extension, gets a number here: an
     image never takes the name of one that Google no longer has."""
-    taken: set[str] = set()
+    def key(name: str) -> str:
+        return sanitize_filename(_IMAGE_NAME.sub('', name)).casefold()
+    taken = {key(file.name) for entry in parsed for file in entry.get('files', [])
+             if not file.is_image}
 
     def named(file: gemini_blocks.Picture) -> gemini_blocks.Picture:
         if not file.is_image:
@@ -337,12 +341,12 @@ def _with_file_names(parsed: list[dict]) -> list[dict]:
                 ending = ''
             stem = file.name.removesuffix(ending)
             return replace(file, name=stem[:80 - len(ending)] + ending)
-        caption, number = file.name[:65].strip(), 1
+        caption, number = _IMAGE_NAME.sub('', file.name)[:65].strip(), 1
         name = caption
-        while sanitize_filename(name).casefold() in taken:
+        while key(name) in taken:
             number += 1
             name = f'{caption} {number}'
-        taken.add(sanitize_filename(name).casefold())
+        taken.add(key(name))
         return replace(file, name=name)
     return [{**entry, 'files': [named(file) for file in entry.get('files', [])]}
             for entry in parsed]

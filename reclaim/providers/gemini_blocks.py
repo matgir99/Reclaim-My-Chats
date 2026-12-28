@@ -169,7 +169,8 @@ def _picture(node: list) -> tuple[str, Picture | None]:
     caption = _string(node, 7, 2) or _string(node, 20) or _string(node, 1, 1) or 'image'
     page = _string(node, 1, 0, 0)
     source = _string(node, 1, 1) or _string(node, 0, 10) or page
-    line = f'*Image: {caption}*' + (f' — {_link(source, page)}' if source and source != caption else '')
+    line = (f'*Image: {caption}* — {_link(source, page)}' if source and source != caption
+            else f'*Image: {_link(caption, page)}*')
     copies = (_string(node, 3, 0, 0), _string(node, 0, 0, 0))
     url = next((copy for copy in copies if is_google_file(copy)), '')
     return line, Picture(caption, url, page, is_image=True) if url else None

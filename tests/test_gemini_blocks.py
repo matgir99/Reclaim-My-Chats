@@ -98,11 +98,14 @@ class TestBlocks(unittest.TestCase):
             'A red car', 'https://t0.gstatic.com/i?q=1', 'https://site.example/page',
             is_image=True)])
 
-    def test_an_image_only_on_its_own_website_is_not_fetched(self):
-        tree = [[[None, None, [None, [[web_image('A red car', 'https://site.example/t.png')]]]]]]
-        result = gemini_blocks.insert(BLOCK, answer('', (BLOCK, tree)))
-        self.assertIn('A red car', result.text)
-        self.assertEqual(result.pictures, [])
+    def test_an_image_only_on_its_own_website_is_linked_not_fetched(self):
+        for caption, line in (
+                ('A red car', '*Image: A red car* — [A page about it](<https://site.example/page>)'),
+                ('', '*Image: [A page about it](<https://site.example/page>)*')):
+            with self.subTest(caption):
+                tree = [[[None, None, [None, [[web_image(caption, 'https://site.example/t.png')]]]]]]
+                result = gemini_blocks.insert(BLOCK, answer('', (BLOCK, tree)))
+                self.assertEqual((result.text, result.pictures), (line, []))
 
     def test_places_become_map_links_and_cards(self):
         link, card = f'{HOST}/map_location_reference/1', f'{HOST}/map_location_reference/10'
@@ -240,6 +243,15 @@ class TestFiles(unittest.TestCase):
             result, _ = chat(turn, page=object())
         self.assertEqual([(a.filename, a.data) for a in result.turns[1].attachments],
                          [('A goal', None), ('A goal 2.png', PNG)])
+
+    def test_names_that_differ_only_in_extension_stay_apart(self):
+        def picture(name: str, *, web: bool = True) -> gemini_blocks.Picture:
+            return gemini_blocks.Picture(name, self.ADDRESS, is_image=web)
+        entries = [{'files': [picture('Photo'), picture('Photo.png'), picture('Chart')]},
+                   {'files': [picture('chart.png', web=False)]}, {'role': 'model'}]
+        self.assertEqual([[file.name for file in entry['files']]
+                          for entry in googlegemini._with_file_names(entries)],
+                         [['Photo', 'Photo 2', 'Chart 2'], ['chart.png'], []])
 
     def test_a_long_name_keeps_its_extension(self):
         sentence = 'Report v1. Final summary of the year'
