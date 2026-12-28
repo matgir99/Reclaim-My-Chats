@@ -115,7 +115,11 @@ from the worker thread within a fraction of a second. ChatGPT, Claude and
 DeepSeek can hold a saved login the service has already ended, so their check
 (`browser.LoginProbe`) also sends one small request with it: a refusal means a
 new login is needed. Kimi tests its token the same way, and Google's pages show
-their sign-in themselves. Status is read from local manifests, chat files, and `.reclaim_checks.json`
+their sign-in themselves. In a run of several providers, those that need a login
+are run again after the others (`service._run_providers`), so nothing waits
+behind a login. Each run starts and ends with one browser tab
+(`browser.launch`, `browser.close`), because Chrome reopens the tabs of its last
+session. Status is read from local manifests, chat files, and `.reclaim_checks.json`
 (recorded when a provider check or update succeeds without modifying the database)
 on another worker thread. Startup checks for a newer GitHub release non-blockingly
 (`core/releases.py`), and never guesses whether a remote chat changed; dry run or

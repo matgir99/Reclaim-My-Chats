@@ -531,7 +531,8 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
             def run(self, providers, mode='update', sink=None, *, log=False, only_ids=None,
                     only_ids_by_provider=None):
                 self.calls.append((list(providers), mode))
-                self.waits_disabled = browser.login_wait_disabled()
+                self.quiet = getattr(browser._no_wait, 'quiet', False)
+                self.waits = not browser.login_wait_disabled()
                 assert sink is not None
                 sink(ProgressEvent('run_started', total=2, message=mode))
                 sink(ProgressEvent('provider_started', 'chatgpt', current=1, total=2))
@@ -552,7 +553,7 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         ctrl = _StartupController()
         self.window.controller = ctrl
         await self.window.run_startup_check_if_enabled()
-        self.assertTrue(ctrl.waits_disabled)
+        self.assertTrue(ctrl.waits and ctrl.quiet)  # waits for a login, without a window popping up
         self.assertIsNone(self.page.dialog)  # quiet startup check never ambushes with a modal
         self.assertEqual(self.window.sync_view.rows['chatgpt'].pill_text.value, '1 new')
         self.assertEqual(self.window.sync_view.rows['claude'].pill_text.value, 'Needs login')
@@ -984,6 +985,50 @@ class TestGuiLoginRequest(unittest.IsolatedAsyncioTestCase):
             await press(row.sync_btn)
             self.assertEqual(ctrl.calls[-1], (['chatgpt'], 'update'))
 
+    async def test_waiting_for_a_login_shows_what_the_other_sources_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            database.init(root / 'chats')
+            win = gui.ReclaimWindow(_Page(), root, _Controller())
+            await win.refresh_archive()
+            rows = win.sync_view.rows
+
+            def send(*args, **kwargs):
+                event = ProgressEvent(*args, **kwargs)
+                win.runs.events.append(event)
+                win.runs.event(event)
+
+            send('run_started', total=2, message='dry-run')
+            send('login_needed', 'chatgpt', message='ChatGPT requires a login.')
+            self.assertFalse(win.login_banner.visible)  # its turn comes after Claude
+            self.assertEqual(rows['chatgpt'].sync_btn.content, 'Sign in')
+            send('chat_planned', 'claude', 'New chat', 1, 1, 'fetch (new)', detail='id-1')
+            send('provider_completed', 'claude', current=1, total=2, message='exit 0')
+            send('login_needed', 'chatgpt',
+                 message='Log in to ChatGPT in the browser window. Waiting up to 5 minutes...')
+            self.assertTrue(win.login_banner.visible)
+            self.assertEqual(rows['claude'].pill_text.value, '1 new')
+            self.assertEqual(win.runs.pending, {'claude': 1})
+
+    async def test_a_login_wait_that_ends_leaves_sign_in_on_the_row(self):
+        for kind, message, code in (
+            ('error', 'Login timeout for ChatGPT after 5 minutes.', 'exit 2'),
+            ('stopped', 'Stopped while waiting for login', 'exit 0'),
+        ):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                database.init(root / 'chats')
+                win = gui.ReclaimWindow(_Page(), root, _Controller())
+                await win.refresh_archive()
+                row = win.sync_view.rows['chatgpt']
+                win.runs.event(ProgressEvent('login_needed', 'chatgpt', message='Log in to ChatGPT.'))
+                win.runs.event(ProgressEvent(kind, 'chatgpt', message=message))
+                win.runs.event(ProgressEvent('provider_completed', 'chatgpt', current=1, total=1,
+                                             message=code))
+                await win.refresh_archive(keep=win.sync_view.kept_prefixes())
+                self.assertEqual(row.status.value, f'Needs login: {message}')
+                self.assertEqual(row.sync_btn.content, 'Sign in')
+
     async def test_a_failed_request_shows_its_reason_before_its_address(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1022,8 +1067,8 @@ class TestGuiLoginRequest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row.status.value, 'Checking for new chats…')
             win.runs.event(ProgressEvent('provider_completed', 'chatgpt', current=1, total=1,
                                          message='exit 0'))
-            self.assertEqual(row.pill_text.value, 'Checked')
-            self.assertEqual(row.status.value, 'Checked')
+            self.assertEqual(row.pill_text.value, 'Synced')
+            self.assertEqual(row.status.value, 'Synced — no new or changed chats')
 
             win.runs.event(ProgressEvent('run_started', message='check'))
             win.runs.event(ProgressEvent('provider_started', 'chatgpt', current=1, total=1))

@@ -281,7 +281,7 @@ optional login data folder (for reusing login sessions from a checkout without
 copying cookies), an optional per-computer subfolder for local coding agents
 (`local_agents_subdir`), the Kimi region (`international` or `mainland`), an
 optional Chromium-based browser path (Chrome, Microsoft Edge, Brave, Vivaldi,
-Chromium, or Playwright Chromium are auto-detected), the manual login wait (two
+Chromium, or Playwright Chromium are auto-detected), the manual login wait (five
 minutes by default),
 what Sync does when a chat is archived or deleted in a source app
 (`archived_action` and `deleted_action`: `move` by default, `keep`, or `delete`),
@@ -315,7 +315,7 @@ database folder for compatibility):
   "profile": "/path/to/existing/.playwright-profile",
   "kimi_region": "international",
   "chrome_path": "/usr/bin/google-chrome",
-  "login_timeout": 120,
+  "login_timeout": 300,
   "archived_action": "move",
   "deleted_action": "move",
   "theme": "system",

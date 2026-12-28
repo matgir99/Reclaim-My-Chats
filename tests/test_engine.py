@@ -308,6 +308,121 @@ class TestEngine(unittest.TestCase):
             self.assertTrue((root / 'chats' / 'ChatGPT' / 'Alpha' / 'Alpha.md').exists())
             self.assertTrue(any(e.kind == 'stopped' and e.provider == 'chatgpt' for e in events))
 
+    def _run_with_logins(self, names: list[str], needs_login: set[str], on_wait):
+        """Run `names` through the controller; those in `needs_login` log in only when
+        the browser waits for it. Returns the order of what happened, and the result."""
+        happened: list[str] = []
+
+        class _Provider(engine.Provider):
+            def __init__(self, name: str):
+                self.name, self.folder = name, name.capitalize()
+
+            def run_session(self, page, args, sink=None):
+                if self.name in needs_login:
+                    browser.wait_for_login(page, self.name, self.name, lambda: None)
+                happened.append(f'{self.name} listed')
+                return 0
+
+        def ask(_page, name, _service, seconds, **_):
+            happened.append(f'{name} asked for {seconds}')
+            on_wait(controller)
+            needs_login.discard(name)
+            raise browser.LoginCancelledError('synthetic') if controller._stop.is_set() else StopWaiting
+
+        class StopWaiting(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as root_dir:
+            controller = ArchiveController(Path(root_dir))
+            with (patch('reclaim.core.service.provider', side_effect=_Provider),
+                  patch('reclaim.core.service.browser.launch', return_value=(object(), object())),
+                  patch('reclaim.core.service.browser.close'),
+                  patch.object(browser, 'ask_for_login', side_effect=ask),
+                  patch('playwright.sync_api.sync_playwright', return_value=contextlib.nullcontext())):
+                result = controller.run(names, 'dry-run', lambda event: happened.append(event.message)
+                                        if event.kind == 'login_needed' else None)
+        return happened, result
+
+    def test_logins_are_asked_for_after_the_other_providers_are_done(self):
+        # The check used to end with the browser closing before anyone could log in, and a
+        # sync used to stand still at the first provider that needed a login.
+        happened, result = self._run_with_logins(
+            ['chatgpt', 'claude', 'googlegemini', 'codex'], {'chatgpt', 'googlegemini'},
+            lambda _controller: None)
+        self.assertEqual(happened, [
+            'chatgpt requires a login.', 'claude listed', 'googlegemini requires a login.',
+            'codex listed', 'chatgpt asked for 300', 'googlegemini asked for 300'])
+        self.assertEqual([name for name, _ in result.codes],
+                         ['chatgpt', 'claude', 'googlegemini', 'codex'])
+
+        alone, _ = self._run_with_logins(['chatgpt'], {'chatgpt'}, lambda _controller: None)
+        self.assertEqual(alone, ['chatgpt asked for 300'])
+
+    def test_stopping_at_the_first_login_leaves_the_next_one_needed(self):
+        happened, result = self._run_with_logins(
+            ['chatgpt', 'claude', 'googlegemini', 'codex'], {'chatgpt', 'googlegemini'},
+            lambda controller: controller.stop())
+        self.assertNotIn('googlegemini asked for 300', happened)
+        self.assertEqual(dict(result.codes), {'chatgpt': 0, 'claude': 0, 'googlegemini': 2, 'codex': 0})
+
+    def test_quiet_login_leaves_the_browser_in_the_background(self):
+        events: list[ProgressEvent] = []
+        with (patch.object(browser, 'bring_browser_forward') as forward, routed(events.append)):
+            with browser.quiet_login():
+                browser.ask_for_login(object(), 'chatgpt', 'ChatGPT', 300)
+            forward.assert_not_called()
+            browser.ask_for_login(object(), 'chatgpt', 'ChatGPT', 90)
+            forward.assert_called_once()
+        browser.clear_active_page()
+        self.assertIn('Waiting up to 5 minutes...', events[0].message)
+        self.assertIn('Waiting up to 90 seconds...', events[1].message)
+
+    def test_the_browser_starts_and_ends_with_one_tab(self):
+        # Chrome reopens the tabs of its last session, and each run added one more.
+        class _Tab:
+            def __init__(self, ctx, broken=False):
+                self.ctx, self.broken, self.url = ctx, broken, 'https://old.test'
+
+            def close(self):
+                self.ctx.pages.remove(self)
+                if self.broken:
+                    raise RuntimeError('synthetic: already closed')
+
+            def goto(self, url, **_):
+                self.url = url
+
+        class _Ctx:
+            def __init__(self):
+                self.pages: list[_Tab] = [_Tab(self), _Tab(self, broken=True), _Tab(self)]
+                self.closed = False
+
+            def new_page(self):
+                self.pages.append(_Tab(self))
+                return self.pages[-1]
+
+            def close(self):
+                self.closed = True
+
+        ctx = _Ctx()
+        fake = type('_PW', (), {'chromium': type('_C', (), {
+            'executable_path': '', 'launch_persistent_context': lambda _self, **_: ctx})()})()
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(browser, 'set_window_bounds'),
+              patch.object(browser, 'find_chrome', return_value='/usr/bin/chrome'),
+              patch.object(browser, 'configured_chrome', return_value=None), routed(lambda _: None)):
+            _, page = browser.launch(fake, profile_dir=Path(tmp) / 'profile')
+        browser.clear_active_page()
+        self.assertEqual(ctx.pages, [page])
+        ctx.new_page()  # a login window left open
+        browser.close(ctx, page)
+        self.assertEqual((ctx.pages, page.url, ctx.closed), ([page], 'about:blank', True))
+        by_hand = _Ctx()  # the user closed the app's own tab
+        browser.close(by_hand, type('_Gone', (), {'is_closed': lambda _self: True})())
+        self.assertEqual((len(by_hand.pages), by_hand.closed), (3, True))
+        stuck = _Ctx()
+        with patch.object(browser, 'close_other_tabs', side_effect=RuntimeError('synthetic')):
+            browser.close(stuck, None)
+        self.assertTrue(stuck.closed)
+
     def test_wait_for_login_and_bring_browser_forward(self):
         class _Page:
             def __init__(self):
@@ -349,7 +464,7 @@ class TestEngine(unittest.TestCase):
             browser.wait_for_login(page, 'kimi', 'Kimi', lambda: None)
 
     def test_login_probe_believes_the_service_not_the_saved_login(self):
-        def probe(*answers, login: str | None = 'saved'):
+        def probe(*answers, login: str | bool | None = 'saved'):
             asked = iter(answers)
 
             def ask(_login):
@@ -368,13 +483,19 @@ class TestEngine(unittest.TestCase):
                 self.assertEqual(unclear(), 'saved')
                 self.assertFalse(unclear.refused)
         # Once refused, only a clear yes ends the wait.
-        ended = probe(401, 500, RuntimeError('Execution context was destroyed'), 200)
+        ended = probe(401, 500, RuntimeError('Execution context was destroyed'), 200, login=True)
         self.assertIsNone(ended())
         self.assertTrue(ended.refused)
         self.assertIsNone(ended())
         with self.assertRaisesRegex(RuntimeError, 'context was destroyed'):
             ended()
-        self.assertEqual(ended(), 'saved')
+        self.assertTrue(ended())
+        # A login the service refused is not sent again while the user logs in.
+        logins, sent = iter(['old', 'old', 'old', 'new']), []
+        polled = browser.LoginProbe(lambda: next(logins),
+                                    lambda login: sent.append(login) or (401 if login == 'old' else 200))
+        self.assertEqual([polled() for _ in range(4)], [None, None, None, 'new'])
+        self.assertEqual(sent, ['old', 'new'])
 
     def test_login_polling_does_not_sleep_past_the_deadline(self):
         page = object()

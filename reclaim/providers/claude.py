@@ -58,6 +58,14 @@ def _cookies(page) -> dict:
     return {c['name']: c['value'] for c in page.context.cookies()}
 
 
+def _login_status(page) -> int:
+    """The HTTP status Claude gives the saved login, 401 when it refuses it. Claude
+    itself answers 403 then, as Cloudflare in front of it does for other reasons."""
+    response = page.evaluate(_GET_JS, {'url': f'{BASE_URL}/api/organizations'})
+    refused = response['status'] == 403 and 'account_session_invalid' in response['text']
+    return 401 if refused else response['status']
+
+
 def ensure_logged_in(page) -> str:
     """Bring the session up, return the org id (uuid).
 
@@ -72,8 +80,7 @@ def ensure_logged_in(page) -> str:
         browser.open_login_page(page, BASE_URL)
         time.sleep(4)
     browser.wait_for_login(page, PROVIDER, 'Claude', browser.LoginProbe(
-        lambda: bool(_cookies(page).get('sessionKey')),
-        lambda _: page.evaluate(_GET_JS, {'url': f'{BASE_URL}/api/organizations'})['status']))
+        lambda: _cookies(page).get('sessionKey'), lambda _: _login_status(page)))
     org = _cookies(page).get('lastActiveOrg')
     if not org:
         data = _get(page, f'{BASE_URL}/api/organizations', record=False)
