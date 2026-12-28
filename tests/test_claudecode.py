@@ -207,6 +207,33 @@ class TestClaudeCode(unittest.TestCase):
         chat, _ = claudecode.read_chat(session)
         self.assertEqual(chat.turns[-1].text, 'Nice printer.')
 
+    def test_only_the_parts_that_are_saved_stay_in_memory(self):
+        # Screenshots a tool returned and Claude Code's own copies can make a
+        # session's file gigabytes; the chat needs none of them.
+        path = self.projects / f'{OTHER}.jsonl'
+        bulk = 'A' * 200_000
+        w = Writer(path, '/home/u/Home Server')
+        w.message('user', [{'type': 'text', 'text': 'look at the page'},
+                           {'type': 'image', 'source': {
+                               'type': 'base64', 'data': base64.b64encode(PNG).decode()}}])
+        w.message('assistant', [{'type': 'tool_use', 'id': 'big', 'name': 'Bash',
+                                 'input': {'command': 'shot'}}])
+        w.message('user', [{'type': 'tool_result', 'tool_use_id': 'big', 'content': [
+            {'type': 'image', 'source': {'type': 'base64', 'data': bulk}},
+            {'type': 'text', 'text': 'x' * 5000}]}],
+            toolUseResult={'type': 'image', 'file': {'base64': bulk}})
+        w.raw({'type': 'api-request-blob', 'body': bulk})
+        w.message('assistant', [{'type': 'text', 'text': 'It is fine.'}])
+
+        self.assertLess(len(json.dumps(claudecode.read_records(path))), 10_000)
+        session = next(s for s in claudecode.list_sessions(self.root) if s.id == OTHER)
+        chat, raw = claudecode.read_chat(session)
+        self.assertEqual(chat.turns[0].images, [PNG])
+        self.assertEqual(chat.turns[-1].text.splitlines()[-1], 'It is fine.')
+        result = raw['records'][2]['message']['content'][0]
+        self.assertEqual(result, {'type': 'tool_result', 'tool_use_id': 'big',
+                                  'is_error': False, 'text': 'x' * 2000})
+
     def test_a_subagent_path_gives_the_subagent_not_its_session(self):
         session = claudecode.SPEC.open(None)
         path = self.projects / SESSION / 'subagents' / 'agent-a1b2.jsonl'

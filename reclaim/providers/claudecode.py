@@ -42,6 +42,10 @@ PROVIDER = 'claudecode'
 ENV_DIR = 'RECLAIM_CLAUDE_CODE_DIR'
 WHO = 'Claude Code'
 _TEXT_LIMIT = 2000  # characters of a tool result kept in raw.json
+# The fields of a record used here, besides its message, attachment and tool result.
+_KEPT = ('type', 'uuid', 'parentUuid', 'logicalParentUuid', 'timestamp', 'cwd', 'version',
+         'isSidechain', 'isMeta', 'isCompactSummary', 'isVisibleInTranscriptOnly',
+         'isApiErrorMessage', 'customTitle', 'aiTitle')
 # Context Claude Code adds to a user message: not what the user typed.
 _DROPPED = re.compile(
     r'<(system-reminder|ide_selection|ide_opened_file|ide_diagnostics|local-command-caveat|'
@@ -63,8 +67,40 @@ def data_dir() -> Path:
     return Path(config_dir).expanduser() if config_dir else Path.home() / '.claude'
 
 
+def _slim_block(block: dict) -> dict:
+    """A tool result reduced to what is saved of it: a session can hold
+    hundreds of megabytes of screenshots and command output."""
+    if block.get('type') != 'tool_result':
+        return block
+    text = '\n'.join(str(b.get('text') or '') for b in _blocks(block.get('content'))
+                     if b.get('type') == 'text')
+    return {'type': 'tool_result', 'tool_use_id': block.get('tool_use_id'),
+            'is_error': bool(block.get('is_error')), 'content': text[:_TEXT_LIMIT]}
+
+
+def _slim(record: dict) -> dict:
+    """The parts of a record that this provider uses."""
+    out = {k: record[k] for k in _KEPT if k in record}
+    message = record.get('message')
+    if isinstance(message, dict):
+        content = message.get('content')
+        out['message'] = {'role': message.get('role'), 'model': message.get('model'),
+                          'content': ([_slim_block(b) for b in _blocks(content)]
+                                      if isinstance(content, list) else content)}
+    attachment = record.get('attachment')
+    if isinstance(attachment, dict):
+        out['attachment'] = {k: attachment[k] for k in ('type', 'commandMode', 'prompt')
+                             if k in attachment}
+    result = record.get('toolUseResult')
+    if isinstance(result, dict) and result.get('agentId'):
+        out['toolUseResult'] = {k: result.get(k) for k in ('agentId', 'commandName')}
+    return out
+
+
 def read_records(path: Path) -> list[dict]:
-    """The file's records; a line that is not JSON (one being written) is skipped."""
+    """The file's records, reduced to the parts used here as each line is read
+    (a session's file can be gigabytes). A line that is not JSON (one being
+    written) is skipped."""
     records = []
     with open(path, encoding='utf-8', errors='replace') as fh:
         for line in fh:
@@ -73,7 +109,7 @@ def read_records(path: Path) -> list[dict]:
             except ValueError:
                 continue
             if isinstance(record, dict):
-                records.append(record)
+                records.append(_slim(record))
     return records
 
 
@@ -240,10 +276,9 @@ def _raw_block(block: dict) -> dict:
         data = (block.get('source') or {}).get('data') or ''
         return {'type': 'image', 'bytes': len(data) * 3 // 4}
     if kind == 'tool_result':
-        text = '\n'.join(b.get('text', '') for b in _blocks(block.get('content'))
-                         if b.get('type') == 'text')
-        return {'type': 'tool_result', 'tool_use_id': block.get('tool_use_id'),
-                'is_error': bool(block.get('is_error')), 'text': text[:_TEXT_LIMIT]}
+        out = _slim_block(block)
+        out['text'] = out.pop('content')
+        return out
     return block
 
 
