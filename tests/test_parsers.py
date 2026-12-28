@@ -12,14 +12,17 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from reclaim.core.batchexecute import (build_f_req, decode_response,
                                        error_message, parse_frames)
+from reclaim.core.engine import ChatRef
+from reclaim.core.events import routed
 from reclaim.core.model import Attachment, Chat, Turn
 from reclaim.core.writer import img_ext, slugify, write_chat
+from reclaim.providers import googleaistudio
 from reclaim.providers.claude import active_lineage, parse_chat
 from reclaim.providers.googleaistudio import UNREADABLE, entries_to_chat, parse_rpc
 from reclaim.providers.googlegemini import (extract_tokens, parse_list,
@@ -139,9 +142,25 @@ class TestAistudioAttachments(unittest.TestCase):
             'Hello', UNREADABLE, UNREADABLE, f'Read this\n\n{UNREADABLE}'])
 
     def test_a_chat_without_any_text_is_read_another_way(self):
-        # Every message counts tokens, but the text is no longer where it was.
-        moved = [_aistudio_turn(at5='Hello'), _aistudio_turn('model', at5='Hi')]
-        self.assertEqual(self.chat(*moved).turns, [])
+        # Every message counts tokens, but no text is where it was. The page has
+        # it, or (`found` empty) the chat has none and its files are kept.
+        document = _aistudio_turn(at23=['text/plain', base64.b64encode(b'notes').decode()])
+        response = json.dumps([[None, None, None, None, ['Files'], *[None] * 8,
+                                [[document, _aistudio_turn('model', at5='Hi')]]]])
+        page = {'role': 'model', 'text': 'Hi', 'thought': False, 'images': [],
+                'attachments': [], 'error': None}
+        for found, texts, path in (([page], ['Hi'], 'dom'), ([], ['', UNREADABLE], 'rpc')):
+            with (self.subTest(path),
+                  patch.object(googleaistudio, 'rpc_call', return_value=(200, response)),
+                  patch.object(googleaistudio, 'intercept_rpc', return_value=None),
+                  patch.object(googleaistudio, 'extract_dom_fallback',
+                               return_value={'title': '', 'entries': found}),
+                  routed(lambda _event: None)):
+                fetched = googleaistudio.SPEC.fetch(
+                    SimpleNamespace(page=MagicMock(), drive=None), ChatRef(id='chat-1'))
+                self.assertEqual([t.text for t in fetched.chat.turns], texts)
+                self.assertEqual(fetched.extra, {'path': path})
+        self.assertEqual(fetched.chat.turns[0].attachments[0].data, b'notes')
 
     def test_an_image_without_a_type_is_saved_and_an_empty_one_left_out(self):
         chat = self.chat(_aistudio_turn(at12=[None, base64.b64encode(b'\x89PNG').decode()]),

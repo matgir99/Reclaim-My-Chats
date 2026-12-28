@@ -267,13 +267,16 @@ def parse_rpc(data) -> dict:
                  if isinstance(group, list)
                  for turn in group if isinstance(turn, list) and len(turn) >= 20]
         entries = [entry for entry in map(_rpc_entry, turns) if entry is not None]
-        texts = {entry['text'] for entry in entries}
-        if UNREADABLE in texts and not texts - {'', UNREADABLE}:
-            # No text at all: its position has changed, so the chat is read another way.
-            entries = []
         return {'title': title, 'entries': entries}
     except Exception as e:
         return {'title': '', 'entries': [], 'error': str(e)}
+
+
+def _is_readable(parsed: dict | None) -> bool:
+    """Whether a chat was read as expected. Notes in place of content and no
+    text anywhere mean that the text's position in the response has changed."""
+    texts = {entry['text'] for entry in (parsed or {}).get('entries', [])}
+    return bool(texts) and (UNREADABLE not in texts or bool(texts - {'', UNREADABLE}))
 
 
 def entries_to_chat(parsed: dict, chat_id: str, source_url: str,
@@ -618,18 +621,22 @@ class GoogleAIStudio(engine.Provider):
         """Three ways to read a chat, each tried when the previous one returns
         nothing: the RPC called directly ('rpc', also saved as raw.json), the
         RPC captured while the page loads the chat ('intercept'), and the page
-        itself ('dom'). The manifest records which one worked."""
+        itself ('dom'). The manifest records which one worked. When none finds
+        any text, the first one's attachments and notes are saved."""
         url = (ref.data or {}).get('url') or f'https://aistudio.google.com/prompts/{ref.id}'
         status, text = rpc_call(s.page, 'ResolveDriveResource', [ref.id])
-        parsed = parse_rpc(json.loads(text)) if status == 200 else None
+        first = parsed = parse_rpc(json.loads(text)) if status == 200 else None
         path = 'rpc'
-        if parsed is None or not parsed.get('entries'):
+        if not _is_readable(parsed):
             parsed = intercept_rpc(s.page, url)
             path = 'intercept'
-        if parsed is None or not parsed.get('entries'):
+        if not _is_readable(parsed):
             s.page.goto(url, wait_until='domcontentloaded', timeout=60000)
             parsed = extract_dom_fallback(s.page)
             path = 'dom'
+            if first and first['entries'] and not any(
+                    entry['text'].strip() for entry in parsed['entries']):
+                parsed, path = first, 'rpc'
         if parsed is None:
             raise RuntimeError('all extraction paths failed')
         chat = entries_to_chat(parsed, ref.id, url, drive=s.drive)
