@@ -1,4 +1,4 @@
-# Database output
+# The database
 
 The database is the folder holding every saved chat. Its default location is
 `chats/` inside a checkout or the application's data folder. Set `archive` in
@@ -166,7 +166,7 @@ version in the sync record and its `provider_updated_at` then end in, for
 example, ` · 1 file not saved (1 of 3)`, which the next update sees as a
 change, so it fetches the chat again. When three updates in a row still could
 not save the file, the chat is recorded as saved with what it has and the
-warning says so; **Download everything again** (`--rebuild`) tries again, as
+warning says so; **Re-download all chats…** (`--rebuild`) tries again, as
 does any change to the chat at the provider.
 
 ## Records
@@ -233,7 +233,12 @@ older files. It contains chat titles and error details, never chat text or
 login data. Successful check and update timestamps are also stored per provider
 in `.reclaim_checks.json` in the data folder for the GUI and `reclaim status`.
 
-## Multi-computer synced folders (MEGA, Syncthing, cloud drives)
+Claude Code's listing keeps each session file's title, folder and last change in a
+cache, readable only by you and never holding chat text: `~/.cache/ReclaimMyChats`
+on Linux, `~/Library/Caches/ReclaimMyChats` on macOS, and
+`%LOCALAPPDATA%\ReclaimMyChats\Cache` on Windows. It can be deleted at any time.
+
+## Several computers and synced folders
 
 Cloud providers (`chatgpt`, `claude`, `googlegemini`, `googleaistudio`,
 `deepseek`, `kimi`) read directly from your account, so they stay shared at
@@ -277,11 +282,19 @@ Chats/
   `reclaim export haevn-md` excludes nested `_Archived`/`_Deleted` folders
   under local-agent subfolders while preserving Markdown-only fallback for
   custom provider folder names.
-- Only one computer should run an update against the same synced database at a
-  time (`.reclaim.lock` guards against overlapping runs).
+- **Let one computer sync at a time.** The lock reaches another computer only once
+  the service has copied it, or never if the service skips hidden files. Before
+  switching, let the sync and the copying finish.
+- **Files that start with a dot may not be copied** (MEGA can be set to skip them).
+  Those are the database's marker, its sync records and the lock. The chats are
+  complete without them: the other computer rebuilds its records from the chat
+  folders and says that the sync record is missing, once. *Find existing database*
+  does not recognise such a folder, so choose or link it yourself.
+- **Use the same account for a service on every computer.** A second account's chats
+  would go into the same folder.
 - To link a source checkout's `chats/` folder to a cloud-synced directory:
   - **Linux / macOS:** `ln -s /path/to/MEGA/Chats chats`
   - **Windows (no admin required):** `mklink /J chats "C:\path\to\MEGA\Chats"`
     (or `New-Item -ItemType Junction -Path chats -Target "C:\path\to\MEGA\Chats"`).
-    NTFS directory junctions behave like symlinks for both the app and Git
-    while working without administrator privileges.
+    A junction works like a link for both the app and Git, except for a program
+    started by an installer: open the app from the Start menu.

@@ -1,7 +1,7 @@
-# CLI contract
+# Command line
 
-The CLI remains available independently of the Flet GUI. Install the base
-package for CLI use; the `gui` extra is optional.
+Every command works without the window. Installing it is described in the
+[README](../README.md#command-line).
 
 ```text
 reclaim <provider> [TITLE] [options]     update one native provider
@@ -37,9 +37,10 @@ and prints the proposed work without writing database files.
 
 `reclaim all` reads `providers` from `.reclaim.json`, skips disabled
 providers, and uses one shared browser session. An explicit single-provider
-command ignores the enabled list. If a provider cannot open or the login
-times out, the other providers continue. The command reports the failing
-provider and exits with code 2. The GUI uses the same controller (`ArchiveController`)
+command ignores the enabled list. Providers that need a login come after the
+others, and each login gets its own waiting time. If a provider cannot open or
+its login times out, the others continue; the command reports the failing one and
+exits with code 2. The GUI uses the same controller (`ArchiveController`)
 for selected, all, dry-run, rebuild, live check, and capture operations.
 
 Database setup, locks, diagnostics, and captures also share controller/core logic:
@@ -49,7 +50,7 @@ health checks (and optional live provider checks), and `reclaim capture` saves
 one chat's sanitized provider responses to `captures/<provider>-<time>.json`
 (or `-o FILE`).
 
-Offline modes remain available:
+These commands work offline, on files you already have:
 
 ```text
 reclaim parse googleaistudio --from-folder DIR [--titles MAP.json] [-o DIR]
@@ -59,10 +60,7 @@ reclaim import kept VAULT [--providers kimi,claude] [-o DIR]
 reclaim export haevn-md . chats.zip
 ```
 
-These offline commands have no window screen, by decision (20 November 2026):
-the window covers saving and following chats from the providers, and nobody
-has needed an import or export there yet. If one is built, an import screen for
-an official ChatGPT export comes first.
+They have no window screen, [by decision](ROADMAP.md#decided-not-to-build).
 
 Default terminal output shows the run header, summary, and failures. `--log`
 adds per-chat lines and timing. The GUI receives structured progress events

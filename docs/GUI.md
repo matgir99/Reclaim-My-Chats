@@ -1,4 +1,4 @@
-# Desktop GUI
+# The window
 
 Reclaim My Chats uses a left-sidebar desktop shell with four focused views
 (**Sync**, **Database**, **Settings**, and **Help & Diagnostics**) plus a guided
@@ -87,15 +87,6 @@ exists yet: discovers any existing database on this computer, confirms browser
 availability, lets you toggle sources, and finishes directly into the main shell
 (optionally starting the first sync).
 
-## Run from source
-
-```bash
-python -m pip install -e '.[gui]'
-reclaim gui
-# equivalent direct entry point:
-reclaim-gui
-```
-
 ## Code
 
 The window lives in `reclaim/gui/`:
@@ -118,26 +109,24 @@ The window lives in `reclaim/gui/`:
 
 Every control tested or looked up carries a `key`.
 
-## Test and package
+## Check a layout change
 
-Inspect rendered layouts without opening desktop tabs using
-`scripts/window_screenshots.py`:
+Unit tests check the window's controls, not how they are drawn: a control Flutter
+cannot lay out becomes a grey box that only a picture shows. Look at every layout
+change before merging it, without opening a window:
 
 ```bash
 uv run --no-sync --with flet-web==1.1.3 python scripts/window_screenshots.py \
     --home /tmp/reclaim-shots/home --out /tmp/reclaim-shots
 ```
 
-Checks and packaging:
+Two known traps: a text that fills the remaining width cannot sit in a row that
+wraps, and `ft.ExpansionTile` fails in the Linux device tests (use
+`theme.collapsible_section`). How to run the window from source, and the other
+checks, are in [MAINTAINING.md](MAINTAINING.md).
 
-```bash
-python -m pip install -e '.[gui-test]' build ruff pyright
-python -m unittest discover -s tests -q
-ruff check reclaim tests scripts flet_integration
-pyright reclaim tests scripts flet_integration
-flet test linux flet_integration --tests-dir tests --yes
-python scripts/pack_desktop.py --version 0.0.0
-```
+## Flet
 
 Flet is pinned to `1.1.3` in both `pyproject.toml` and
 `flet_integration/pyproject.toml` (`tests/test_flet_pins.py` verifies they match).
+Minor and major versions are upgraded by hand, in one PR that moves every pin.

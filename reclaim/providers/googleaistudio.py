@@ -1,8 +1,8 @@
 """Google AI Studio provider (scrape mode) — RPC-replay architecture.
 
 Replays the app's own ResolveDriveResource RPC from page context
-(SAPISIDHASH auth). See docs/research/ANALYSIS.md for why this beats
-response interception and DOM scraping.
+(SAPISIDHASH auth). Response interception and DOM scraping are fallbacks;
+see docs/UPSTREAM_REVIEW.md.
 
 Turn field map (validated against raw dumps):
   turn[0]  text · turn[1]  user Drive attachment IDs · turn[8]  role
