@@ -3,12 +3,14 @@
 Run: python3.14 -m unittest discover tests   (or ./run_tests.sh)
 """
 
+import base64
 import json
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import ClassVar
 from unittest.mock import patch
 
@@ -19,7 +21,7 @@ from reclaim.core.batchexecute import (build_f_req, decode_response,
 from reclaim.core.model import Attachment, Chat, Turn
 from reclaim.core.writer import img_ext, slugify, write_chat
 from reclaim.providers.claude import active_lineage, parse_chat
-from reclaim.providers.googleaistudio import entries_to_chat, parse_rpc
+from reclaim.providers.googleaistudio import UNREADABLE, entries_to_chat, parse_rpc
 from reclaim.providers.googlegemini import (extract_tokens, parse_list,
                                             parse_read, read_to_chat)
 from reclaim.providers.aistudio_files import parse_prompt_file
@@ -71,6 +73,85 @@ class TestAistudioParse(unittest.TestCase):
         self.assertIn('drive.google.com', att.source_url)
 
 
+def _aistudio_turn(role: str = 'user', tokens: int | None = 5, **slots) -> list:
+    """A synthetic AI Studio turn with `slots` (`at3=[...]`) filled in."""
+    turn: list = [None] * 37
+    turn[0], turn[8], turn[18] = '', role, tokens
+    for name, value in slots.items():
+        turn[int(name.removeprefix('at'))] = value
+    return turn
+
+
+class TestAistudioAttachments(unittest.TestCase):
+    """What a message can hold besides text, by its position in the response."""
+
+    def chat(self, *turns: list, drive=None) -> Chat:
+        data = [[None, None, None, None, ['Files'], *[None] * 8, [list(turns)]]]
+        return entries_to_chat(parse_rpc(data), 'chat-1', 'https://x', drive=drive)
+
+    def test_attached_drive_documents_are_downloaded(self):
+        drive = SimpleNamespace(metadata=lambda fid: {'name': f'{fid[:5]}.pdf'},
+                                fetch=lambda fid, **_: fid.encode())
+        chat = self.chat(_aistudio_turn(at1=['image-synthetic-drive-id']),
+                         _aistudio_turn(at3=['paper-synthetic-drive-id']), drive=drive)
+        self.assertEqual([(a.filename, a.data) for t in chat.turns for a in t.attachments],
+                         [('image.pdf', b'image-synthetic-drive-id'),
+                          ('paper.pdf', b'paper-synthetic-drive-id')])
+
+    def test_a_google_document_is_exported(self):
+        asked = []
+        drive = SimpleNamespace(
+            metadata=lambda fid: {'name': 'Plan', 'mimeType': 'application/vnd.google-apps.document'},
+            fetch=lambda fid, export=False: asked.append(export) or b'%PDF')
+        (turn,) = self.chat(_aistudio_turn(at3=['plan-synthetic-drive-id']), drive=drive).turns
+        self.assertEqual((turn.attachments[0].filename, asked), ('Plan.pdf', [True]))
+
+    def test_a_long_drive_name_keeps_its_extension(self):
+        sentence = 'Report v1. Final summary of the year'
+        for name, saved in (('x' * 95 + '.pdf', 'x' * 76 + '.pdf'), (sentence, sentence)):
+            with self.subTest(name):
+                drive = SimpleNamespace(metadata=lambda fid, name=name: {'name': name},
+                                        fetch=lambda fid, **_: b'%PDF')
+                (turn,) = self.chat(
+                    _aistudio_turn(at3=['long-synthetic-drive-id']), drive=drive).turns
+                self.assertEqual(turn.attachments[0].filename, saved)
+
+    def test_a_document_inside_the_message_is_saved(self):
+        chat = self.chat(
+            _aistudio_turn(at23=['text/plain', base64.b64encode(b'notes').decode()]),
+            _aistudio_turn(at23=['audio/WAV; rate=16000', base64.b64encode(b'RIFF').decode()]),
+            _aistudio_turn(at23=['application/x-unknown', base64.b64encode(b'?').decode()]))
+        self.assertEqual([(a.filename, a.data) for t in chat.turns for a in t.attachments],
+                         [('document.txt', b'notes'), ('document.wav', b'RIFF'),
+                          ('document.bin', b'?')])
+
+    def test_a_youtube_video_is_linked(self):
+        (turn,) = self.chat(_aistudio_turn(at13=['synthetic01'])).turns
+        self.assertEqual(turn.attachments[0].source_url,
+                         'https://www.youtube.com/watch?v=synthetic01')
+        self.assertIsNone(turn.attachments[0].data)
+
+    def test_an_unknown_attachment_leaves_a_note(self):
+        chat = self.chat(_aistudio_turn(at0='Hello'), _aistudio_turn(at4=['something-new']),
+                         _aistudio_turn(at23=['application/pdf', 'not base64!']),
+                         _aistudio_turn(at0='Read this', at12=['image/png', 'not base64!']))
+        self.assertEqual([t.text for t in chat.turns], [
+            'Hello', UNREADABLE, UNREADABLE, f'Read this\n\n{UNREADABLE}'])
+
+    def test_a_chat_without_any_text_is_read_another_way(self):
+        # Every message counts tokens, but the text is no longer where it was.
+        moved = [_aistudio_turn(at5='Hello'), _aistudio_turn('model', at5='Hi')]
+        self.assertEqual(self.chat(*moved).turns, [])
+
+    def test_an_image_without_a_type_is_saved_and_an_empty_one_left_out(self):
+        chat = self.chat(_aistudio_turn(at12=[None, base64.b64encode(b'\x89PNG').decode()]),
+                         _aistudio_turn(tokens=None, at12=['image/png', '']))
+        self.assertEqual([t.images for t in chat.turns], [[b'\x89PNG']])
+
+    def test_an_empty_message_is_left_out(self):
+        self.assertEqual(self.chat(_aistudio_turn(tokens=None)).turns, [])
+
+
 class TestAistudioPromptFile(unittest.TestCase):
     chat: ClassVar[Chat]
 
@@ -101,6 +182,28 @@ class TestAistudioPromptFile(unittest.TestCase):
         self.assertEqual(len(atts), 1)
         self.assertEqual(atts[0].filename, 'notes.pdf')
         self.assertIn('drive.google.com', atts[0].source_url)
+
+    def test_attachments_named_next_to_the_role(self):
+        def b64(data: bytes) -> str:
+            return base64.b64encode(data).decode()
+        chat = parse_prompt_file({'chunkedPrompt': {'chunks': [
+            {'role': 'user', 'text': '', 'driveDocument': {'id': 'synthetic-paper'}},
+            {'role': 'user', 'text': '', 'driveImage': {'id': 'synthetic-image'}},
+            {'role': 'user', 'text': '', 'youtubeVideo': {'id': 'synthetic01'}},
+            {'role': 'user', 'text': '',
+             'inlineFile': {'mimeType': 'application/pdf', 'data': b64(b'%PDF')}},
+            {'role': 'user', 'text': '',
+             'inlineImage': {'mimeType': 'image/png', 'data': b64(b'\x89PNG')}},
+        ]}}, chat_id='x')
+        assert chat is not None
+        files = [a for t in chat.turns for a in t.attachments]
+        self.assertEqual([(a.kind, a.data, a.source_url) for a in files], [
+            ('document', None, 'https://drive.google.com/file/d/synthetic-paper/view'),
+            ('image', None, 'https://drive.google.com/file/d/synthetic-image/view'),
+            ('document', None, 'https://www.youtube.com/watch?v=synthetic01'),
+            ('document', b'%PDF', '')])
+        self.assertEqual(files[3].filename, 'document.pdf')
+        self.assertEqual(chat.turns[4].images, [b'\x89PNG'])
 
     def test_non_prompt_json_rejected(self):
         self.assertIsNone(parse_prompt_file({'hello': 'world'}))

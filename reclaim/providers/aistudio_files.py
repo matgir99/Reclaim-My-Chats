@@ -7,8 +7,13 @@ self-describing (named fields), unlike the positional RPC response:
 
   chunkedPrompt.chunks[]: {text, role, tokenCount, createTime,
                            isThought (bool), parts[], finishReason, grounding}
-  image parts:            {inlineData: {mimeType, data(base64)}}
-  attachments:            {fileData: {fileId/fileUri, ...}} (user uploads)
+  attachments, one per chunk, next to its role:
+                          {driveImage / driveDocument: {id}}, linked
+                          {inlineImage / inlineFile: {mimeType, data(base64)}}
+                          {youtubeVideo: {id}}
+  other files have them in parts[]:
+                          {inlineData: {mimeType, data(base64)}}
+                          {fileData: {fileId/fileUri, ...}}
 
 This module parses such files offline into the canonical Chat. Titles are not
 stored in the file (they live in Drive metadata) — pass a titles map
@@ -31,13 +36,14 @@ from ..core.service import offline_session
 from ..core.manifest import finish_run, stats_text
 from ..core.model import Attachment, Chat, Turn
 from ..core.writer import write_chat
+from .googleaistudio import document_name, youtube_link
 
 PROVIDER = 'aistudio'
 _IMG_MIMES = ('image/png', 'image/jpeg', 'image/gif', 'image/webp')
 
 
-def _inline_image(part: dict) -> bytes | None:
-    """An image embedded in the prompt as base64 (inlineData)."""
+def _inline_bytes(part: dict) -> bytes | None:
+    """The bytes of a file embedded in the prompt as base64 (inlineData)."""
     inline = part.get('inlineData') or part.get('inline_data') or {}
     if isinstance(inline, dict) and inline.get('data'):
         try:
@@ -62,13 +68,39 @@ def _drive_file(part: dict) -> Attachment | None:
                       description=name)
 
 
+def _chunk_files(chunk: dict) -> tuple[list[bytes], list[Attachment]]:
+    """Images and other attachments a chunk names next to its role. Drive files
+    are linked, not downloaded; a file inside the prompt is saved."""
+    images, attachments = [], []
+    for key, value in chunk.items():
+        if not isinstance(value, dict):
+            continue
+        file_id = str(value.get('id') or '')
+        if key.startswith('drive') and file_id:
+            attachments.append(Attachment(
+                filename=f'drive_file_{file_id[:12]}',
+                kind='image' if key == 'driveImage' else 'document',
+                source_url=f'https://drive.google.com/file/d/{file_id}/view'))
+        elif key == 'youtubeVideo' and file_id:
+            attachments.append(youtube_link(file_id))
+        elif key == 'inlineImage' and (data := _inline_bytes({'inlineData': value})):
+            images.append(data)
+        elif key == 'inlineFile' and (data := _inline_bytes({'inlineData': value})):
+            attachments.append(Attachment(
+                filename=document_name(str(value.get('mimeType') or '')), data=data))
+    return images, attachments
+
+
 def _chunk_turn(chunk) -> Turn | None:
     """One prompt chunk as a turn; None for other roles and empty chunks."""
     if not isinstance(chunk, dict) or chunk.get('role', '') not in ('user', 'model'):
         return None
     parts = [p for p in chunk.get('parts', []) or [] if isinstance(p, dict)]
-    images = [image for image in map(_inline_image, parts) if image is not None]
+    images = [image for image in map(_inline_bytes, parts) if image is not None]
     attachments = [file for file in map(_drive_file, parts) if file is not None]
+    chunk_images, chunk_attachments = _chunk_files(chunk)
+    images += chunk_images
+    attachments += chunk_attachments
     text = chunk.get('text', '') or ''
     if not text.strip() and not images and not attachments:
         return None
