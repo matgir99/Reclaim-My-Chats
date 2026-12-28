@@ -714,7 +714,7 @@ class TestChatGPTUpstreamDec2026(unittest.TestCase):
         node = {'message': {'metadata': {'attachments': [{'id': 'file-old1', 'name': 'photo'}]}}}
         with patch.object(chatgpt, '_download_asset',
                           return_value=(png, {'mime_type': 'application/octet-stream'})):
-            chatgpt._add_files(object(), 'tok', turn, node, ['file-old1'])
+            chatgpt._add_files(object(), 'tok', 'chat-1', turn, node, ['file-old1'])
         self.assertEqual(turn.images, [png])
         self.assertEqual(turn.attachments, [])
 

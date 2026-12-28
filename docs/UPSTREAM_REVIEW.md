@@ -55,8 +55,10 @@ is kept.
   Markdown in the message's metadata. Canvas edits (`canmore.*`) are replayed; a
   rewrite of the whole document is applied once, even when it says `multiple`.
 - **Files:** `file-service://` pointers, uploads and `sandbox:/mnt/data/` files
-  from code runs. An image served as `application/octet-stream` is recognised by
-  its content.
+  from code runs. The request for a file has to name its chat
+  (`conversation_id`): without it, files kept in the user's library get HTTP 403
+  (checked live on 28 December 2026). Their link has no host. An image served as
+  `application/octet-stream` is recognised by its content.
 - **Official export:** it can be split into `conversations-000.json` and so on. A
   chat found twice keeps its latest version. Drafts can be `:::writing` blocks.
 
@@ -113,6 +115,9 @@ is kept.
   images, citations and research reports.
 - **Chats saved before November 2026** can miss answers (Claude, Gemini, Kimi) or
   show citation markers (ChatGPT). **Re-download all chats…** repairs them.
+- **ChatGPT chats saved with v3.3.12 or earlier** can miss attachments that
+  ChatGPT refused with HTTP 403. **Re-download all chats…** fetches those it still
+  has.
 
 ## Weekly check
 
