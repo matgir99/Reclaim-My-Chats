@@ -71,7 +71,7 @@ def _missed_version(name: str, ref: ChatRef, version, sync: SyncState, missing: 
     if attempt > MISSED_ATTEMPTS:
         emit(sink, 'warning', name, title, message=(
             f'could not save {shown} in {MISSED_ATTEMPTS} updates; the chat is saved without '
-            f'{them} (Download everything again tries again)'))
+            f'{them} (Re-download all chats tries again)'))
         return version
     emit(sink, 'warning', name, title, message=(
         f'could not save {shown} this time; the chat was saved without {them}, and the next '
@@ -361,7 +361,7 @@ def _replace_older_copies(provider: Provider, out_dir: Path, args, sink: EventSi
         emit(sink, 'warning', provider.name,
              message=(f'kept {_plural(len(kept), "older copy", "older copies")} of chats saved '
                       'in more than one folder: each holds something the current copy lacks '
-                      '(review them with Tidy duplicates)'))
+                      '(review them under Duplicate copies in Database)'))
 
 
 def _archived_refs(provider: Provider, session) -> list[ChatRef] | None:

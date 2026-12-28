@@ -1,267 +1,127 @@
-# Provider compatibility review
+# Web services: sources and formats
 
-Reviewed on 26 October 2026 and updated on 8 November 2026. This records
-source-backed compatibility work, not a claim that every feature of the live
-websites has been tested.
+The six web services have no public interface for saving chats. Reclaim My Chats
+replays the requests their own pages make. This file records what each service
+needs, which open-source projects those findings come from, and what is still
+unverified. When a service stops working, start here. The coding agents' files
+are described in [FORMATS.md](FORMATS.md).
 
-## What these projects provide
+The projects below are references for endpoints and formats. None is installed or
+bundled, and no code is copied ([notices](../NOTICE.md)). All have an MIT license;
+no AGPL exporter was studied.
 
-Reclaim My Chats has its own provider implementations. These exporters are
-references for endpoints and formats, not packages automatically installed
-or updated inside our app. Updating Playwright alone does not fix changes
-to a chat service's data format.
+## Reviewed revisions
 
-**chatgpt-exporter is a separate browser extension**, not an export button
-provided by ChatGPT. Its recent interactive-reply fix uses a Markdown field
-in message metadata. Our native provider now reads that field directly.
-Copying replies, transferring chats to Codex, and waiting for an account
-export ZIP are unnecessary for this path.
+The weekly check compares each project with the revision linked here.
 
-## Sources inspected
+| Project and reviewed revision | Reviewed | Used for |
+|:--|:--|:--|
+| [chatgpt-exporter, 8a79b85](https://github.com/pionxzh/chatgpt-exporter/tree/8a79b8509a157a28fc7094cd3400de62ba5658ac) | 9 Dec 2026 | ChatGPT: endpoints, workspaces, projects, citation markers, interactive replies, canvas, file downloads, official exports |
+| [Kept, c81d59f](https://github.com/egroup-labs/kept/tree/c81d59f956fad8579f9b937ea01fb7cef2b2f2a1) | 8 Nov 2026 | Claude paging; Gemini records and turn order; Gemini and Kimi read limits |
+| [HAEVN, eae2dce](https://github.com/aiamblichus/haevn/tree/eae2dce7618c1e82f73d5f38cb72e04560c8c39a) | 9 Dec 2026 | DeepSeek history API and message branches; the HAEVN export format |
+| [deepseek-mindtrace, 1a475a8](https://github.com/Lumjiel/deepseek-mindtrace/blob/1a475a8ac1cf8b2e429159426f34df49a6c6d594/export_api.py) | 8 Nov 2026 | DeepSeek paging and older-history limits |
+| [better-deepseek, f916205](https://github.com/EdgeTypE/better-deepseek/tree/f91620501701c6b6b485709a30c3b76cc413b947) | 9 Dec 2026 | Confirms DeepSeek's endpoints and cache; token clean-up |
+| [DeepSeek Chat Exporter, 7468962](https://github.com/blueberrycongee/DeepSeek-Chat-Exporter/tree/7468962f448f29f8a291cfac959f411ece69c5b4) | 8 Nov 2026 | Reading DeepSeek's Markdown from the page's data |
+| [scrapemychats, 628e334](https://github.com/conradqh/scrapemychats/tree/628e3341a01751935ca259e5b7bba1490c779576) | 8 Nov 2026 | ChatGPT message tree and attachments; its import |
+| [ctk, dcf2c70](https://github.com/queelius/ctk/tree/dcf2c70bdfee94a3cfbaab27f87be73994e768d4) | 8 Nov 2026 | Safe walking of message trees |
+| [claude-exporter, 2f9e443](https://github.com/glebmish/claude-exporter/tree/2f9e443a2995cf2f52a63c11f6f8c38d401487e4) | 8 Nov 2026 | Claude's active branch and thinking blocks |
+| [gemini-usage, ed68b31](https://github.com/EricAndrechek/gemini-usage/tree/ed68b31576fd4511b41b9413a079b38867ed61f1) | 8 Nov 2026 | Gemini request ids, page tokens and result records |
 
-Links pin the inspected revision. All projects in this table have an MIT
-license. Some findings are existing upstream capabilities we had missed,
-rather than newly released changes.
+## What each service needs
 
-| Project and inspected revision | Findings and decision |
-|---|---|
-| [chatgpt-exporter, 8404ad9](https://github.com/pionxzh/chatgpt-exporter/tree/8404ad9c6fbee732b2c37759550fd3f02d1543f7) | Recent interactive Markdown fallback; nullable list totals; workspace headers and upload metadata. Adopted these formats. Our newer download endpoint was already aligned. |
-| [Kept, c81d59f](https://github.com/egroup-labs/kept/tree/c81d59f956fad8579f9b937ea01fb7cef2b2f2a1) | Claude offset/cursor envelopes; Gemini list cursors, response records and newest-first turns; larger Gemini/Kimi read windows. Adopted. Kimi token storage was already aligned. |
-| [HAEVN, ca8b2c0](https://github.com/aiamblichus/haevn/tree/ca8b2c050d0b309f88d096e99ef87706c1583b47) | DeepSeek history API, fragment/direct-content formats and parent IDs. Adopted API reads and branch parsing; its unpinned-only listing was insufficient by itself. |
-| [deepseek-mindtrace, 1a475a8](https://github.com/Lumjiel/deepseek-mindtrace/blob/1a475a8ac1cf8b2e429159426f34df49a6c6d594/export_api.py) | October reference for separate pinned/unpinned listings and timestamp cursors. Adopted both listings; retained cache discovery because this source reports older-history limits. |
-| [better-deepseek, 62f40d1](https://github.com/EdgeTypE/better-deepseek/tree/62f40d14c4a78a2ee93ccf81b973c1c59e3a9cd3) | October source still intercepts the same history endpoints. Confirms API/cache shapes; its prompt and network-modification features are outside our archiving scope. |
-| [DeepSeek Chat Exporter, 7468962](https://github.com/blueberrycongee/DeepSeek-Chat-Exporter/tree/7468962f448f29f8a291cfac959f411ece69c5b4) | Raw Markdown extraction remains useful; DOM/theme-specific fixes do not apply to our API reader. No selector changes needed here. |
-| [scrapemychats, 628e334](https://github.com/conradqh/scrapemychats/tree/628e3341a01751935ca259e5b7bba1490c779576) | Confirmed tree and attachment-export formats. Existing import remains compatible. Full sandbox/tool-output recovery is separate work. |
-| [ctk, dcf2c70](https://github.com/queelius/ctk/tree/dcf2c70bdfee94a3cfbaab27f87be73994e768d4) | Recent importer work reinforces separate reasoning/content handling and safe traversal. Fixed answer loss and guarded cyclic trees here. |
-| [claude-exporter, 2f9e443](https://github.com/glebmish/claude-exporter/tree/2f9e443a2995cf2f52a63c11f6f8c38d401487e4) | Confirms active lineage and separate thinking blocks. Also documents sandbox/research artifacts, which our exporter does not yet recover fully. |
-| [gemini-usage, ed68b31](https://github.com/EricAndrechek/gemini-usage/tree/ed68b31576fd4511b41b9413a079b38867ed61f1) | Confirms RPC IDs, embedded tokens, nested result records, and separate answer/thinking fields. Retained authentication and corrected decoding. |
+For every service: a repeated page cursor or a full read window is an error, never
+a complete list, and an empty or unrecognised answer never counts as a saved chat.
+Reasoning is left out of the Markdown, but an answer beside it in the same message
+is kept.
 
-No AGPL AI Studio or Gemini exporter source was studied or incorporated in
-this review. See [notices and attribution](../NOTICE.md).
+### ChatGPT
 
-## Changes made here
+- **Login:** the page's `/api/auth/session` gives a token. The page keeps giving
+  it after ChatGPT has ended the login; requests then get HTTP 401.
+- **Workspaces:** the `_account` cookie can be a key of the accounts check, an
+  account id, or `personal` (the account whose structure is `personal`). Exactly
+  one must match, otherwise the run stops before fetching anything.
+- **Lists:** totals can be null or too low, so paging goes on until a page is
+  empty.
+- **Rate limits:** a large update gets HTTP 429. `Retry-After` is honoured,
+  otherwise the waits are 15, 30, 60 and 120 seconds.
+- **Tool calls:** a message whose recipient is set and is not `all` is addressed
+  to a tool, and is left out of the Markdown.
+- **Citation markers:** replies hold private-use markers such as
+  `\ue200cite\ue202turn0search3\ue201`, described in `metadata.content_references`.
+  They become what ChatGPT shows: links, file names, entity names, or a
+  **Sources** list. A marker without a reference is removed whole.
+- **Interactive replies, drafts and canvas:** interactive replies carry their
+  Markdown in the message's metadata. Canvas edits (`canmore.*`) are replayed; a
+  rewrite of the whole document is applied once, even when it says `multiple`.
+- **Files:** `file-service://` pointers, uploads and `sandbox:/mnt/data/` files
+  from code runs. An image served as `application/octet-stream` is recognised by
+  its content.
+- **Official export:** it can be split into `conversations-000.json` and so on. A
+  chat found twice keeps its latest version. Drafts can be `:::writing` blocks.
 
-- **Visible answers:** Claude, Gemini and Kimi could mark a whole answer as
-  reasoning when both appeared in one message. Final answers now remain in
-  Markdown and `chat.json`; removed reasoning has a separate metadata flag.
-- **ChatGPT:** interactive Markdown and code-content replies work in native
-  capture and offline imports. Pagination no longer trusts nullable or
-  underestimated totals. Metadata-only uploads are downloaded, PDF extensions
-  are repaired, and selected workspaces apply to API and file metadata calls.
-- **Claude:** support offset lists, cursor envelopes and legacy direct text.
-  A cyclic parent chain cannot hang the parser.
-- **Gemini:** decode the matching `wrb.fr` result rather than assuming the
-  third transport frame. Follow list cursors, recognize current turn metadata
-  and restore chronological order. Raise the read window from 100 to 10,000
-  turns, matching Kept's reference.
-- **DeepSeek:** list pinned and unpinned server chats and supplement their
-  IDs with cached discoveries. Fetch messages only after selection and
-  unchanged checks. Handle direct content and active branches as well as
-  cached fragments. Missing IndexedDB stores no longer hang the reader or
-  create an empty database. The direct CLI command can show the login window.
-- **Kimi:** retain answers beside thinking blocks, accept string text blocks
-  and exclude tool/system messages. Raise the read window from 200 to 1,000
-  messages, matching Kept's reference.
-- **Failures:** repeated pagination cursors and exhausted read windows fail
-  visibly. Unrecognized/empty conversation responses do not create successful
-  empty archives or advance their sync records.
+### Claude
 
-Previously saved chats may need **one rebuild** to recover answers omitted
-by the old parser: normal updates skip chats whose provider timestamp has
-not changed. Use Rebuild for Claude, Gemini and Kimi in the GUI, or run
-`reclaim claude --rebuild`, `reclaim googlegemini --rebuild`, and
-`reclaim kimi --rebuild`. Archives remain local.
+- **Login:** a `sessionKey` cookie. An ended login gets HTTP 403 with
+  `account_session_invalid`. Any other 403, such as Cloudflare's, says nothing
+  about the login.
+- The page must be on claude.ai before it can send requests.
+- Lists come with an offset or a cursor. Older chats hold plain text instead of
+  content blocks.
 
-## Verification and privacy
+### Google Gemini
 
-Synthetic regressions check actual saved Markdown/JSON. A separate disposable
-Chromium suite executes page-side requests, intercepting every page request
-with synthetic responses. It checks personal/workspace headers, file metadata
-headers, DeepSeek token lookup and missing/existing IndexedDB stores.
+- **Login:** the page holds its tokens (`SNlM0e` and others) only while logged in.
+  Logged out, it stays on gemini.google.com, so the app opens Google's sign-in.
+- The answer to a request is the `wrb.fr` record with its id, not a fixed position
+  in the response. Turns come newest first. One read returns up to 10,000 turns.
 
-```bash
-python -m unittest discover -s tests -q
-python -m playwright install --only-shell chromium
-python -m unittest discover -s tests -p browser_protocols.py -v
-ruff check reclaim tests scripts flet_integration
-pyright reclaim tests scripts flet_integration
-```
+### Google AI Studio
 
-CI and release preparation run both suites. Browser tests use a fresh
-temporary context, never the user's saved profile. No upstream extension
-was installed or executed. Fixtures contain invented messages and credentials.
-Real archives, profiles, configuration and logs remain ignored and must never
-be added to a public commit or release asset.
+- **Login:** logged out, the library page goes to accounts.google.com. That
+  address contains the text `aistudio.google.com`, so only the page's host shows
+  that the login is done.
+- A chat is read by calling the page's own request again, then by capturing the
+  response while the page loads the chat, then from the page itself.
 
-## What still needs live verification
+### DeepSeek
 
-- Real provider accounts were not used. Logins, rate limits, workspaces and
-  attachment downloads need acceptance testing with the owner's local accounts.
-  Keep captured responses private.
-- DeepSeek's reported limit of roughly 100 chats per pinned category was
-  the separate pinned pass repeating its first page (see the November
-  update). A single pass listed all 105 chats of a live account. Cached IDs
-  and exact URLs remain supplements. Non-progressing pages are errors.
-- Kimi pagination beyond its read window has not been established. A
-  continuation token or full 1,000-message response is an error, rather than
-  a successful partial archive. Gemini likewise refuses a response filling
-  its 10,000-turn window.
-- Claude research artifacts, sandbox files and tool outputs; Gemini images,
-  citations and deep-research artifacts; and newer AI Studio features need
-  separate evidence and end-to-end checks. No new AI Studio RPC changes were
-  justified by the MIT sources inspected.
-- Reasoning is omitted from normalized Markdown/JSON where identifiable.
-  Optional `raw.json` retains the provider response except oversized media,
-  and can contain reasoning. See [the output contract](OUTPUT.md).
+- **Login:** a token in the page's local storage. A refused login gets HTTP 200
+  with code 40002 (no token) or 40003 (invalid or ended). These codes come from
+  other open-source clients and have not been seen live here.
+- **Lists:** one pass, pinned chats first. The cursor is the last row's own pinned
+  flag and time; a second pass for pinned chats repeats the first page forever.
+- **Missing chat:** HTTP 200 with "invalid chat session id".
+- Chats found in the page's cache add to the list, because the service may limit
+  older history.
 
-## November 2026 update
+### Kimi
 
-Every source above was compared with its default branch on 8 November.
-Eight were unchanged. Two had new commits:
+- **Addresses:** kimi.ai outside mainland China, kimi.com inside it. Both have the
+  same interface, with separate logins.
+- **Login:** a token in the page's storage, tested with a small request.
+- The last page of a list is an empty object. One read returns up to 1,000
+  messages.
 
-| Project and inspected revision | Findings and decision |
-|---|---|
-| [chatgpt-exporter, 44affd4](https://github.com/pionxzh/chatgpt-exporter/tree/44affd4d68c88f73be59f8adda521da08ba95ba0) | Inline `url`, `entity` and `image_group` markers in interactive replies; residual private-use markers; official JSON messages without a recipient. Adopted, see below. Image, ZIP and userscript changes do not apply. |
-| [better-deepseek, df0c9a1](https://github.com/EdgeTypE/better-deepseek/tree/df0c9a1867f112069cc0d6ecd26509ba8e7a8a5d) | Prompt modules, skills, web search, MCP and UI work only. No history endpoint or cache change, so nothing to adopt. |
+## Not verified, or not saved
 
-**ChatGPT citation markers.** Replies contain private-use markers such as
-`\ue200cite\ue202turn0search3\ue201`, described in
-`metadata.content_references`. The parser did not resolve them, so saved
-Markdown showed text like `citeturn0search3`. They now become what ChatGPT
-displays: web citations become links, file citations the file name,
-entities their name, hidden and interactive-only markers nothing, and a
-source footnote a **Sources** list. Unlike upstream, ordinary reply text is
-not normalized, so dashes and non-breaking spaces are kept. A `url` marker
-that holds a search reference instead of an address takes its link from
-the matching reference. Unreferenced markers are removed whole rather
-than leaving their inner text.
-
-**ChatGPT tool calls.** The October change that renders `code` content also
-rendered messages addressed to tools: web searches, code runs, plan and
-memory updates. In a local test over 42 stored ChatGPT responses, 674 of
-1,476 produced turns were such calls. A message whose recipient is set and
-is not `all` is now skipped, matching upstream. A missing recipient, as in
-some official exports, remains visible. Tool calls stay in `raw.json`.
-
-**ChatGPT workspace cookie.** A live check on 8 November found the
-`_account` cookie set to `personal`, while the accounts check keys accounts
-by account id and `default`. The exact-key lookup failed, stopping every
-listing. The cookie now matches an accounts key, an account id, or, for
-`personal`, the account whose structure is `personal`. Exactly one account
-must match; an unknown workspace still stops before any chat is fetched.
-Upstream instead falls back to sending no workspace header.
-
-**ChatGPT rate limits.** A live update of 238 chats received HTTP 429
-for its last few chats. Rate-limited requests waited only 15 seconds in
-total and then failed with the message `failed: None`. They now honor
-`Retry-After`, otherwise wait 15, 30, 60 and 120 seconds, and report
-HTTP 429. Failed chats keep their old sync record, so the next update
-retries them.
-
-**Renamed and moved chats (all providers).** A chat folder is named after
-the chat title and, for ChatGPT, its project. Renaming a chat, moving it
-into a project or renaming the project created a new folder and left the
-old one as a stale duplicate; the live update produced 23. When a chat is
-saved in a new folder, its previous folder is now retired: its Markdown,
-`chat.json` and `raw.json` are removed, media missing from the new folder
-is moved there, and identical media is removed. A folder shared with
-another chat, containing subfolders or holding conflicting media is kept.
-Sync records now store paths relative to the provider folder; older
-absolute records are rebased by the provider folder name, so a moved
-archive still resolves.
-
-**ChatGPT `--url`.** A chat fetched by URL had no project and was saved
-outside its project folder. Its project is now taken from the
-conversation's `gizmo_id`. As before, `--url` skips a chat that is already
-archived unless `--rebuild` is given.
-
-**Kimi moved to kimi.ai.** Kimi now serves accounts outside mainland
-China at kimi.ai, with Google or non-+86 phone sign-in; kimi.com shows a
-notice sending those users there. Both run the same web app and `/apiv2`
-API, and a live account kept its chat ids. The provider now defaults to
-`https://www.kimi.ai`; set `RECLAIM_KIMI_URL=https://www.kimi.com` for a
-mainland account. The site stores its token separately, so the first run
-asks for a new login. The last listing page is now `{}`, because protobuf
-JSON omits empty fields; it ends the listing instead of failing it.
-Re-parsing 80 previously saved Kimi responses found no missing answers.
-
-**DeepSeek listing.** The listing cursor is the last row's position,
-`(pinned, updated_at)`, in a list sorted pinned-first. The October code ran
-a second pass with `pinned=true`; for an unpinned time that request
-restarts the unpinned section, so it returned the same 100 chats with
-`has_more` forever and every live run failed. The provider now makes one
-pass starting at `pinned=true` and takes each cursor's pinned flag from the
-last row. Re-parsing 100 previously saved responses found no missing answers.
-
-**Google sign-in (AI Studio and Gemini).** Login completion was detected
-with the glob `**/aistudio.google.com/**`, which also matches Google's
-account chooser because its address carries `?continue=https://aistudio…`.
-An expired session therefore reported "Logged in!" at once, and requests
-then failed with HTTP 401. Completion now requires the page's own host.
-
-**Claude with a saved session.** The provider opened claude.ai only when
-the session cookie was missing. With a saved session the page stayed on
-`about:blank`, and every page-side request failed with `Failed to fetch`;
-only runs that needed a login worked. It now opens claude.ai whenever the
-page is elsewhere, which also covers `reclaim all`. A live account listed
-its chat organization; its API-console organization has no chats (HTTP 403).
-
-ChatGPT archives saved before this change need **one rebuild** to remove
-the markers: `reclaim chatgpt --rebuild`, or Rebuild in the GUI.
+- **DeepSeek and Kimi** have not been checked live since the new login check (28
+  December 2026), because the network used then blocks both.
+- **Kimi** chats beyond 1,000 messages, and **Gemini** chats beyond 10,000 turns,
+  stop with an error instead of being saved in part.
+- **Not saved:** Claude research artifacts, sandbox files and tool output; Gemini
+  images, citations and research reports.
+- **Chats saved before November 2026** can miss answers (Claude, Gemini, Kimi) or
+  show citation markers (ChatGPT). **Re-download all chats…** repairs them.
 
 ## Weekly check
 
-`scripts/upstream_watch.py` compares every project linked above with the
-revision last reviewed here, and the weekly workflow
-`.github/workflows/upstream-watch.yml` opens or updates one issue, "Upstream
-changes to review", when a project has new commits. Record each review below
-with a link pinned to the reviewed revision; the latest link of a project
-counts. The same issue lists runtime dependencies with a newer minor or major
-release than `uv.lock` installs: Flet at once, since it is upgraded by hand
-(see [GUI.md](GUI.md)), and Playwright only when Dependabot's monthly update
-is more than 45 days late. When nothing is left to review, the issue is closed
-with a note. Scheduled runs check out `develop`, so reviews and updates count
-as soon as they are merged there; a manual run uses the branch it is started
-on.
+`scripts/upstream_watch.py` compares every project linked above with its reviewed
+revision. The weekly workflow opens or updates one issue, "Upstream changes to
+review", when a project has new commits. It also lists newer Flet releases at once
+([upgraded by hand](GUI.md#flet)) and newer Playwright releases once Dependabot is
+more than 45 days late. When nothing is left to review, it closes the issue.
 
-**9 November 2026.** The first run found three new commits in
-[chatgpt-exporter, 023cf2b](https://github.com/pionxzh/chatgpt-exporter/tree/023cf2b1ece2d41d9be326c026f7ae6ae10c9ae5).
-Adopted for `reclaim import chatgpt`: an official export split across
-`conversations-000.json`, `conversations-001.json` and so on is read from the
-export folder or ZIP, a conversation found twice keeps its latest version,
-and thinking preambles are left out (the export drops their flag and the
-message recipient, so a reply directly followed by a reasoning step counts as
-one). Scheduled-task runs stay separate replies here already, since the
-parser never merges consecutive replies.
-
-**26 November 2026.** Reviewed the remaining upstream changes since the
-November update:
-
-| Project and inspected revision | Findings and decision |
-|---|---|
-| [chatgpt-exporter, 9364915](https://github.com/pionxzh/chatgpt-exporter/tree/9364915555528d0ec2a1c70c22dc207e3c1f2078) | Canvas documents and versioned edits (`canmore.*`, both `text` and `code` tool calls), and `writing_block` drafts in interactive replies. Adopted both into native downloads and official imports. One deliberate difference: a whole-document rewrite (`.*` and similar patterns) is applied once even when the call sets `multiple`, because a repeated regex search also matches the empty text at the end and would show the new document twice. Userscript/screenshot changes do not apply. |
-| [HAEVN, e09c97d](https://github.com/aiamblichus/haevn/tree/e09c97de056ec1234debeba89570294cc8ec42f1) | CLI/extension fragment recovery, rough `date:` frontmatter, model metadata, AI Studio picker selector, UI, and documentation work; HAEVN Markdown import and DeepSeek API reader remain compatible. Aligned `reclaim export haevn-md` source names for native `claude`, `googlegemini`, and `kimi`. |
-| [better-deepseek, bf0aba3](https://github.com/EdgeTypE/better-deepseek/tree/bf0aba32d452f84d43b46a4d6ecd6c22f6d26ac8) | Defensive bearer-token normalization in page requests; rest is UI cards, announcement panel, and system-prompt scheduling. Adopted token prefix cleanup in DeepSeek page fetches. |
-
-**28 November 2026.** [chatgpt-exporter, 0cf6b87](https://github.com/pionxzh/chatgpt-exporter/tree/0cf6b876619f38a05e5e0fa6d1cb4ed05b35827d)
-found that official ChatGPT exports store some drafts as `:::writing` directives
-without widget metadata. The official import now renders those drafts using
-the same subject and body formatting as interactive drafts. The userscript's
-folder export and release changes are specific to its browser interface.
-
-**9 December 2026.** Reviewed upstream updates since 28 November:
-
-| Project and inspected revision | Findings and decision |
-|---|---|
-| [chatgpt-exporter, 8a79b85](https://github.com/pionxzh/chatgpt-exporter/tree/8a79b8509a157a28fc7094cd3400de62ba5658ac) | Pinned-project listings, `file-service://` pointers, uploaded files, missed-file reporting, and skipping `context_stuff` tool messages were already handled here. Adopted three additions: resolving interactive `AsyncImage` carousels (`image_group` markers backed by `model_dil_v2.appData.opGenui.componentResults`), sniffing image bytes when downloads report `application/octet-stream`, and downloading code-interpreter `sandbox:/mnt/data/...` images and files via `/backend-api/conversation/<id>/interpreter/download`. Locale/RTL, HTML, and userscript UI changes do not apply. |
-| [HAEVN, eae2dce](https://github.com/aiamblichus/haevn/tree/eae2dce7618c1e82f73d5f38cb72e04560c8c39a) | Extension viewer (LaTeX, folding), Starmap similarity search, OpenRouter import, CLI packaging, and a Claude Code attachment-chain fix that `providers/claudecode.py` already handles. No code changes needed. |
-| [better-deepseek, f916205](https://github.com/EdgeTypE/better-deepseek/tree/f91620501701c6b6b485709a30c3b76cc413b947) | Telemetry alignment, auto-send pause/timing, and extension UI tests only. No DeepSeek history API changes; nothing to adopt. |
-
-## Runtime and bot updates
-
-Playwright uses a version range rather than vendored provider code. The
-November checks ran with Playwright 1.64.1 and Chrome 157. Flet remains an
-optional pinned GUI dependency. Dependabot's Flet 1.0.5 and Actions
-major-version updates were merged into `develop` after their checks passed.
-Flet was upgraded to 1.1.3 on 26 November 2026 (including Flet #7067 for signed
-Windows `flet pack` bundles).
+To record a review, change the project's link and date in the table, and add what
+was learned to the service's section. The link must hold the full commit id. The
+check reads `develop`, so it counts once merged there.

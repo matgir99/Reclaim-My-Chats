@@ -23,8 +23,8 @@ copied verbatim unless explicitly stated below.
 | [EdgeTypE/better-deepseek](https://github.com/EdgeTypE/better-deepseek) | Confirmation of current DeepSeek history endpoints and cache format | MIT |
 | [lobehub/lobe-icons](https://github.com/lobehub/lobe-icons) | Provider brand vector icons rasterized into `reclaim/gui/icons.py` (carries LobeHub's MIT copyright and permission notice) | MIT |
 
-The [provider compatibility review](docs/UPSTREAM_REVIEW.md) pins the inspected
-upstream revisions and records adopted changes and remaining limits.
+[Web services: sources and formats](docs/UPSTREAM_REVIEW.md) pins the reviewed
+revisions and records what each service needs and what is still unverified.
 
 If we ever copy code (rather than ideas) from any MIT project above, the
 relevant file(s) will carry that project's copyright notice and license text

@@ -672,7 +672,7 @@ class TestReplaceOlderCopies(_TempDatabase):
         self.assertTrue(old.is_dir())
         (warning,) = [e for e in events if e.kind == 'warning']
         self.assertIn('kept 1 older copy', warning.message)
-        self.assertIn('Tidy duplicates', warning.message)
+        self.assertIn('Duplicate copies', warning.message)
 
 
 class TestUpdateReport(_TempDatabase):

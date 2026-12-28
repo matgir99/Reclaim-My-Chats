@@ -1,155 +1,172 @@
-# Maintaining this hobby project
+# Maintaining
 
-## Normal work
+How to work on the project, check it, release it and keep it up to date.
 
-1. Work on `develop`, or merge a small feature branch into it.
-2. Push and read the checks under **Actions**. Green means the configured
-   checks passed; it does not prove every provider still works live.
-3. Open a `develop` → `main` PR when ready to release. Wait for the checks,
-   inspect the changes, and merge it. You can merge your own PR.
-4. Wait for **Release** to finish. It chooses the next patch version and
-   publishes the downloads. You do not need to edit a version or create a tag.
-5. Bring the release merge commit from `main` back into `develop` before the next release, so histories stay synchronized. Use a normal merge or a verified fast-forward as appropriate.
-6. Delete merged feature branches locally and on GitHub (or enable **Automatically delete head branches** in the repository's GitHub Settings under **General**).
+## Day to day
 
-All changes, including contributor and Dependabot updates, must reach `main` through a PR from this repository's `develop` branch. Target `develop` for ordinary contributor and Dependabot version-update PRs. GitHub may open Dependabot security updates against the default branch (`main`) even when version updates target `develop`; retarget those security PRs to `develop` before merging them. Never bypass this policy for routine changes.
-Every merge to `main`, including a documentation change, currently triggers
-a release. A manual release button is an optional future preference.
+1. Branch off `develop`, push, and open a small PR into `develop`. Contributor
+   and Dependabot PRs go there too.
+2. Wait for the checks. Green means they passed, not that every service still
+   works live.
+3. Merge, then delete the branch locally and on GitHub (or turn on
+   **Automatically delete head branches** in the repository settings).
+4. To publish, follow [Release](#release).
 
-## Setting up another development computer
+`develop` is where work comes together; `main` holds released code and is the
+default branch. Everything reaches `main` through a PR from this repository's
+`develop`, and CI refuses any other source. GitHub may open Dependabot security
+PRs against `main`: retarget them to `develop`.
 
-1. Clone the repository and check out `develop`:
-   ```bash
-   git clone https://github.com/matgir99/Reclaim-My-Chats.git
-   cd Reclaim-My-Chats
-   git checkout develop
-   ```
-2. Install the pinned environment and the isolated Chromium test shell:
-   ```bash
-   uv sync --extra gui-test
-   .venv/bin/python -m playwright install --only-shell chromium
-   ```
-3. Connect untracked local state without committing it: `.reclaim.json`, `.playwright-profile/`, `chats/`, `logs/`, and `docs/status_and_plan/` are gitignored. Point the `archive` setting in `.reclaim.json` or a local `chats` symlink at your synced database folder. `RECLAIM_HOME` points to the application-data folder, whose default database is its `chats` subfolder. Either sign in to providers again or privately copy `.playwright-profile/` from your previous machine.
-4. Run the checks matching CI before branching or editing:
-   ```bash
-   .venv/bin/python -W error::ResourceWarning -m unittest discover -s tests -q
-   .venv/bin/python -m unittest discover -s tests -p browser_protocols.py
-   .venv/bin/ruff check reclaim tests scripts flet_integration
-   pyright --pythonpath .venv/bin/python reclaim tests scripts flet_integration
-   ```
+## Set up a development computer
 
-## Branch rules
+```bash
+git clone https://github.com/matgir99/Reclaim-My-Chats.git
+cd Reclaim-My-Chats
+git checkout develop
+uv sync --extra gui-test          # the exact versions in uv.lock
+.venv/bin/python -m playwright install --only-shell chromium
+.venv/bin/reclaim gui
+```
 
-In the existing `main` ruleset, disable **Require code quality results** if the separate GitHub Code Quality service is unavailable; keep CodeQL scanning and the project's own CI checks. Require **Quality and Python package** and
-**Device integration (Linux)**. Keep the required approving-review count at
-zero. Keep force pushes and branch deletion blocked. Desktop checks only run
-for packaging changes, so requiring them for every PR would block other PRs.
+On Windows the programs are in `.venv\Scripts\`.
 
-Administrator bypass is an emergency escape hatch. The recommended compromise
-is to change the administrator entry from **Always allow** to **For pull
-requests only**. This preserves intentional emergency merges while requiring
-a PR record and preventing direct pushes through that bypass. Normally wait
-for checks even when bypass is available.
+These stay on each computer and are ignored by Git: `.reclaim.json`,
+`.playwright-profile/`, `chats/`, `logs/` and `docs/status_and_plan/`. To use an
+existing database, set `archive` in `.reclaim.json` or link `chats` to it (see
+[several computers](OUTPUT.md#several-computers-and-synced-folders)). Log in to
+each service again rather than copying the login data folder. For any test that
+writes, point `RECLAIM_HOME` at a temporary folder.
 
-This is a personal repository: you are its owner and invited collaborators
-have write access. Separate administrator and maintain roles become relevant
-if you later transfer it to an organization. An administrator-role bypass
-would then cover every administrator. Give contributors write or maintain
-access unless they need to manage settings, and reconsider the broad bypass
-before granting administrator access. Administrators can change the rules.
+## Checks
+
+The first four are what CI runs on every PR:
+
+```bash
+.venv/bin/python -m unittest discover -s tests -q
+.venv/bin/python -m unittest discover -s tests -p browser_protocols.py
+.venv/bin/ruff check reclaim tests scripts flet_integration
+pyright --pythonpath .venv/bin/python reclaim tests scripts flet_integration
+```
+
+- The browser tests answer every page request with made-up responses, in a
+  temporary browser profile.
+- Use `unittest`, not `pytest`: pytest collects `flet_integration/`, which needs
+  Flutter and a display.
+- `flet test linux flet_integration --tests-dir tests --yes` runs the window's
+  device tests. It needs [Flet's Linux build tools](https://flet.dev/docs/publish/linux/).
+- `python scripts/pack_desktop.py --version 0.0.0` builds the desktop app for
+  this system, and `python scripts/smoke_desktop.py --version 0.0.0 dist/release/*`
+  starts it in isolation. A Windows installer needs Inno Setup.
+- After changing dependencies in `pyproject.toml`, run `uv lock` and commit both.
+
+Occasional checks, not part of CI:
+
+```bash
+uvx radon cc -s -n D reclaim                       # the most complex functions
+uvx vulture reclaim scripts --min-confidence 60    # unused code (framework hooks are false alarms)
+uvx pip-audit --path .venv/lib/python3.*/site-packages   # known vulnerabilities
+uv run --no-sync --with coverage coverage run --source=reclaim -m unittest discover -s tests
+```
+
+**Complexity.** ruff refuses a function whose complexity passes 12. Split it into
+named steps rather than raising the limit. When changing a parser that has no
+fixture for every shape it accepts, compare the old and new versions on many
+generated inputs first.
+
+**Fixtures from real responses.** `reclaim capture` saves a response with the
+chat's text replaced. Put it in `tests/fixtures/` and read it with
+`capture.load(path)`. Open the file before committing: numbers, dates and field
+names are kept, so check that nothing private is left.
+
+## Release
+
+1. Check that the PRs in `develop` passed, and that the latest weekly **Platform
+   tests** run on `develop` passed (or start one by hand under **Actions**).
+2. Check every service live from `develop`: `reclaim doctor --live`, or **Help &
+   Diagnostics → Test active connections**. Each must log in and list its chats.
+   CI cannot do this, because it has no accounts.
+3. Open a PR from `develop` to `main`, tick the live check in its checklist, and
+   merge it once the checks pass.
+4. Wait for the **Release** workflow. It picks the next patch version, so there
+   is no version to edit and no tag to make.
+5. Merge `main` back into `develop`.
+
+One release at a time: wait for one to finish before merging the next.
+
+**When it releases.** Only when something in the packages changed since the last
+release (`scripts/ci_changes.py` has the list), so merging documentation alone
+releases nothing. To release anyway, run the workflow by hand on `main`.
+
+**What it does.** It builds and tests the Python wheel; builds the desktop apps
+on Linux (Ubuntu 22.04, glibc 2.35), Windows and macOS (both processors) and
+starts each one; runs the device tests and the unit tests on all three systems.
+Only then does it create checksums, build attestations, the tag and the GitHub
+Release.
+
+**When it fails.** Rerun it at the same commit: it reuses the tag and continues
+an unfinished draft. Published downloads are never replaced. Temporary files last
+three days; after that, rerun all jobs. If `main` has moved on, start the workflow
+by hand on the current commit.
+
+**PyPI is switched off.** To turn it on, register a Trusted Publisher on pypi.org
+for `reclaimmychats` (workflow `release.yml`, no environment) and set the
+repository variable `PYPI_PUBLISH` to `true`.
+
+## Rules on `main`
+
+The ruleset requires a PR (no approvals, as this is a one-person project) and
+blocks force pushes and deletion. It does **not** require the checks to pass, so
+wait for them yourself. To enforce them, add **Quality and Python package** and
+**Device integration (Linux)** as required checks; a skipped job counts as
+passed. Do not require a workflow that runs only for some paths, such as Desktop
+packaging: other PRs would wait for it forever.
 
 ## Dependency updates
 
 Every build installs the exact versions in `uv.lock`, so a dependency only
 changes through a reviewed PR. Dependabot proposes updates monthly (Python
-packages in one group, GitHub Actions in another), and security fixes when
-they appear. Take updates little and often: `develop` is not what users
-download, and nothing reaches them until a release, which needs the live
-check. Sort each update by how well the checks can judge it:
+packages in one group, GitHub Actions in another) and security fixes when they
+appear. Sort each one by how well the checks can judge it:
 
 | Lane | Updates | Handling |
 |:--|:--|:--|
 | Automatic | Check and build tools: ruff, pyright, build, PyInstaller | Merge into `develop` when every check passes. |
-| Checked at release | Playwright, Flet patch releases, GitHub Actions, and the packages `uv.lock` pulls in for them | Merge into `develop` when every check passes. The live check before the next release covers provider logins, and the release run covers actions used only there. |
+| Checked at release | Playwright, Flet patch releases, GitHub Actions, and the packages `uv.lock` pulls in for them | Merge into `develop` when every check passes. The live check before the next release covers logins, and the release run covers actions used only there. |
 | Deliberate | Flet minor or major versions, and any update whose release notes list breaking changes that affect this project, or that needs code changes | An upgrade PR that moves every pin together and checks the window, for the owner to approve. |
 
 Security updates come first, whatever their lane. Before merging, read the
-release notes, and make sure the checks ran on the update merged with the
-current `develop` (`gh pr update-branch`, or the four checks locally in a
-throwaway environment). Close a PR that should not be merged, with a comment
-saying why. Flet is pinned in two projects: a Dependabot PR that moves only
-one fails `tests/test_flet_pins.py` until the other is updated in the same
-PR. Dependabot does not reliably offer Flet's minor or major releases; the
-weekly upstream watch reports them (see [UPSTREAM_REVIEW.md](UPSTREAM_REVIEW.md#weekly-check)).
+release notes and make sure the checks ran on the update merged with the current
+`develop` (`gh pr update-branch`, or the four checks in a throwaway environment).
+Close a PR that should not be merged, with a comment saying why.
 
-## Code health
+Flet is pinned in two projects, and `tests/test_flet_pins.py` fails until both
+match. Dependabot does not watch `flet_integration/` or reliably offer Flet's
+minor and major releases; the [weekly check](UPSTREAM_REVIEW.md#weekly-check)
+reports those.
 
-CI runs `ruff` and `pyright` (see the commands in the README). Besides
-errors and likely bugs, the ruff rules in `pyproject.toml` flag code that
-has a simpler form, and a function whose complexity passes 12 (each branch,
-loop and condition adds one). Split such a function into named steps rather
-than raising the limit; a provider parser usually splits into "what one row
-or turn looks like" and the loop over them.
-
-When changing a parser without a test fixture for every shape it accepts,
-compare the old and the new version on many generated inputs before
-committing; offline fixtures only cover the shapes already seen.
-
-A capture file (`core/capture.py`) is a real response with the chat's text
-replaced. To turn one into a test, put it in `tests/fixtures/` and read it
-with `capture.load(path)`: each `responses[i].text` is the body as the
-provider code reads it. Open the file before committing it: numbers, dates
-and field names are kept, so check that nothing private is left.
-
-Occasional checks, not part of CI:
-
-```bash
-uvx radon cc -s -n D reclaim                  # the most complex functions
-uvx vulture reclaim scripts --min-confidence 60   # unused code (framework hooks are false alarms)
-uvx pip-audit --path .venv/lib/python3.*/site-packages   # known vulnerabilities
-```
-
-## Free automation and reports
-
-The workflows use standard GitHub-hosted runners, which are free for public
-repositories. Temporary release artifacts expire after three days. Packaging
-PR checks keep no uploaded binaries. Actual release downloads remain available.
-
-Review **Billing → Budgets and alerts** in your own account. For no paid
-Actions usage, use a $0 Actions budget with **Stop usage when budget limit is
-reached** enabled. An alert-only budget does not stop spending. Optional AI
-features have their own usage rules; these workflows require no AI subscription.
-In particular, **AI Scan for pull requests** is a separate metered feature,
-including on public repositories. Leave it disabled for a setup with no AI
-spending. CodeQL does not require AI Scan.
-
-What runs when (meant to use about a third of the 2,000 job-minutes a month
-the workflows used in November 2026):
+## Workflows
 
 | Workflow | Runs |
 |:--|:--|
-| CI | Every PR, whatever its base, so a PR stacked on another PR's branch is checked too; not again on the merge into `develop` |
-| Flet GUI tests | PRs that change the window, the Flet pin or the device tests (otherwise the job is skipped); manual runs; every release |
-| Desktop packaging | PRs that change packaging: Linux only. Manual runs and every release: all four builds |
-| Platform tests | Unit tests on Windows, macOS, and Linux with Python 3.13: weekly on `develop`, manual runs, every release |
-| CodeQL | Weekly, on `main`, and manual runs |
-| Release | Merges into `main` that change the packages, and manual runs |
+| CI | Every PR, whatever its base; not again after the merge into `develop` |
+| Flet GUI tests | PRs that change the window, the Flet pin or the device tests (otherwise the job is skipped); every release |
+| Desktop packaging | PRs that change packaging: Linux only. Every release: all systems |
+| Platform tests | Windows, macOS, and Linux with Python 3.13: weekly on `develop`, every release |
+| CodeQL | Weekly, and on `main` |
+| Release | Merges into `main` that change the packages |
 | Upstream watch | Weekly |
 
-Every action is pinned to a commit SHA with its version in a comment;
-Dependabot's monthly Actions update changes both.
+All of them can also be started by hand. Every action is pinned to a commit SHA
+with its version in a comment. A new file under `.github/` needs its own line in
+`.gitignore`, which ignores everything there that is not listed.
 
-Dependabot checks Python and Actions dependencies monthly and groups updates.
-It does not watch `flet_integration/`: that project's Flet pin follows the
-app's (see [GUI.md](GUI.md)).
-Security updates are separate and may arrive earlier, sometimes as PRs against `main` that must be retargeted to `develop`. CodeQL scans Python and
-workflow code. Read alerts in **Security and quality**; a completed scan does
-not mean there are no findings. Review bot PRs before merging them.
+The runners are free for public repositories. To rule out paid use, set a $0
+Actions budget with **Stop usage when budget limit is reached**, and leave **AI
+Scan for pull requests** off: it is billed separately.
 
-Bug and feature forms live under **Issues → New issue**. Use **Discussions**
-for questions. Ask for a small reproducible example and redacted logs; never
-request real conversation archives or browser profiles. Private vulnerability
-reporting and the [security policy](../SECURITY.md) cover security reports.
+## Issues
 
-There is no guaranteed response time or obligation to implement every request.
-You do not need an automatic issue-closing or AI triage bot for a small project.
+Bugs and ideas go under **Issues**, questions under **Discussions**. Ask for a
+small reproducible example and redacted logs, never for real chats or browser
+profiles. Security reports follow the [security policy](../SECURITY.md). There is
+no guaranteed response time.

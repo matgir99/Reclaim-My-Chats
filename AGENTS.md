@@ -4,17 +4,18 @@ Reclaim My Chats saves conversations from ChatGPT, Claude, Google Gemini, Google
 
 Read in this order:
 
-1. [`docs/ROADMAP.md`](docs/ROADMAP.md) — active plan (Phase 6), what is done, and what was decided not to build.
+1. [`docs/ROADMAP.md`](docs/ROADMAP.md) — what is planned next, and what was decided not to build.
 2. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — how the engine, controller, providers, and UI fit together.
-3. [`README.md`](README.md) — user-facing commands, installation, and settings.
-4. [`docs/OUTPUT.md`](docs/OUTPUT.md) — database layout that users' saved chats depend on.
-5. [`docs/MAINTAINING.md`](docs/MAINTAINING.md) and [`docs/RELEASING.md`](docs/RELEASING.md) — branches, checks, fixtures, and releases.
-6. [`docs/GUI.md`](docs/GUI.md) — the desktop window and its tests.
-7. [`docs/UPSTREAM_REVIEW.md`](docs/UPSTREAM_REVIEW.md) — the web providers' upstream reference projects and reviews; [`docs/FORMATS.md`](docs/FORMATS.md) — Antigravity's, Claude Code's and Codex's file formats.
-8. [`docs/CLI.md`](docs/CLI.md) — CLI contract and offline modes.
-9. [`docs/ASSESSMENT.md`](docs/ASSESSMENT.md) — the November 2026 engineering assessment behind the roadmap's Phase 6.
+3. [`README.md`](README.md) — installation, what is saved, and every setting.
+4. [`docs/OUTPUT.md`](docs/OUTPUT.md) — database layout that users' saved chats depend on, and databases shared by several computers.
+5. [`docs/MAINTAINING.md`](docs/MAINTAINING.md) — setup, branches, checks, fixtures, releases, and dependency updates.
+6. [`docs/GUI.md`](docs/GUI.md) — the desktop window and how to check a layout change.
+7. [`docs/UPSTREAM_REVIEW.md`](docs/UPSTREAM_REVIEW.md) — what each web service needs, and the reference projects reviewed for it; [`docs/FORMATS.md`](docs/FORMATS.md) — Antigravity's, Claude Code's and Codex's file formats.
+8. [`docs/CLI.md`](docs/CLI.md) — every command and option.
 
-If local files exist in `docs/status_and_plan/` from August 2026 (`v3.0.0`), they are out of date; do not plan from them. A current local `docs/status_and_plan/HANDOVER.md` (when present) tracks local handover state and stays gitignored.
+A local `docs/status_and_plan/HANDOVER.md`, when present, holds the current state and the next steps. It names personal folders, so it stays gitignored. Keep it short: finished work belongs in the document it affects, and history in Git.
+
+**Each fact has one home.** Before adding to a document, look for where the subject already is and change it there; elsewhere, link to it. Update the documents in the same PR as the code.
 
 ## Rules
 
@@ -27,7 +28,7 @@ If local files exist in `docs/status_and_plan/` from August 2026 (`v3.0.0`), the
 
 ## Environment and safety
 
-- Run Python commands from the project `.venv` (`.venv/bin/python`, `.venv/bin/reclaim`). Ignore any stale global `~/.local/bin/reclaim` install.
+- Run Python commands from the project `.venv` (`.venv/bin/python`, `.venv/bin/reclaim`; on Windows `.venv/Scripts/`). Ignore any stale global `~/.local/bin/reclaim` install.
 - Treat `chats/` and `.playwright-profile/` in a local checkout as live user data: use them only for read-only commands (`reclaim status`, `reclaim doctor`, `--dry-run`, `--list`) unless the owner asks for more, and point `RECLAIM_HOME` at a temporary directory for any write experiment.
 - Live provider runs (`reclaim <provider>`, `reclaim all`, `reclaim doctor --live`, `reclaim capture`) launch Chrome and may wait for logins; only run them with the owner present.
 - `reclaim antigravity`, `reclaim claudecode` and `reclaim codex` open no browser but read the owner's own files: Antigravity conversations in `~/.gemini/antigravity`, Claude Code sessions in `~/.claude/projects`, Codex threads in `~/.codex`. Treat those folders as live user data: never write to them, and send any test run's output to a temporary `RECLAIM_HOME` (or point `RECLAIM_ANTIGRAVITY_DIR`, `RECLAIM_CLAUDE_CODE_DIR` or `RECLAIM_CODEX_DIR` at a copy). An agent working here is itself writing a Claude Code or Codex session, so that session's file changes while you read it.
