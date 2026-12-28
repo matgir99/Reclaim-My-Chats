@@ -11,8 +11,9 @@ with every deploy, so they are re-extracted each run.
 Shapes per MIT references Kept and EricAndrechek/gemini-usage;
 see docs/UPSTREAM_REVIEW.md. Field positions WILL
 drift — parsers here are defensive (documented candidate paths + a
-recursive fallback) and live recon must confirm. Generated/uploaded
-images and citations are v1 gaps (documented below).
+recursive fallback) and live recon must confirm. Images and the blocks an
+answer inserts (step lists, places, web images) are read by gemini_blocks.py.
+Citations (candidate[2]) are not saved.
 """
 
 from __future__ import annotations
@@ -20,11 +21,16 @@ from __future__ import annotations
 import contextlib
 import re
 import time
+from dataclasses import replace
+from pathlib import PurePath
 from types import SimpleNamespace
 
 from ..core import browser, engine, retry
 from ..core.batchexecute import build_f_req, decode_response, error_message
-from ..core.model import Chat, Turn
+from ..core.events import emit
+from ..core.model import Attachment, Chat, Turn
+from ..core.writer import img_ext, sanitize_filename
+from . import gemini_blocks
 
 APP_URL = 'https://gemini.google.com/app'
 SIGN_IN_URL = ('https://accounts.google.com/ServiceLogin'
@@ -36,6 +42,8 @@ LIST_RPC = 'MaZiqc'
 LIST_PAGE_SIZE = 100
 READ_RPC = 'hNvQHb'
 MAX_TURNS = 10000  # upstream-supported window; refuse a response that fills it
+_GONE = ('HTTP 404', 'HTTP 410')
+_IMAGE_NAME = re.compile(r'\.(png|jpe?g|gif|webp|heic|bmp)$', re.IGNORECASE)
 
 RPC_JS = """window.__ggRpc = async function(a) {
     const form = new URLSearchParams();
@@ -237,21 +245,24 @@ def _oldest_first(rows: list) -> list:
 
 def _turn_entries(turn: list) -> list[dict]:
     """A turn's user prompt and the model's answer (its first candidate)."""
-    user_text = _unwrap(turn[2][0]) if isinstance(turn[2], list) and turn[2] else ''
+    prompt = turn[2][0] if isinstance(turn[2], list) and turn[2] else None
+    user_text, user_files = _unwrap(prompt), gemini_blocks.uploaded(prompt)
     answers = turn[3]
     candidate = (answers[0][0] if isinstance(answers, list) and answers
                  and isinstance(answers[0], list) and answers[0] else None)
-    model_text, thought = '', False
+    answer, thought = gemini_blocks.Inserted(''), False
     if isinstance(candidate, list):
-        model_text = _unwrap(candidate[1]) if len(candidate) > 1 else ''
+        answer = gemini_blocks.insert(
+            _unwrap(candidate[1]) if len(candidate) > 1 else '', candidate)
         # the thoughts section: candidate[37], in some captures turn[37]
         thought = bool(candidate[37]) if len(candidate) > 37 else (
             len(turn) > 37 and bool(turn[37]))
     entries = []
-    if user_text.strip():
-        entries.append({'role': 'user', 'text': user_text, 'thought': False})
-    if model_text.strip():
-        entries.append({'role': 'model', 'text': model_text,
+    if user_text.strip() or user_files:
+        entries.append({'role': 'user', 'text': user_text, 'thought': False,
+                        'files': user_files})
+    if answer.text.strip() or answer.pictures:
+        entries.append({'role': 'model', 'text': answer.text, 'files': answer.pictures,
                         'thought': False, 'had_thoughts': thought})
     elif thought:
         entries.append({'role': 'model', 'text': '', 'thought': True})
@@ -259,13 +270,13 @@ def _turn_entries(turn: list) -> list[dict]:
 
 
 def parse_read(data) -> list[dict]:
-    """hNvQHb result -> [{role, text, thought}] pairs.
+    """hNvQHb result -> [{role, text, thought, files}] pairs.
 
     Turn shape (per research): turn[2] = user prompt section with text at
     [0]; turn[3] = [[candidate, ...]] with text at candidate[1] and the
     thoughts section at candidate[37] (thinking models). Texts may be
-    list-wrapped (['...']); unwrapped defensively. Citations
-    (candidate[2]) and generated/uploaded images are v1 gaps.
+    list-wrapped (['...']); unwrapped defensively. `files` are the images
+    and other files to download (gemini_blocks.Picture).
     """
     out = []
     for turn in _oldest_first(_find_rows(data, want_user=True)):
@@ -274,11 +285,77 @@ def parse_read(data) -> list[dict]:
     return out
 
 
+def _download(page, file: gemini_blocks.Picture) -> tuple[bytes, str]:
+    """A file's bytes, or b'' and what went wrong. Asks Google's servers only."""
+    if not gemini_blocks.is_google_file(file.url):
+        return b'', 'Gemini gave no address for it' if not file.url else 'unknown address'
+    try:
+        resp = retry.fetch_binary(page, file.url, timeout=60000)
+        body = resp.body() if resp.status == 200 else b''
+    except Exception as exc:
+        return b'', str(exc) or type(exc).__name__
+    if not body:
+        return b'', f'HTTP {resp.status}' if resp.status != 200 else 'empty'
+    if not gemini_blocks.is_google_file(resp.url) or (
+            resp.headers.get('content-type', '').startswith('text/html')
+            and not file.name.lower().endswith(('.html', '.htm'))):
+        return b'', 'a web page came instead of the file'
+    return body, ''
+
+
+def _attachment(page, file: gemini_blocks.Picture, chat_url: str) -> Attachment:
+    """A chat's image or uploaded file. One that cannot be downloaded is kept
+    as a link, and the next update tries again (`engine.missed`) unless Google
+    says it is gone, as it does for press photos after some time."""
+    body, problem = _download(page, file) if page else (b'', '')
+    is_image = file.is_image or bool(_IMAGE_NAME.search(file.name))
+    if not body:
+        if problem in _GONE:
+            emit(None, 'warning', PROVIDER, message=(
+                f'Google no longer has {file.name} ({problem}), so the chat was saved without it'))
+        elif problem:
+            engine.missed(PROVIDER, f'file {file.name} ({problem})')
+        return Attachment(filename=file.name, kind='image' if is_image else 'document',
+                          source_url=file.page or chat_url, description=file.name)
+    name, extension = file.name, img_ext(body)
+    if extension != '.bin' and not _IMAGE_NAME.search(name):
+        name, is_image = f'{name}{extension}', True
+    return Attachment(filename=name, kind='image' if is_image else 'document', data=body)
+
+
+def _with_file_names(parsed: list[dict]) -> list[dict]:
+    """The entries with each file's name as it will be saved. The writer keeps
+    80 characters, so a longer name is cut before its extension. A web image is
+    named after its caption; a repeated caption gets a number here, so that an
+    image never takes the name of one that Google no longer has."""
+    taken: set[str] = set()
+
+    def named(file: gemini_blocks.Picture) -> gemini_blocks.Picture:
+        if not file.is_image:
+            ending = PurePath(file.name).suffix
+            if len(ending) > 12:  # a sentence after a dot, not an extension
+                ending = ''
+            stem = file.name.removesuffix(ending)
+            return replace(file, name=stem[:80 - len(ending)] + ending)
+        caption, number = file.name[:65].strip(), 1
+        name = caption
+        while sanitize_filename(name).casefold() in taken:
+            number += 1
+            name = f'{caption} {number}'
+        taken.add(sanitize_filename(name).casefold())
+        return replace(file, name=name)
+    return [{**entry, 'files': [named(file) for file in entry.get('files', [])]}
+            for entry in parsed]
+
+
 def read_to_chat(parsed: list[dict], chat_id: str, source_url: str,
-                 title: str = '') -> Chat:
+                 title: str = '', page=None) -> Chat:
+    """The chat, with its files downloaded through `page` (links without one)."""
     turns = [Turn(role=e['role'], text=e['text'], thought=e['thought'],
-                  had_thoughts=e.get('had_thoughts', False))
-             for e in parsed]
+                  had_thoughts=e.get('had_thoughts', False),
+                  attachments=[_attachment(page, file, source_url)
+                               for file in e['files']])
+             for e in _with_file_names(parsed)]
     return Chat(id=chat_id, title=title or '(untitled)',
                 source_url=source_url, turns=turns, provider=PROVIDER)
 
@@ -330,7 +407,7 @@ def fetch_chat(page, tokens: dict, chat_id: str, reqid: int,
     if not parsed:
         raise RuntimeError('Gemini returned no readable messages; response shape may have changed')
     chat = read_to_chat(parsed, chat_id,
-                        f'https://gemini.google.com/app/{chat_id}', title)
+                        f'https://gemini.google.com/app/{chat_id}', title, page)
     return chat, raw, reqid + 1
 
 
