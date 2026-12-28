@@ -109,7 +109,7 @@ class _Browser:
         try:
             if self._ctx is not None:
                 browser.clear_active_page()
-                self._ctx.close()
+                browser.close(self._ctx, self.page)
         finally:
             self._stack.close()
 
@@ -306,32 +306,46 @@ class ArchiveController:
     def _run_providers(self, chosen: list[str], parsed: dict, mode: str,
                        sink: EventSink, profile: Path | None) -> RunSummary:
         """All chosen providers one after another, those that need a browser
-        in one browser window (opened when the first of them starts)."""
+        in one browser window (opened when the first of them starts). Those that
+        need a login come last: the others do not wait for it, and each login gets
+        its whole waiting time when nothing else is going on."""
         from . import engine
 
         emit(sink, 'run_started', total=len(chosen), message=mode)
-        codes: list[tuple[str, int]] = []
+        codes: dict[str, int] = {}
+        waiting: list[str] = []
+        queue = [(name, len(chosen) > 1 and uses_browser(name)) for name in chosen]
         with _Browser(self.root, profile) as pages, engine.stoppable(self._stop):
-            for index, name in enumerate(chosen, 1):
-                if index > 1 and (self._stop.is_set() or pages.closed()):
+            for started, (name, login_later) in enumerate(queue):  # grows with the logins to ask
+                if started and (self._stop.is_set() or pages.closed()):
                     break
                 # The browser starts inside _run_one, so a browser that cannot start
                 # fails the providers that need it and not the ones that read files.
                 get_page = pages.get if uses_browser(name) else lambda: None
-                code, failed = self._run_one(name, parsed[name], mode, sink,
-                                             get_page, index, len(chosen))
+                with browser.no_login_wait() if login_later else contextlib.nullcontext():
+                    code, failed = self._run_one(name, parsed[name], mode, sink, get_page,
+                                                 len(codes) + 1, len(chosen),
+                                                 login_later=login_later)
                 pages.failed = pages.failed or failed
-                codes.append((name, code))
-        summary = RunSummary(tuple(codes))
+                if code is None:
+                    waiting.append(name)
+                    queue.append((name, False))
+                else:
+                    codes[name] = code
+        for name in waiting:
+            codes.setdefault(name, 2)  # stopped before its login was asked for
+        summary = RunSummary(tuple((name, codes[name]) for name in chosen if name in codes))
         emit(sink, 'run_completed', current=len(chosen), total=len(chosen),
              message=f'exit {summary.exit_code}')
         return summary
 
     def _run_one(self, name: str, args, mode: str, sink: EventSink,
-                 get_page: Callable[[], Any], index: int, total: int) -> tuple[int, bool]:
+                 get_page: Callable[[], Any], index: int, total: int, *,
+                 login_later: bool = False) -> tuple[int | None, bool]:
         """Return the provider's exit code and whether its browser tab needs replacing.
 
-        A run that may write also records the attempt for the status view.
+        A run that may write also records the attempt for the status view. With
+        `login_later`, a provider that needs a login has no exit code yet (None).
         """
         started = time.time()
         emit(sink, 'provider_started', name, current=index, total=total)
@@ -354,6 +368,8 @@ class ArchiveController:
             cancelled = True
             emit(sink, 'stopped', name, message='Stopped while waiting for login')
         except browser.LoginRequiredError as exc:
+            if login_later:
+                return None, False
             code = 2
             error = str(exc)  # login_needed event was already emitted by the browser helper
         except Exception as exc:

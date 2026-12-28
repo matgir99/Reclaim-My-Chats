@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from ..core import autostart, browser, config, database, doctor, locks, render
 from ..core.events import EventSink, ProgressEvent
 from ..core.service import BusyOperationError, RunSummary
-from .text import (CHAT_PROGRESS, DISPLAY_NAMES, DISPLAY_ORDER, names_text, pending_counts,
-                   percent, review_items, startup_text)
+from .text import (CHAT_PROGRESS, DISPLAY_NAMES, DISPLAY_ORDER, login_comes_later, names_text,
+                   pending_counts, percent, review_items, startup_text)
 from .theme import banner_row, brand_badge, ft, status_pill
 
 if TYPE_CHECKING:
@@ -215,7 +215,7 @@ class Runs:
     async def run(self, providers: list[str], mode: str, *, url: str = '',
                   only_ids: list[str] | None = None,
                   only_ids_by_provider: dict[str, list[str]] | None = None,
-                  no_login_wait: bool = False,
+                  quiet_login: bool = False,
                   silent_startup: bool = False) -> None:
         problem = self.cannot_start(providers)
         if problem:
@@ -235,7 +235,7 @@ class Runs:
         try:
             result = await self._execute(providers, mode, url=url, only_ids=only_ids,
                                          only_ids_by_provider=only_ids_by_provider,
-                                         no_login_wait=no_login_wait)
+                                         quiet_login=quiet_login)
             ok_providers, failed_providers, stopped = self._classify_result(result)
             unchecked = [name for name in providers if name not in ok_providers]
             self.show_result(result, mode, silent_startup=silent_startup)
@@ -303,12 +303,11 @@ class Runs:
     async def _execute(self, providers: list[str], mode: str, *, url: str = '',
                        only_ids: list[str] | None = None,
                        only_ids_by_provider: dict[str, list[str]] | None = None,
-                       no_login_wait: bool = False) -> RunSummary:
+                       quiet_login: bool = False) -> RunSummary:
         controller = self.window.controller
 
         def execute(sink: EventSink) -> RunSummary:
-            wait = browser.no_login_wait() if no_login_wait else contextlib.nullcontext()
-            with wait:
+            with browser.quiet_login() if quiet_login else contextlib.nullcontext():
                 if mode == 'capture':
                     return controller.capture(providers[0], url, sink)
                 if only_ids_by_provider is not None:
@@ -355,6 +354,8 @@ class Runs:
         self._show_status_line(event, name)
         self.window.sync_view.show_event(event, mode=self.mode)
         self._show_login(event, name)
+        if event.kind == 'provider_completed' and self.mode == 'dry-run':
+            self._show_found(event)
         if event.kind == 'warning':
             self._warnings += 1
         if event.kind == 'captured' and event.detail:
@@ -364,8 +365,16 @@ class Runs:
             self.append_log(f'{name}: {line}' if event.provider else line)
         self.window.page.update()
 
+    def _show_found(self, event: ProgressEvent) -> None:
+        """What a preview found for one source, without waiting for the rest of the
+        run: that can take minutes when another source waits for a login."""
+        own = [e for e in self.events if e.provider == event.provider]
+        if event.message == 'exit 0' and not any(e.kind == 'stopped' for e in own):
+            self.pending[event.provider] = pending_counts(own).get(event.provider, 0)
+            self.window.sync_view.apply_pending(self.pending, [event.provider])
+
     def _show_login(self, event: ProgressEvent, name: str) -> None:
-        if event.kind == 'login_needed':
+        if event.kind == 'login_needed' and not login_comes_later(event):
             self.login_text.value = f'{name}: {event.message}'
             self.login_banner.visible = True
         elif event.kind in ('logged_in', 'provider_completed', 'run_completed', 'error', 'stopped'):

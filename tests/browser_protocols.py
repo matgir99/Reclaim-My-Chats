@@ -127,12 +127,13 @@ class TestBrowserProtocols(unittest.TestCase):
         self.assertFalse(any(urlsplit(request['url']).path == '/backend-api/conversations'
                              for request in self.requests))
 
-    def _refuse_until_login(self, pattern: str, header: str, valid: str) -> None:
-        """Answer `pattern` with HTTP 401 unless the request carries the new login."""
+    def _refuse_until_login(self, pattern: str, header: str, valid: str,
+                            status: int = 401, refusal: dict | None = None) -> None:
+        """Refuse `pattern` unless the request carries the new login."""
         def answer(route: Route):
             accepted = valid in (route.request.all_headers().get(header) or '')
-            route.fulfill(status=200 if accepted else 401, content_type='application/json',
-                          body=json.dumps({'items': []} if accepted else
+            route.fulfill(status=200 if accepted else status, content_type='application/json',
+                          body=json.dumps({'items': []} if accepted else refusal or
                                           {'detail': 'Synthetic: the login has ended'}))
         self.context.route(pattern, answer)
 
@@ -169,7 +170,10 @@ class TestBrowserProtocols(unittest.TestCase):
             chatgpt._get(self.page, 'ended-token', 'https://chatgpt.com/backend-api/conversations')
 
     def test_claude_login_the_server_has_ended_asks_for_a_new_one(self):
-        self._refuse_until_login('**/api/organizations', 'cookie', 'sessionKey=new-session')
+        # The answer claude.ai gave an invalid login on 28 December 2026.
+        self._refuse_until_login('**/api/organizations', 'cookie', 'sessionKey=new-session', 403, {
+            'type': 'error', 'error': {'type': 'permission_error', 'message': 'Invalid authorization',
+                                       'details': {'error_code': 'account_session_invalid'}}})
 
         def save(name: str, value: str) -> None:
             self.context.add_cookies([{'name': name, 'value': value,
@@ -209,6 +213,15 @@ class TestBrowserProtocols(unittest.TestCase):
             deepseek.ensure_logged_in(self.page)
         self.assertEqual(waits.call_count, 1)
         self.assertEqual([e.kind for e in events], ['login_needed', 'logged_in'])
+
+    def test_claude_403_for_another_reason_does_not_ask_for_a_login(self):
+        self.context.route('**/api/organizations', lambda route: route.fulfill(
+            status=403, content_type='text/html', body='<html>Just a moment...</html>'))
+        self.context.add_cookies([
+            {'name': 'sessionKey', 'value': 'synthetic-session', 'domain': 'claude.ai', 'path': '/'},
+            {'name': 'lastActiveOrg', 'value': 'synthetic-org', 'domain': 'claude.ai', 'path': '/'}])
+        with patch.object(claude.time, 'sleep'), reclaim_browser.no_login_wait():
+            self.assertEqual(claude.ensure_logged_in(self.page), 'synthetic-org')
 
     def test_claude_existing_session_opens_claude_before_page_requests(self):
         # Live failure: with a saved session the page stayed on about:blank.

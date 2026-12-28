@@ -74,7 +74,7 @@ class TestApplicationConfig(unittest.TestCase):
 
             def launch_persistent_context(**kwargs):
                 launched.update(kwargs)
-                return SimpleNamespace(pages=['page'])
+                return SimpleNamespace(pages=['page'], new_page=lambda: 'page')
 
             fake = SimpleNamespace(chromium=SimpleNamespace(
                 executable_path=str(Path(temp) / 'app' / '.local-browsers' / 'chrome'),

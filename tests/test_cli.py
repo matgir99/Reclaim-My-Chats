@@ -744,7 +744,7 @@ class TestConfig(unittest.TestCase):
 
         config.save(self.root, providers=['kimi'], archive=None,
                     kimi_region='mainland', chrome_path='/opt/chrome/chrome',
-                    login_timeout=120)
+                    login_timeout=180)
         with patch.dict(os.environ, {'RECLAIM_HOME': str(self.root)}, clear=False):
             os.environ.pop('RECLAIM_KIMI_URL', None)
             os.environ.pop('RECLAIM_CHROME_PATH', None)
@@ -752,7 +752,7 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(config.kimi_base_url(self.root), 'https://www.kimi.com')
             self.assertEqual(kimi.base_url(), 'https://www.kimi.com')
             self.assertEqual(browser.find_chrome(self.root), '/opt/chrome/chrome')
-            self.assertEqual(browser.login_timeout(self.root), 120)
+            self.assertEqual(browser.login_timeout(self.root), 180)
             with patch.dict(os.environ, {
                 'RECLAIM_KIMI_URL': 'https://custom.kimi.example/',
                 'RECLAIM_CHROME_PATH': '/env/chromium',

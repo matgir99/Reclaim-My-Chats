@@ -30,6 +30,9 @@ while you look at another one:
   the service has ended a saved login. A source marked *Needs login* has
   **Sign in** in place of **Sync**. A failed source shows the reason on its row;
   hover over it for the full message.
+- **Logins come last:** When several sources run, those that need a login wait
+  until the others are done. Then the app waits for each login (five minutes by
+  default) and goes on by itself once you are logged in. **Stop** ends the wait.
 - **Preview & safety review:** **Preview changes** scans without writing and
   opens **Changes found** (*Apply selected* / *Apply all*) when updates exist, or
   marks rows *Synced* when nothing changed. If a normal **Sync** trips the
@@ -68,7 +71,8 @@ while you look at another one:
   and a collapsible **Advanced: Browser session folder** setting.
 - **Behavior & appearance:** Start at system login, check quietly on startup
   (on by default; updates new-chat badges on Sync without interrupting with a
-  modal, and names the sources it could not check), and **System / Light / Dark**
+  modal, then waits for a needed login with the browser in the background, and
+  names the sources it could not check), and **System / Light / Dark**
   theme switcher.
 
 ### Help & Diagnostics

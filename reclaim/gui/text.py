@@ -82,6 +82,11 @@ def inactive_text(name: str) -> str:
     return 'Off · toggle on to include in Sync all'
 
 
+def login_comes_later(event: ProgressEvent) -> bool:
+    """A login that is needed, but that the browser window is not waiting for yet."""
+    return event.kind == 'login_needed' and 'requires a login' in event.message
+
+
 def error_text(message: str) -> str:
     """A failure with its reason first. A failed request starts with its address, which
     fills a source's one line; the full message stays in the tooltip and the log."""

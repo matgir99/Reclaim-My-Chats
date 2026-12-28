@@ -414,7 +414,7 @@ class ReclaimWindow:
         if (not self.blocked and not self._onboarding_active
                 and self.enabled and config.check_on_startup(self.root)):
             await self.runs.run(list(self.enabled), 'dry-run',
-                                no_login_wait=True, silent_startup=True)
+                                quiet_login=True, silent_startup=True)
 
     # Notices and dialogs for problems / locks
 
