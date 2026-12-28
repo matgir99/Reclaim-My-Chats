@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import logging
 import logging.handlers
+import re
 import sys
 import threading
 from contextlib import contextmanager, suppress
@@ -21,6 +22,11 @@ from pathlib import Path
 from . import config
 
 LOG_NAME = 'reclaim.log'
+# A request or its headers in the call log of a Playwright error (see
+# events.without_call_log), when something else than an event printed it.
+_CALL_LOG_LINE = re.compile(
+    r'(?:\x1b\[\d+m)*\s+- (?:[\u2192\u2190] |(?:[\w-]*authorization|(?:set-)?cookie|x-[\w-]+): )',
+    re.IGNORECASE)
 
 
 class _SafeFileHandler(logging.handlers.RotatingFileHandler):
@@ -114,6 +120,8 @@ class _Tee(io.TextIOBase):
     def _log_line(self, line: str) -> None:
         # Anything printed while logging (a logging error) must not be logged again.
         if not line.strip() or getattr(_local, 'active', False):
+            return
+        if _CALL_LOG_LINE.match(line):  # can hold login data
             return
         _local.active = True
         try:

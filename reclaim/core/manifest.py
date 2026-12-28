@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 from typing import ClassVar
 
-from .events import EventSink, emit, resolve
+from .events import EventSink, emit, resolve, without_call_log
 from .fsutil import atomic_write_text
 from .model import Chat
 from .writer import (CHAT_JSON, locate_recorded, read_chat_json, retire_previous,
@@ -58,7 +58,8 @@ def write_manifest(out_dir: Path, provider: str, results: list[dict],
             'docs': sum(r.get('docs', 0) for r in results),
             'chars': sum(r.get('chars', 0) for r in results),
         },
-        'chats': results,
+        'chats': [{**r, 'error': without_call_log(str(r['error']))} if r.get('error') else r
+                  for r in results],
     }
     path = out_dir / '.reclaim_manifest.json'
     atomic_write_text(path, json.dumps(manifest, indent=2, ensure_ascii=False, default=str))
@@ -69,7 +70,7 @@ def write_attempt(out_dir: Path, started: float, code: int, error: str | None) -
     """Keep operation failures separate from actual per-chat archive statistics."""
     out_dir.mkdir(parents=True, exist_ok=True)
     data = {'started': time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(started)),
-            'exit_code': code, 'error': error}
+            'exit_code': code, 'error': without_call_log(error) if error else error}
     atomic_write_text(out_dir / '.reclaim_last_attempt.json', json.dumps(data, ensure_ascii=False))
 
 
