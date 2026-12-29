@@ -99,7 +99,13 @@ inside it stay where they are. A move never overwrites a file: it stops and
 names the files in the way.
 
 The Markdown contains turns in order, preserving LaTeX text and local links
-to saved media. Provider thought content is omitted where the provider
+to saved media. Link targets use percent encoding, so `my report.pdf` appears
+as `[my report.pdf](my%20report.pdf)`. The file name on disk stays the same.
+Existing Markdown keeps its old links until the chat is saved again. To refresh
+all chats still available from a provider, use **Re-download all chats…**
+(`--rebuild`). For a HAEVN export from `chat.json`, create a new ZIP instead.
+
+Provider thought content is omitted where the provider
 identifies it; a structural marker can indicate that omission. `raw.json`
 (or `raw.json.gz`) retains a scrubbed provider response to help recover from
 parser errors.

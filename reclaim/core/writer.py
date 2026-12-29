@@ -45,6 +45,7 @@ import time
 import zlib
 from collections.abc import Collection
 from pathlib import Path
+from urllib.parse import quote
 
 from .fsutil import atomic_write_bytes, atomic_write_text, windows_retry_op
 from .model import Chat
@@ -481,7 +482,7 @@ class _Media:
         fname = self.dedup.unique(f'image_{self._inline}{img_ext(raw)}')
         atomic_write_bytes(self.dir / fname, raw)
         rec['images'].append(fname)
-        out.append(f'![{fname}]({fname})\n\n')
+        out.append(f'![{fname}]({quote(fname)})\n\n')
 
     def attachment(self, att, rec: dict, out: list[str]) -> None:
         # Reserve the name even when the download failed: the copy saved by an
@@ -498,10 +499,10 @@ class _Media:
         atomic_write_bytes(self.dir / fname, att.data)
         if att.kind == 'image':
             self.images += 1
-            out.append(f'![{fname}]({fname})\n\n')
+            out.append(f'![{fname}]({quote(fname)})\n\n')
         else:
             self.docs += 1
-            out.append(f'**Attachment:** [{fname}]({fname})\n\n')
+            out.append(f'**Attachment:** [{fname}]({quote(fname)})\n\n')
         rec['attachments'].append({'filename': fname, 'kind': att.kind, 'saved': True})
 
 

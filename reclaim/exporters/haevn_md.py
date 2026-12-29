@@ -34,6 +34,7 @@ import json
 import re
 import zipfile
 from pathlib import Path
+from urllib.parse import quote
 
 SOURCE_NAMES = {
     'aistudio': 'AI Studio',
@@ -55,7 +56,9 @@ def _yaml_escape(s: str) -> str:
     return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
-def chat_to_haevn_md(payload: dict) -> str:
+def chat_to_haevn_md(payload: dict, *, media_dir: str = '') -> str:
+    """Renders a chat with local links relative to its Markdown file."""
+    prefix = quote(media_dir) + '/' if media_dir else ''
     title = payload.get('title', '(untitled)')
     source = SOURCE_NAMES.get(payload.get('provider', ''),
                               payload.get('provider', 'unknown') or 'unknown')
@@ -72,14 +75,14 @@ def chat_to_haevn_md(payload: dict) -> str:
         lines.append(f'<!-- HAEVN: role="{role}" -->')
         body = (turn.get('text') or '').strip()
         for fname in turn.get('images', []):
-            body += f'\n\n![{fname}]({Path(fname).name})'
+            body += f'\n\n![{fname}]({prefix}{quote(Path(fname).name)})'
         for att in turn.get('attachments', []):
             if att.get('saved'):
                 fname = Path(att['filename']).name
                 if att.get('kind') == 'image':
-                    body += f'\n\n![{fname}]({fname})'
+                    body += f'\n\n![{fname}]({prefix}{quote(fname)})'
                 else:
-                    body += f'\n\n**Attachment:** [{fname}]({fname})'
+                    body += f'\n\n**Attachment:** [{fname}]({prefix}{quote(fname)})'
             else:
                 label = att.get('description') or att.get('filename')
                 body += (f'\n\n**Attachment (not downloaded):** '
@@ -189,7 +192,7 @@ def export_zip(archive_root: Path, out_zip: Path) -> dict:
                 if payload is None:
                     stats['skipped'] += 1
                     continue
-                md = chat_to_haevn_md(payload)
+                md = chat_to_haevn_md(payload, media_dir=chat_dir.name)
                 z.writestr(f'{provider_dir.name}/{slug}.md', md)
                 stats['chats'] += 1
                 for f in chat_dir.iterdir():

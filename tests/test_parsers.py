@@ -251,6 +251,26 @@ class TestWriter(unittest.TestCase):
         self.assertEqual(stats['docs'], 2)
         self.assertEqual(stats['links'], 1)
 
+    def test_local_media_link_targets(self):
+        chat = Chat(id='links', title='Files', source_url='https://example.org',
+                    turns=[Turn('user', 'Files', attachments=[
+                        Attachment('my report.pdf', data=b'pdf'),
+                        Attachment('my report.pdf', data=b'copy'),
+                        Attachment('a picture.png', kind='image', data=b'png'),
+                        Attachment('remote.txt', data=None,
+                                   source_url='https://example.org/a%20b#c'),
+                    ])], provider='test')
+        write_chat(chat, self.tmp)
+        folder = self.tmp / 'Files'
+        md = (folder / 'Files.md').read_text(encoding='utf-8')
+        self.assertIn('[my report.pdf](my%20report.pdf)', md)
+        self.assertIn('[my report_1.pdf](my%20report_1.pdf)', md)
+        self.assertIn('![a picture.png](a%20picture.png)', md)
+        self.assertIn('[remote.txt](https://example.org/a%20b#c)', md)
+        self.assertEqual((folder / 'my report_1.pdf').read_bytes(), b'copy')
+        payload = json.loads((folder / 'chat.json').read_text(encoding='utf-8'))
+        self.assertEqual(payload['turns'][0]['attachments'][0]['filename'], 'my report.pdf')
+
     def test_img_ext(self):
         self.assertEqual(img_ext(b'\x89PNG\r\n'), '.png')
         self.assertEqual(img_ext(b'\xff\xd8\xff\xe0'), '.jpg')
@@ -325,6 +345,36 @@ class TestHaevnExport(unittest.TestCase):
         self.assertIn('source: "Gemini"', chat_to_haevn_md({'id': 'g1', 'title': 'G', 'provider': 'googlegemini', 'turns': []}))
         self.assertIn('source: "Claude"', chat_to_haevn_md({'id': 'c1', 'title': 'C', 'provider': 'claude', 'turns': []}))
         self.assertIn('source: "Kimi"', chat_to_haevn_md({'id': 'k1', 'title': 'K', 'provider': 'kimi', 'turns': []}))
+
+    def test_haevn_local_media_targets(self):
+        md = chat_to_haevn_md({'turns': [{
+            'images': ['photo (1).png'],
+            'attachments': [
+                {'filename': 'notes#2.pdf', 'saved': True},
+                {'filename': '50%25.png', 'kind': 'image', 'saved': True},
+                {'filename': 'remote.txt', 'source_url': 'https://example.org/a%20b#c'},
+            ],
+        }]})
+        self.assertIn('![photo (1).png](photo%20%281%29.png)', md)
+        self.assertIn('[notes#2.pdf](notes%232.pdf)', md)
+        self.assertIn('![50%25.png](50%2525.png)', md)
+        self.assertIn('[remote.txt](https://example.org/a%20b#c)', md)
+
+    def test_zip_links_resolve_relative_to_the_markdown(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chat = Chat(id='zip', title='My Chat', source_url='https://example.org',
+                        turns=[Turn('user', 'Files', attachments=[
+                            Attachment('my report.pdf', data=b'pdf'),
+                        ])], provider='chatgpt')
+            write_chat(chat, root / 'ChatGPT' / 'Project')
+            out = root / 'export.zip'
+            export_zip(root, out)
+            with zipfile.ZipFile(out) as z:
+                md = z.read('ChatGPT/Project/My Chat.md').decode()
+                self.assertIn('[my report.pdf](My%20Chat/my%20report.pdf)', md)
+                self.assertEqual(z.read('ChatGPT/Project/My Chat/my report.pdf'), b'pdf')
 
     def test_export_zip_from_written_chats(self):
         import tempfile
