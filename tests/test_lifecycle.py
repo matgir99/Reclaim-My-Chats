@@ -18,7 +18,7 @@ from reclaim.core import autostart, browser, config, database, engine, lifecycle
 from reclaim.core.manifest import SyncState, save_chat
 from reclaim.core.model import Chat, Turn
 from reclaim.core.writer import read_chat_json, write_chat, write_raw
-from reclaim.providers import chatgpt, claude, deepseek, googleaistudio, googlegemini, kimi
+from reclaim.providers import chatgpt, claude, codex, deepseek, googleaistudio, googlegemini, kimi
 
 
 def _chat(cid: str, title: str, text: str = 'hello', *, project: str | None = None) -> Chat:
@@ -115,6 +115,32 @@ class TestLifecycleAndSyncRecords(unittest.TestCase):
         self.assertEqual(len(moved), 1)
         self.assertTrue((self.out / '_Deleted' / 'Chat 1').exists())
         self.assertTrue((self.out / 'Chat 2').exists())
+
+    def test_another_account_never_files_the_saved_chats_as_deleted(self):
+        # Signed in with a second account: it lists its own chats and none of the
+        # saved ones, and each saved one looks deleted. Four are too few for the share.
+        sync = SyncState(self.out, 'claude')
+        for i in range(4):
+            save_chat(_chat(f'a{i}', f'Chat {i}'), self.out, sync, f'a{i}', '1')
+
+        def plan(*listed: str, provider_obj: engine.Provider = claude.SPEC, action='move'):
+            return lifecycle.plan_lifecycle(
+                self.out, 'claude', [engine.ChatRef(id=i, title=i, updated_at='1') for i in listed],
+                sync, confirm=lambda _cid: 'deleted', provider_obj=provider_obj,
+                deleted_action=action)
+
+        for action in ('move', 'delete'):
+            for listed in (('b0', 'b1'), ()):  # an account with other chats, and an empty one
+                with self.subTest(action=action, listed=listed):
+                    other = plan(*listed, action=action)
+                    self.assertTrue(other.brake_triggered)
+                    self.assertIn('none of the 4 saved chats', other.brake_reason)
+                    self.assertEqual(lifecycle.apply_moves(self.out, sync, other), [])
+        # One saved chat in the list: the same account, so the usual rules apply.
+        self.assertFalse(plan('a0', 'a1', 'a2').brake_triggered)
+        self.assertFalse(plan('a0').brake_triggered)
+        # Files on this computer have no account.
+        self.assertFalse(plan('b0', provider_obj=codex.SPEC).brake_triggered)
 
     def test_lifecycle_action_config_defaults_validation_and_persistence(self):
         self.assertEqual(config.archived_action(self.root), 'move')
@@ -646,7 +672,7 @@ class TestReplaceOlderCopies(_TempDatabase):
         self.assertTrue(old.is_dir())
         (warning,) = [e for e in events if e.kind == 'warning']
         self.assertIn('kept 1 older copy', warning.message)
-        self.assertIn('Tidy duplicates', warning.message)
+        self.assertIn('Duplicate copies', warning.message)
 
 
 class TestUpdateReport(_TempDatabase):

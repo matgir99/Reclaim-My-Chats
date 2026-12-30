@@ -46,7 +46,7 @@ _PLAYWRIGHT_CHROMIUM_PATHS = (
 
 
 class LoginRequiredError(RuntimeError):
-    """Raised when login is needed while wait-free checks (`no_login_wait`) are active."""
+    """Raised when login is needed inside a `no_login_wait()` block."""
 
 
 class LoginCancelledError(RuntimeError):
@@ -64,13 +64,26 @@ def _should_stop() -> bool:
 
 @contextmanager
 def no_login_wait() -> Iterator[None]:
-    """Fail immediately instead of waiting for manual login (e.g. startup checks)."""
+    """Fail immediately instead of waiting for a manual login. A run of several
+    providers does this first, and asks for the logins after the others are done."""
     prev = getattr(_no_wait, 'active', False)
     _no_wait.active = True
     try:
         yield
     finally:
         _no_wait.active = prev
+
+
+@contextmanager
+def quiet_login() -> Iterator[None]:
+    """Wait for a login without putting the browser in front of what the user is
+    doing (the check on startup): the window's prompt has a button for that."""
+    prev = getattr(_no_wait, 'quiet', False)
+    _no_wait.quiet = True
+    try:
+        yield
+    finally:
+        _no_wait.quiet = prev
 
 
 def login_wait_disabled() -> bool:
@@ -352,11 +365,32 @@ def launch(p, headless: bool = False, profile_dir: Path | None = None, *,
     if exe:
         kwargs['executable_path'] = exe
     ctx = p.chromium.launch_persistent_context(**kwargs)
-    page = ctx.pages[0] if ctx.pages else ctx.new_page()
+    page = ctx.new_page()
+    close_other_tabs(ctx, page)
     if not headless:
         set_window_bounds(page, state='minimized')
     _register_active_page(page)
     return ctx, page
+
+
+def close_other_tabs(ctx, page) -> None:
+    """Leave `page` as the only tab. Chrome reopens the tabs of its last session
+    and a run adds one, so without this each run left one more tab behind."""
+    for tab in list(ctx.pages):
+        if tab is not page:
+            with contextlib.suppress(Exception):  # already closed
+                tab.close()
+
+
+def close(ctx, page) -> None:
+    """Close the browser, leaving one empty tab for Chrome to reopen next time."""
+    try:
+        with contextlib.suppress(Exception):  # a stuck page; the browser still closes
+            if not _page_closed(page):
+                close_other_tabs(ctx, page)
+                page.goto('about:blank', timeout=5000)
+    finally:
+        ctx.close()
 
 
 def set_window_bounds(page, state='normal', left=None, top=None):
@@ -473,14 +507,24 @@ def bring_browser_forward(page=None) -> bool:
     return _focus_page(target)
 
 
-def ask_for_login(page, provider: str, service: str, seconds: int) -> None:
+def ask_for_login(page, provider: str, service: str, seconds: int, *,
+                  refused: bool = False) -> None:
     """Bring the browser window forward and ask the user to log in to
-    `service` (a login_needed event: the window and the terminal show it)."""
+    `service` (a login_needed event: the window and the terminal show it).
+    `refused`: there is a saved login, but the service no longer accepts it."""
     _register_active_page(page)
-    bring_browser_forward(page)
+    if not getattr(_no_wait, 'quiet', False):
+        bring_browser_forward(page)
+    request = (f'{service} no longer accepts the saved login. Log in again in the browser window '
+               '(if it still shows you as logged in, log out there first).' if refused
+               else f'Log in to {service} in the browser window.')
     emit(None, 'login_needed', provider,
-         message=f'Log in to {service} in the browser window. '
-                 f'Waiting up to {seconds} seconds...')
+         message=f'{request} Waiting up to {_duration(seconds)}...')
+
+
+def _duration(seconds: int) -> str:
+    minutes, rest = divmod(seconds, 60)
+    return f'{minutes} minutes' if minutes > 1 and not rest else f'{seconds} seconds'
 
 
 def login_done(page, provider: str) -> None:
@@ -534,8 +578,42 @@ def _sleep_stopping(interval: float, page=None) -> bool:
 
 def _login_timeout_error(page, service: str, seconds: int) -> RuntimeError:
     set_window_bounds(page, state='minimized')
-    return RuntimeError(f'Login timeout for {service} after {seconds} seconds. '
+    return RuntimeError(f'Login timeout for {service} after {_duration(seconds)}. '
                         'Retry or increase the login wait in Settings or with RECLAIM_LOGIN_TIMEOUT.')
+
+
+class LoginProbe:
+    """A login check for `wait_for_login` that asks the service itself.
+
+    A site can go on holding a saved login (a cookie, a token) after the service
+    has ended it. Every request then fails with HTTP 401, and since the login
+    looks present, nobody is asked to log in again. `find` returns the saved
+    login, or nothing; `ask` sends one small request with it and returns the
+    HTTP status, with 401 for a refused login however the service says it.
+    A refused login is not sent again; only True, which does not tell one login
+    from another, is."""
+
+    def __init__(self, find: Callable[[], Any], ask: Callable[[Any], int]):
+        self._find = find
+        self._ask = ask
+        self._ended: Any = None
+        self.refused = False
+
+    def __call__(self) -> Any:
+        login = self._find()
+        if not login or (login == self._ended and login is not True):
+            return None
+        try:
+            status = self._ask(login)
+        except Exception:
+            if self.refused:
+                raise  # such as a page that is changing during the login: ask again
+            return login  # no answer about the login; the listing reports the problem
+        if status == 200:
+            return login
+        if status == 401:
+            self.refused, self._ended = True, login
+        return None if self.refused else login
 
 
 def wait_for_login(page, provider: str, service: str,
@@ -548,7 +626,7 @@ def wait_for_login(page, provider: str, service: str,
         emit(None, 'login_needed', provider, message=f'{service} requires a login.')
         raise LoginRequiredError(f'{service} login required')
     timeout = login_timeout()
-    ask_for_login(page, provider, service, timeout)
+    ask_for_login(page, provider, service, timeout, refused=getattr(probe, 'refused', False))
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if _should_stop() or _page_closed(page):

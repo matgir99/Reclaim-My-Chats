@@ -1,4 +1,4 @@
-# Desktop GUI
+# The window
 
 Reclaim My Chats uses a left-sidebar desktop shell with four focused views
 (**Sync**, **Database**, **Settings**, and **Help & Diagnostics**) plus a guided
@@ -26,7 +26,13 @@ while you look at another one:
   and default off. A *Hide inactive* toggle declutters sources you do not use.
 - **One-click sync:** **Sync all** syncs all active sources; each row also has a
   direct **Sync** button (usable even when the source is switched off for a
-  one-off run). The browser opens for a sign-in when one is needed.
+  one-off run). The browser opens for a sign-in when one is needed, also when
+  the service has ended a saved login. A source marked *Needs login* has
+  **Sign in** in place of **Sync**. A failed source shows the reason on its row;
+  hover over it for the full message.
+- **Logins come last:** When several sources run, those that need a login wait
+  until the others are done. Then the app waits for each login (five minutes by
+  default) and goes on by itself once you are logged in. **Stop** ends the wait.
 - **Preview & safety review:** **Preview changes** scans without writing and
   opens **Changes found** (*Apply selected* / *Apply all*) when updates exist, or
   marks rows *Synced* when nothing changed. If a normal **Sync** trips the
@@ -65,7 +71,8 @@ while you look at another one:
   and a collapsible **Advanced: Browser session folder** setting.
 - **Behavior & appearance:** Start at system login, check quietly on startup
   (on by default; updates new-chat badges on Sync without interrupting with a
-  modal, and names the sources it could not check), and **System / Light / Dark**
+  modal, then waits for a needed login with the browser in the background, and
+  names the sources it could not check), and **System / Light / Dark**
   theme switcher.
 
 ### Help & Diagnostics
@@ -79,15 +86,6 @@ Shown automatically when neither `.reclaim.json` nor an initialized database
 exists yet: discovers any existing database on this computer, confirms browser
 availability, lets you toggle sources, and finishes directly into the main shell
 (optionally starting the first sync).
-
-## Run from source
-
-```bash
-python -m pip install -e '.[gui]'
-reclaim gui
-# equivalent direct entry point:
-reclaim-gui
-```
 
 ## Code
 
@@ -111,26 +109,24 @@ The window lives in `reclaim/gui/`:
 
 Every control tested or looked up carries a `key`.
 
-## Test and package
+## Check a layout change
 
-Inspect rendered layouts without opening desktop tabs using
-`scripts/window_screenshots.py`:
+Unit tests check the window's controls, not how they are drawn: a control Flutter
+cannot lay out becomes a grey box that only a picture shows. Look at every layout
+change before merging it, without opening a window:
 
 ```bash
 uv run --no-sync --with flet-web==1.1.3 python scripts/window_screenshots.py \
     --home /tmp/reclaim-shots/home --out /tmp/reclaim-shots
 ```
 
-Checks and packaging:
+Two known traps: a text that fills the remaining width cannot sit in a row that
+wraps, and `ft.ExpansionTile` fails in the Linux device tests (use
+`theme.collapsible_section`). How to run the window from source, and the other
+checks, are in [MAINTAINING.md](MAINTAINING.md).
 
-```bash
-python -m pip install -e '.[gui-test]' build ruff pyright
-python -m unittest discover -s tests -q
-ruff check reclaim tests scripts flet_integration
-pyright reclaim tests scripts flet_integration
-flet test linux flet_integration --tests-dir tests --yes
-python scripts/pack_desktop.py --version 0.0.0
-```
+## Flet
 
 Flet is pinned to `1.1.3` in both `pyproject.toml` and
 `flet_integration/pyproject.toml` (`tests/test_flet_pins.py` verifies they match).
+Minor and major versions are upgraded by hand, in one PR that moves every pin.

@@ -5,7 +5,7 @@ Optional keys (settings version 2):
     {"version": 2, "providers": ["googleaistudio", "chatgpt"],
      "archive": "/path/to/database", "profile": "/path/to/login-data",
      "kimi_region": "international", "chrome_path": "/usr/bin/google-chrome",
-     "login_timeout": 120, "archived_action": "move",
+     "login_timeout": 300, "archived_action": "move",
      "deleted_action": "move"}
 
 - "providers" restricts which providers `reclaim all` and the window use.
@@ -24,7 +24,7 @@ Optional keys (settings version 2):
 - "chrome_path" chooses the Chrome/Chromium executable.
   `RECLAIM_CHROME_PATH` overrides it for one command.
 - "login_timeout" is the seconds to wait for a manual login (minimum 30,
-  default 120). `RECLAIM_LOGIN_TIMEOUT` overrides it for one command.
+  default 300). `RECLAIM_LOGIN_TIMEOUT` overrides it for one command.
 - "archived_action" and "deleted_action" control what sync does when a chat is
   archived or deleted at a provider: "move" (move to _Archived / _Deleted,
   default), "keep" (keep in active folder), or "delete" (delete local copy).
@@ -57,7 +57,7 @@ KIMI_REGIONS = {
 }
 THEMES = ('system', 'light', 'dark')
 LIFECYCLE_ACTIONS = ('move', 'keep', 'delete')
-DEFAULT_LOGIN_TIMEOUT = 120
+DEFAULT_LOGIN_TIMEOUT = 300
 _UNSET = object()
 
 

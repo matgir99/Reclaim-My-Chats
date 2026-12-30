@@ -8,9 +8,9 @@ from typing import TYPE_CHECKING, Any
 from ..core import browser, chromium, config, database, status
 from ..core.events import ProgressEvent
 from ..core.service import present, uses_browser
-from .text import (CLOUD_PROVIDERS, DISPLAY_NAMES, DISPLAY_ORDER, LOCAL_PROVIDERS, inactive_text,
-                   initial_badge, last_sync_summary, ordered_providers, status_details,
-                   status_text)
+from .text import (CLOUD_PROVIDERS, DISPLAY_NAMES, DISPLAY_ORDER, LOCAL_PROVIDERS, error_text,
+                   inactive_text, initial_badge, last_sync_summary, login_comes_later,
+                   ordered_providers, status_details, status_text)
 from .theme import banner_row, brand_badge, ft, section_label, status_pill, style_pill
 
 if TYPE_CHECKING:
@@ -135,6 +135,17 @@ class _SourceRow:
 
     def set_pill(self, label: str) -> None:
         style_pill(self.pill_box, self.pill_text, label)
+        self._offer_sign_in(label == 'Needs login')
+
+    def _offer_sign_in(self, needed: bool) -> None:
+        """The row's button signs in while the source needs a login, and syncs otherwise."""
+        assert ft is not None
+        name = DISPLAY_NAMES[self.name]
+        self.sync_btn.content = 'Sign in' if needed else 'Sync'
+        self.sync_btn.icon = ft.Icons.LOGIN if needed else ft.Icons.SYNC
+        self.sync_btn.tooltip = (f'Open the browser to sign in to {name}' if needed
+                                 else f'Sync {name} now')
+        self.sync_btn.on_click = self.view.action(self.name, 'check' if needed else 'update')
 
     def set_active_style(self, active: bool) -> None:
         self.switch.value = active
@@ -374,10 +385,12 @@ class SyncView:
         row.refresh_kimi_label()
         info = self._infos.get(name)
         current = str(row.status.value or '')
-        if keep and current.startswith(keep):
+        kept = bool(keep) and current.startswith(keep)
+        if info is not None and not (kept and current.startswith('Error:')):
+            row.status.tooltip = status_details(info)  # a kept error keeps its full message
+        if kept:
             return
         if info is not None:
-            row.status.tooltip = status_details(info)
             row.status.value = status_text(info) if (active or info.present) else inactive_text(name)
             pending = self.window.runs.pending.get(name, 0)
             row.set_pill(f'{pending} new' if (active and pending) else initial_badge(info, active))
@@ -470,11 +483,20 @@ class SyncView:
         text = self._event_text(event, row, mode=mode)
         if text is not None:
             row.status.value = text
+        if event.kind == 'error':
+            row.status.tooltip = event.message
         badge = self._event_badge(event, row, mode=mode)
         if badge is not None:
             row.set_pill(badge)
 
+    @staticmethod
+    def _login_ended(event: ProgressEvent, row: _SourceRow) -> bool:
+        """The wait for a login ran out or was stopped, so the login is still needed."""
+        return event.kind in ('error', 'stopped') and row.pill_text.value == 'Needs login'
+
     def _event_badge(self, event: ProgressEvent, row: _SourceRow, *, mode: str = '') -> str | None:
+        if self._login_ended(event, row):
+            return None
         checked = 'Connected' if row.is_cloud else 'Checked'
         active_badge = _ACTIVE_BADGES.get(mode, 'Syncing')
         done_badge = {
@@ -495,7 +517,7 @@ class SyncView:
         if event.kind == 'provider_completed':
             if event.message == 'exit 0':
                 if row.pill_text.value not in ('Connected', 'Checked', 'Captured',
-                                                 'Stopped', 'Synced'):
+                                                 'Stopped', 'Synced', 'Needs login'):
                     return done_badge
                 return None
             if row.pill_text.value in ('Error', 'Needs login', 'Stopped'):
@@ -515,12 +537,14 @@ class SyncView:
         if kind in ('provider_started', 'logged_in'):
             return _ACTIVE_TEXTS.get(mode, 'Syncing…')
         if kind == 'login_needed':
-            if 'requires a login' in event.message:
+            if login_comes_later(event):
                 return f'Needs login: {event.message}'
             return 'Waiting for sign-in in the browser window…'
+        if self._login_ended(event, row):
+            return f'Needs login: {event.message}'
         prefixes = {'error': 'Error', 'checked': 'Connection test', 'captured': 'Capture'}
         if kind in prefixes:
-            return f'{prefixes[kind]}: {event.message}'
+            return f'{prefixes[kind]}: {error_text(event.message)}'
         if kind == 'stopped':
             return event.message or 'Stopped'
         if kind == 'provider_completed':
