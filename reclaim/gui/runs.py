@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -28,6 +29,12 @@ ACTIONS = {
     'capture': 'Capture',
 }
 _READY_TEXT = 'Ready to sync'
+_UI_UPDATE_INTERVAL = 0.05
+_IMMEDIATE_EVENTS = frozenset({
+    'run_started', 'run_completed', 'provider_started', 'provider_completed',
+    'login_needed', 'logged_in', 'error', 'stopped', 'captured', 'plan',
+    'moved', 'replaced', 'checked',
+})
 
 
 class Runs:
@@ -103,6 +110,13 @@ class Runs:
         self._log_lines: list[str] = []
         self._provider_index = 0
         self._provider_count = 1
+        self._provider_progress: dict[str, float] = {}
+        self._provider_done: dict[str, int] = {}
+        self._max_progress = 0.0
+        self._active_status: dict[str, str] = {}
+        self._login_providers: dict[str, str] = {}
+        self._last_ui_update = 0.0
+        self._ui_dirty = False
 
     def _toggle_log(self, _=None) -> None:
         assert ft is not None
@@ -121,6 +135,7 @@ class Runs:
             self.progress.value = None  # a moving bar
         if not running:
             self.stopping = False
+            self._login_providers.clear()
             self.login_banner.visible = False
         self.window.selection_changed()
 
@@ -164,6 +179,8 @@ class Runs:
         self._log_lines.clear()
         self.log.value = ''
         self.log_toggle.visible = False
+        self._last_ui_update = 0.0
+        self._ui_dirty = False
 
     def _handle_run_error(self, exc: Exception, mode: str) -> None:
         window = self.window
@@ -338,6 +355,10 @@ class Runs:
         while (event := await queue.get()) is not None:
             self.events.append(event)
             self.event(event)
+            if self._ui_dirty and queue.empty():
+                self._flush_ui()
+        if self._ui_dirty:
+            self._flush_ui()
         return await task
 
     def append_log(self, line: str) -> None:
@@ -345,6 +366,17 @@ class Runs:
         self._log_lines = self._log_lines[-250:]
         self.log.value = '\n'.join(self._log_lines)
         self.log_toggle.visible = True
+
+    def _flush_ui(self) -> None:
+        self._ui_dirty = False
+        self._last_ui_update = time.monotonic()
+        self.window.page.update()
+
+    def _maybe_flush_ui(self, kind: str) -> None:
+        self._ui_dirty = True
+        now = time.monotonic()
+        if kind in _IMMEDIATE_EVENTS or (now - self._last_ui_update) >= _UI_UPDATE_INTERVAL:
+            self._flush_ui()
 
     def event(self, event: ProgressEvent) -> None:
         if event.kind == 'run_started' and event.message:
@@ -363,7 +395,7 @@ class Runs:
         line = render.describe(event)
         if line:
             self.append_log(f'{name}: {line}' if event.provider else line)
-        self.window.page.update()
+        self._maybe_flush_ui(event.kind)
 
     def _show_found(self, event: ProgressEvent) -> None:
         """What a preview found for one source, without waiting for the rest of the
@@ -375,24 +407,60 @@ class Runs:
 
     def _show_login(self, event: ProgressEvent, name: str) -> None:
         if event.kind == 'login_needed' and not login_comes_later(event):
-            self.login_text.value = f'{name}: {event.message}'
-            self.login_banner.visible = True
-        elif event.kind in ('logged_in', 'provider_completed', 'run_completed', 'error', 'stopped'):
-            self.login_banner.visible = False
+            key = event.provider or ''
+            self._login_providers[key] = f'{name}: {event.message}' if name else event.message
+        elif event.kind == 'run_completed':
+            self._login_providers.clear()
+        elif event.kind in ('logged_in', 'provider_completed', 'error', 'stopped'):
+            if event.provider:
+                self._login_providers.pop(event.provider, None)
+            else:
+                self._login_providers.clear()
+        else:
+            return
+        self.login_banner.visible = bool(self._login_providers)
+        if self._login_providers:
+            self.login_text.value = next(iter(self._login_providers.values()))
+
+    def _apply_overall_progress(self) -> None:
+        total = max(1, self._provider_count)
+        overall = min(1.0, sum(self._provider_progress.values()) / total)
+        if overall > self._max_progress:
+            self._max_progress = overall
+        self.progress.value = self._max_progress
+
+    def _reset_progress(self, total: int) -> None:
+        self._provider_count = max(1, total)
+        self._provider_index = 0
+        self._provider_progress.clear()
+        self._provider_done.clear()
+        self._login_providers.clear()
+        self._max_progress = 0.0
+        self.progress.value = 0
 
     def _show_progress(self, event: ProgressEvent) -> None:
         kind = event.kind
         if kind == 'run_started':
-            self.progress.value = 0
+            self._reset_progress(event.total)
         elif kind == 'provider_started':
-            self._provider_index, self._provider_count = event.current, event.total
+            self._provider_index = event.current
+            if event.total and not self._provider_progress:
+                self._provider_count = max(1, event.total)
+            self._provider_progress.setdefault(event.provider, 0.0)
         elif kind in CHAT_PROGRESS and event.total:
-            done = event.current - (1 if kind == 'chat_started' else 0)
-            self.progress.value = min(1, ((self._provider_index - 1) + done / event.total)
-                                      / self._provider_count)
+            key = event.provider or str(self._provider_index)
+            if kind != 'chat_started':
+                done = min(event.total, self._provider_done.get(key, 0) + 1)
+                self._provider_done[key] = done
+                self._provider_progress[key] = max(
+                    self._provider_progress.get(key, 0.0), done / event.total)
+            self._apply_overall_progress()
         elif kind == 'provider_completed':
-            self.progress.value = event.current / event.total
+            key = event.provider or str(event.current)
+            self._provider_progress[key] = 1.0
+            self._apply_overall_progress()
         elif kind == 'run_completed':
+            self._max_progress = 1.0
             self.progress.value = 1
         elif kind == 'notice' and self.downloading:
             share = percent(event.message)
@@ -407,17 +475,30 @@ class Runs:
     def _show_status_line(self, event: ProgressEvent, name: str) -> None:
         kind = event.kind
         if kind == 'run_started':
+            self._active_status.clear()
             label = ACTIONS.get(event.message, event.message)
             self.current.value = f'Starting {label.lower()}…'
-        elif kind == 'provider_started':
-            self.current.value = f'{name}: connecting…'
+            return
+        if kind == 'notice' and self.downloading:
+            self.current.value = f'Downloading Chromium: {event.message}'
+            return
+        if kind == 'provider_started':
+            line = f'{name}: connecting…'
         elif kind in ('login_needed', 'listing', 'listed', 'captured', 'stopped'):
-            self.current.value = f'{name}: {event.message}'
+            line = f'{name}: {event.message}'
         elif kind in CHAT_PROGRESS and event.title:
             clean = ' '.join(event.title.splitlines()).strip()
-            self.current.value = f'{name}: {clean}'
-        elif kind == 'notice' and self.downloading:
-            self.current.value = f'Downloading Chromium: {event.message}'
+            line = f'{name}: {clean}'
+        elif kind == 'provider_completed':
+            self._active_status.pop(event.provider, None)
+            if self._active_status:
+                self.current.value = next(iter(self._active_status.values()))
+            return
+        else:
+            return
+        if event.provider:
+            self._active_status[event.provider] = line
+        self.current.value = line
 
     def merge_live_results(self, fresh: list[doctor.Check]) -> list[doctor.Check]:
         by_area = {check.area: check for check in self.live_results}

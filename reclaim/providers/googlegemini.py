@@ -18,6 +18,7 @@ images and citations are v1 gaps (documented below).
 from __future__ import annotations
 
 import contextlib
+import itertools
 import re
 import time
 from types import SimpleNamespace
@@ -91,21 +92,26 @@ def _prepare_rpc(page, tokens: dict) -> dict:
 def ensure_logged_in(page) -> dict:
     """Open Gemini and return its session tokens, waiting for Google login if needed."""
     browser.open_login_page(page, APP_URL)
-    time.sleep(3)
-    tokens = _page_tokens(page)
+    tokens = browser.wait_until_ready(page, lambda: _page_tokens(page), grace_s=3.0)
     if not tokens and browser.on_host('gemini.google.com')(page.url):
         with contextlib.suppress(Exception):
             page.reload(wait_until='domcontentloaded', timeout=60000)
-        time.sleep(2)
-        tokens = _page_tokens(page)
-        if not tokens and not browser.login_wait_disabled():
+        tokens = browser.wait_until_ready(page, lambda: _page_tokens(page), grace_s=2.0)
+
+    def reopen_gemini() -> None:
+        browser.open_login_page(page, APP_URL)
+        browser.wait_until_ready(page, lambda: _page_tokens(page), grace_s=3.0)
+
+    def go_signin() -> None:
+        if browser.on_host('gemini.google.com')(page.url):
             # Signed-out Gemini keeps the browser on gemini.google.com/app without
             # redirecting to accounts.google.com, so go to Google Sign-In directly.
             browser.open_login_page(page, SIGN_IN_URL)
-            time.sleep(2)
+
     if not tokens:
-        tokens = browser.wait_for_login(page, PROVIDER, 'Google',
-                                        lambda: _page_tokens(page))
+        tokens = browser.wait_for_login(
+            page, PROVIDER, 'Google', lambda: _page_tokens(page),
+            reopen=reopen_gemini, before_prompt=go_signin)
     return tokens
 
 
@@ -342,6 +348,14 @@ def _project_name(item: dict) -> str | None:
     return None
 
 
+def _next_reqid(s) -> int:
+    if isinstance(s.reqid, int):
+        reqid = s.reqid
+        s.reqid += 1
+        return reqid
+    return next(s.reqid)
+
+
 class GoogleGemini(engine.Provider):
     """What only Gemini does; the engine does the rest."""
 
@@ -349,16 +363,23 @@ class GoogleGemini(engine.Provider):
     folder = 'Google Gemini'
     description = 'Save Google Gemini chats to the database (update by default).'
     pace = 0.4
+    max_concurrency = 2
 
     def open(self, page):
         tokens = _prepare_rpc(page, ensure_logged_in(page))
-        # Each request carries a counter that keeps increasing during a session.
-        return SimpleNamespace(page=page, tokens=tokens, reqid=100000,
+        # Each request carries an increasing counter shared safely across workers.
+        return SimpleNamespace(page=page, tokens=tokens, reqid=itertools.count(100000),
                                listing_complete=True)
 
     def listing(self, s) -> list[engine.ChatRef]:
         s.listing_complete = True
-        chats, s.reqid = list_chats(s.page, s.tokens, s.reqid)
+        start = _next_reqid(s)
+        chats, end = list_chats(s.page, s.tokens, start)
+        if isinstance(s.reqid, int):
+            s.reqid = end
+        else:
+            for _ in range(max(0, end - start - 1)):
+                next(s.reqid)
         return [engine.ChatRef(id=c['id'], title=c.get('title', ''),
                                updated_at=c.get('updated_at'), data=c,
                                project=_project_name(c)) for c in chats]
@@ -367,14 +388,13 @@ class GoogleGemini(engine.Provider):
         return engine.ChatRef(id=url.rstrip('/').split('/')[-1].split('?')[0])
 
     def fetch(self, s, ref: engine.ChatRef) -> engine.Fetched:
-        chat, raw, s.reqid = fetch_chat(s.page, s.tokens, ref.id, s.reqid, ref.title)
+        chat, raw, _ = fetch_chat(s.page, s.tokens, ref.id, _next_reqid(s), ref.title)
         if ref.project:
             chat.project = ref.project
         return engine.Fetched(chat, raw=raw)
 
     def confirm_status(self, s, chat_id: str) -> str:
-        reqid = s.reqid
-        s.reqid += 1
+        reqid = _next_reqid(s)
         try:
             status, text = rpc_call(s.page, s.tokens, READ_RPC, [chat_id, 10], reqid, retries=1)
         except Exception:

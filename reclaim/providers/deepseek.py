@@ -15,11 +15,10 @@ from __future__ import annotations
 
 import json
 import re
-import time
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
-from ..core import browser, engine, retry
+from ..core import browser, concurrency, engine, retry
 from ..core.events import emit
 from ..core.model import Attachment, Chat, Turn
 
@@ -75,9 +74,11 @@ def ensure_logged_in(page):
     """Open DeepSeek and, when the page holds no login token or one DeepSeek
     refuses, ask the user to log in in the browser window and wait for one."""
     browser.open_login_page(page, BASE_URL)
-    time.sleep(3)
-    browser.wait_for_login(page, PROVIDER, 'DeepSeek', browser.LoginProbe(
-        lambda: bool(page.evaluate(_HAS_TOKEN_JS)), lambda _: _login_status(page)))
+    probe = browser.LoginProbe(
+        lambda: bool(page.evaluate(_HAS_TOKEN_JS)), lambda _: _login_status(page))
+    if not browser.wait_until_ready(page, probe, grace_s=3.0):
+        browser.wait_for_login(page, PROVIDER, 'DeepSeek', probe,
+                               reopen=lambda: browser.open_login_page(page, BASE_URL))
 
 
 # DeepSeek answers HTTP 200 for a chat that does not exist, with this error in
@@ -319,16 +320,17 @@ def materialize_attachments(page, chat: Chat, timeout_ms: int = 60000) -> int:
     then returns the SPA HTML page instead of the file — such responses are
     rejected (attachment stays link-only). One not downloaded stays a link,
     and the next update tries again (`engine.missed`). Returns files downloaded."""
+    pending = [att for turn in chat.turns for att in turn.attachments
+               if att.data is None and att.source_url]
+    problems = concurrency.run_bounded(
+        pending, lambda att: _download_attachment(page, att, timeout_ms),
+        max_workers=4, thread_name_prefix='reclaim-ds-file')
     ok = 0
-    for turn in chat.turns:
-        for att in turn.attachments:
-            if att.data is not None or not att.source_url:
-                continue
-            problem = _download_attachment(page, att, timeout_ms)
-            if problem:
-                engine.missed(PROVIDER, f'attachment {att.filename} ({problem})')
-            else:
-                ok += 1
+    for att, problem in zip(pending, problems, strict=True):
+        if problem:
+            engine.missed(PROVIDER, f'attachment {att.filename} ({problem})')
+        else:
+            ok += 1
     return ok
 
 
@@ -360,6 +362,7 @@ class DeepSeek(engine.Provider):
     folder = 'Deepseek Chat'
     description = 'Save DeepSeek chats to the database (update by default).'
     pace = 0.0
+    max_concurrency = 3
 
     def open(self, page):
         ensure_logged_in(page)

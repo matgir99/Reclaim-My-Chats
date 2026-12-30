@@ -219,12 +219,23 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(calls, [['--dry-run', '--limit', '1'], []])
 
     def test_log_mode_and_pacing(self):
-        self.provider.pace = 0.25
-        with patch.object(engine.time, 'sleep') as sleep:
+        import time as real_time
+
+        self.provider.pace = 0.08
+        starts: list[float] = []
+        original_fetch = self.provider.fetch
+
+        def timed_fetch(session, ref):
+            starts.append(real_time.monotonic())
+            return original_fetch(session, ref)
+
+        with patch.object(self.provider, 'fetch', side_effect=timed_fetch):
             _, out = self.run_engine('--log')
         self.assertIn('[2/3] Beta -> 2t,', out)
         self.assertIn('fake detail', out)
-        self.assertEqual([c.args[0] for c in sleep.call_args_list], [0.25, 0.25, 0.25])
+        self.assertEqual(len(starts), 3)
+        self.assertGreaterEqual(starts[1] - starts[0], 0.06)
+        self.assertGreaterEqual(starts[2] - starts[1], 0.06)
 
     def test_download_stops_after_current_chat_when_stop_is_set(self):
         stop = threading.Event()

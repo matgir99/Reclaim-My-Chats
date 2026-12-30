@@ -21,6 +21,7 @@ import json
 import os
 import re
 import socket
+import threading
 import time
 from pathlib import Path
 from typing import ClassVar
@@ -74,6 +75,7 @@ def write_attempt(out_dir: Path, started: float, code: int, error: str | None) -
 
 
 CHECKS_FILE = '.reclaim_checks.json'
+_checks_lock = threading.Lock()
 
 
 def read_checks(root: Path) -> dict[str, str]:
@@ -90,11 +92,12 @@ def read_checks(root: Path) -> dict[str, str]:
 def record_check(root: Path, provider: str, started: float | None = None) -> None:
     """Record when `provider` was last contacted successfully without touching the database."""
     root = Path(root)
-    root.mkdir(parents=True, exist_ok=True)
-    data = read_checks(root)
     ts = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(started or time.time()))
-    data[provider] = ts
-    atomic_write_text(root / CHECKS_FILE, json.dumps(data, indent=2, ensure_ascii=False) + '\n')
+    with _checks_lock:
+        root.mkdir(parents=True, exist_ok=True)
+        data = read_checks(root)
+        data[provider] = ts
+        atomic_write_text(root / CHECKS_FILE, json.dumps(data, indent=2, ensure_ascii=False) + '\n')
 
 
 def _inferred_state(payload: dict | None, rel_parts: tuple[str, ...]) -> str:
@@ -153,6 +156,7 @@ class SyncState:
         self.path = Path(out_dir) / f'.last_sync_{provider}.json'
         self.provider = provider
         self.readonly = not migrate
+        self._lock = threading.RLock()
         if migrate and not self.path.exists():
             legacy = self.LEGACY.get(provider)
             if legacy:
@@ -181,34 +185,38 @@ class SyncState:
     def _rebuild(self, problem: str, *, move_aside: bool) -> dict:
         """Records rebuilt from the chat.json files, reported as a warning.
         Read-only states (previews) never write or move anything."""
-        records = rebuild_records(self.path.parent)
-        if not records and not move_aside:
-            return records  # a provider folder without saved chats yet
-        where = ''
-        if move_aside and not self.readonly:
-            backup = self.path.with_name(
-                f'{self.path.name}.damaged-{time.strftime("%Y%m%d-%H%M%S")}')
-            os.replace(self.path, backup)
-            where = f'; the old file was kept as {backup.name}'
-        emit(None, 'warning', self.provider,
-             message=f'the sync record {self.path.name} {problem}{where}. '
-                     f'Rebuilt {len(records)} records from the chat folders.')
-        if not self.readonly:
-            self._state = records
-            self.save()
-        return records
+        with self._lock:
+            records = rebuild_records(self.path.parent)
+            if not records and not move_aside:
+                return records  # a provider folder without saved chats yet
+            where = ''
+            if move_aside and not self.readonly:
+                backup = self.path.with_name(
+                    f'{self.path.name}.damaged-{time.strftime("%Y%m%d-%H%M%S")}')
+                os.replace(self.path, backup)
+                where = f'; the old file was kept as {backup.name}'
+            emit(None, 'warning', self.provider,
+                 message=f'the sync record {self.path.name} {problem}{where}. '
+                         f'Rebuilt {len(records)} records from the chat folders.')
+            if not self.readonly:
+                self._state = records
+                self.save()
+            return records
 
     def known(self, chat_id: str) -> dict | None:
-        return self._state.get(chat_id)
+        with self._lock:
+            return self._state.get(chat_id)
 
     def records(self) -> dict[str, dict]:
         """Copy of all sync records keyed by chat id."""
-        return dict(self._state)
+        with self._lock:
+            return dict(self._state)
 
     def forget(self, chat_id: str) -> None:
         """Remove `chat_id` from the sync record after permanent deletion."""
-        if not self.readonly and self._state.pop(chat_id, None) is not None:
-            self.save()
+        with self._lock:
+            if not self.readonly and self._state.pop(chat_id, None) is not None:
+                self.save()
 
     def _saved_project(self, chat_id: str, prev: dict) -> tuple[bool, str | None]:
         """Whether the chat's project is known, and that project.
@@ -238,26 +246,28 @@ class SyncState:
     def classify(self, chat_id: str, updated_at, *, title: str | None = None,
                  project: str | _Keep | None = KEEP, state: str = 'active') -> str:
         """'new', 'restored', 'archived', 'changed', or 'unchanged'."""
-        prev = self._state.get(chat_id)
-        if prev is None:
-            return 'new'
-        prev_state = prev.get('state') or 'active'
-        if prev_state != state:
-            return 'restored' if state == 'active' else 'archived'
-        if self._metadata_changed(chat_id, prev, title, project):
-            return 'changed'
-        if updated_at is None:
-            previous_version = prev.get('updated_at')
-            if isinstance(previous_version, str) and re.fullmatch(
-                    r'None · \d+ files? not saved \(\d+ of \d+\)', previous_version):
+        with self._lock:
+            prev = self._state.get(chat_id)
+            if prev is None:
+                return 'new'
+            prev_state = prev.get('state') or 'active'
+            if prev_state != state:
+                return 'restored' if state == 'active' else 'archived'
+            if self._metadata_changed(chat_id, prev, title, project):
                 return 'changed'
-            return 'unchanged'
-        return 'changed' if prev.get('updated_at') != updated_at else 'unchanged'
+            if updated_at is None:
+                previous_version = prev.get('updated_at')
+                if isinstance(previous_version, str) and re.fullmatch(
+                        r'None · \d+ files? not saved \(\d+ of \d+\)', previous_version):
+                    return 'changed'
+                return 'unchanged'
+            return 'changed' if prev.get('updated_at') != updated_at else 'unchanged'
 
     def is_unchanged(self, chat_id: str, updated_at, *, title: str | None = None,
                      project: str | _Keep | None = KEEP, state: str = 'active') -> bool:
-        return self.classify(chat_id, updated_at, title=title, project=project,
-                             state=state) == 'unchanged'
+        with self._lock:
+            return self.classify(chat_id, updated_at, title=title, project=project,
+                                 state=state) == 'unchanged'
 
     def _resolve(self, md: str, chat_id: str | None = None) -> Path:
         return locate_recorded(self.path.parent, md, chat_id)
@@ -272,39 +282,41 @@ class SyncState:
         is in none (a chat moved out of its project), KEEP keeps the record's.
         `computer` names the computer whose files a chat was read from (only
         providers reading this computer's files set it); KEEP keeps the record's."""
-        out_dir = self.path.parent
-        current = Path(md_path)
-        prev = self._state.get(chat_id) or {}
-        previous = prev.get('md')
-        if not self.readonly and isinstance(previous, str) and previous:
+        with self._lock:
+            out_dir = self.path.parent
+            current = Path(md_path)
+            prev = self._state.get(chat_id) or {}
+            previous = prev.get('md')
+            if not self.readonly and isinstance(previous, str) and previous:
+                try:
+                    retire_previous(out_dir, chat_id, self._resolve(previous, chat_id), current)
+                except OSError as exc:
+                    emit(None, 'warning', self.provider,
+                         message=f'could not remove the previous folder of {chat_id}: {exc}')
             try:
-                retire_previous(out_dir, chat_id, self._resolve(previous, chat_id), current)
-            except OSError as exc:
-                emit(None, 'warning', self.provider,
-                     message=f'could not remove the previous folder of {chat_id}: {exc}')
-        try:
-            stored = current.resolve().relative_to(out_dir.resolve()).as_posix()
-        except ValueError:
-            stored = str(current)
-        resolved_title = title if title is not None else prev.get('title')
-        resolved_project = prev.get('project') if project is KEEP else project
-        resolved_computer = prev.get('computer') if computer is KEEP else computer
-        entry: dict = {'updated_at': updated_at, 'md': stored, 'state': state}
-        if resolved_title is not None:
-            entry['title'] = resolved_title
-        if resolved_project is not None:
-            entry['project'] = resolved_project
-        if resolved_computer is not None:
-            entry['computer'] = resolved_computer
-        self._state[chat_id] = entry
-        self.save()
+                stored = current.resolve().relative_to(out_dir.resolve()).as_posix()
+            except ValueError:
+                stored = str(current)
+            resolved_title = title if title is not None else prev.get('title')
+            resolved_project = prev.get('project') if project is KEEP else project
+            resolved_computer = prev.get('computer') if computer is KEEP else computer
+            entry: dict = {'updated_at': updated_at, 'md': stored, 'state': state}
+            if resolved_title is not None:
+                entry['title'] = resolved_title
+            if resolved_project is not None:
+                entry['project'] = resolved_project
+            if resolved_computer is not None:
+                entry['computer'] = resolved_computer
+            self._state[chat_id] = entry
+            self.save()
 
     def save(self):
-        if self.readonly:
-            return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(self.path, json.dumps(self._state, indent=2, ensure_ascii=False,
-                                                default=str))
+        with self._lock:
+            if self.readonly:
+                return
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(self.path, json.dumps(self._state, indent=2, ensure_ascii=False,
+                                                    default=str))
 
 
 def stats_text(stats: dict) -> str:

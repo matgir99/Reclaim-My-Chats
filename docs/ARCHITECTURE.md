@@ -33,9 +33,12 @@ window, `reclaim all` and single-provider commands. Before anything opens, it:
 An in-process lock also stops concurrent clicks in the window. Imports and the
 offline AI Studio parser use the same checks through `offline_session`.
 
-Providers run one after another. The browser opens when the first provider that
-needs it starts (`service._Browser`); one that cannot start fails those providers
-and not the others.
+Local coding-agent providers (`antigravity`, `claudecode`, `codex`; up to 3 at
+once) and cloud web providers (up to 4 dedicated tabs in one shared Chrome or
+Chromium context) run concurrently. The browser opens lazily when the first
+provider that needs it starts (`service._Browser`, backed by
+`core/browser_async.py`); a browser that cannot start fails those providers and
+not the others. `RunSummary.codes` stays in the user-selected provider order.
 
 ## Providers and the engine
 
@@ -44,13 +47,23 @@ what is specific to its service: `open` (log in and return a session), `listing`
 `from_url` and `fetch`. Its module holds one instance, `SPEC`, which
 `service.provider(name)` returns. The engine owns everything else: the options,
 the title, `--skip` and `--limit` filters, `--list`, `--dry-run`, skipping
-unchanged chats, the download loop with its progress events, saving, the run
+unchanged chats, bounded concurrent fetching with start-time pacing and a single
+pipelined background save queue per provider, progress events, saving, the run
 manifest and the exit code.
 
+Default download concurrency is 3 for `chatgpt`, `googleaistudio`, `deepseek`,
+and `kimi`, 2 for `claude` and `googlegemini`, and 1 for local coding agents.
+Attachment and image downloads inside a chat run up to 4 at once (preserving
+original order), and ChatGPT fetches up to 3 Project listings at once.
+`core/concurrency.py` propagates thread-local settings/routing state across
+workers while isolating per-worker `engine._MISSED` lists.
+
 **Requests** made from the page go through `core/retry.py`, one policy for all
-providers: 401 and 403 stop at once, 429 waits as long as `Retry-After` asks, and
-server errors and failed requests are retried briefly. A request that fails for
-good raises `retry.RequestFailed` with the HTTP status.
+providers: 401 and 403 stop at once, 429 waits as long as `Retry-After` asks
+(setting a shared `AdaptiveLimiter` cooldown across sibling workers, collapsing
+concurrency to 1, and doubling start pacing without stacking waits), and server
+errors and failed requests are retried briefly. A request that fails for good
+raises `retry.RequestFailed` with the HTTP status.
 
 **Missing files.** An image or file that cannot be downloaded or read is reported
 with `engine.missed`: the chat is saved without it, and the engine records a
@@ -85,22 +98,32 @@ The formats are in [FORMATS.md](FORMATS.md), and the web services' in
 
 ## Logins and the browser
 
-- **One window, one tab.** Chrome reopens the tabs of its last session, so a run
-  starts and ends by closing all but its own (`browser.launch`, `browser.close`).
-  The window stays minimised until a login is needed.
+- **One browser window, dedicated tab per cloud provider.** `core/browser_async.py`
+  runs Playwright's async persistent context on one background event-loop thread
+  and exposes thread-safe synchronous proxies (`PageProxy`, `ContextProxy`, and
+  friends) so provider worker threads drive separate tabs concurrently. A
+  sentinel tab stays open until shutdown; Chrome's restored tabs are closed at
+  start and end, and the window stays minimised until a login is needed.
+  Event-listener callbacks dispatch off the event-loop thread so handlers that
+  call back into `page.evaluate(...)` or `response.body()` cannot deadlock.
 - **Is the login still valid?** A page can keep a login its service has ended.
   ChatGPT, Claude and DeepSeek are asked with one small request
   (`browser.LoginProbe`); Kimi's token is tested the same way, and Google's pages
-  show their sign-in themselves. How each service refuses a login is in
-  [UPSTREAM_REVIEW.md](UPSTREAM_REVIEW.md#what-each-service-needs).
-- **Logins come last.** In a run of several providers, those that need a login run
-  again after the others (`service._run_providers`), each with its own full wait.
-  The check on startup waits with the browser in the background
-  (`browser.quiet_login`).
-- **Threads.** Playwright objects belong to the worker thread that started the
-  browser, so the window never calls them. *Bring browser forward* only sets a
-  flag, which the login waits (`wait_for_login`, `interactive_login`) act on within
-  a fraction of a second.
+  show their sign-in themselves. Startup readiness uses short polling
+  (`browser.wait_until_ready`) instead of fixed sleeps. How each service refuses
+  a login is in [UPSTREAM_REVIEW.md](UPSTREAM_REVIEW.md#what-each-service-needs).
+- **Logins come last, one at a time.** In a run of several providers, those that
+  need a login run again in a second pass after the other sources finish
+  (`service._run_providers`). Interactive waits serialize on `browser._login_gate`:
+  a queued provider reloads and re-probes once it enters the gate (so one Google
+  sign-in satisfies both AI Studio and Gemini), background tab creation pauses
+  while a login prompt holds focus, and the window minimizes only after the last
+  queued login finishes. The check on startup waits with the browser in the
+  background (`browser.quiet_login`).
+- **Threads.** Playwright calls marshal onto the hub's event-loop thread, and
+  *Bring browser forward* still uses a flag polled by the login waits
+  (`wait_for_login`, `interactive_login`) so the window never blocks on browser
+  calls.
 
 The browser comes from the user's system (`browser.find_chrome`) or from
 Playwright's browser folder (`browser.find_playwright_chromium`); it is not in the

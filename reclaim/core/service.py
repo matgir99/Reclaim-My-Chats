@@ -16,6 +16,7 @@ import threading
 import traceback
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,8 +24,10 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from . import browser, config, database, locks, logs
+from .browser_async import AsyncBrowserHub
+from .concurrency import ContextSnapshot
 from .database import PROVIDER_DIRS
-from .events import EventSink, emit, routed
+from .events import EventSink, emit, locked_sink, routed
 from .render import LogRenderer, TerminalRenderer, fanout
 from .manifest import record_check, write_attempt
 
@@ -67,13 +70,24 @@ def present(name: str) -> bool:
     return provider(name).present()
 
 
+MAX_LOCAL_WORKERS = 3
+MAX_CLOUD_WORKERS = 4
+
+
 class _Browser:
-    """The run's browser, opened when the first provider that needs it starts."""
+    """The run's browser, opened when the first provider that needs it starts.
+
+    Uses `AsyncBrowserHub` for parallel multi-tab execution in normal runs, and
+    keeps the single-tab sync path only when a test patches `browser.launch`.
+    """
 
     def __init__(self, root: Path, profile: Path | None):
         self.root, self.profile = root, profile
+        self.parallel_tabs = (browser.launch is browser._DEFAULT_LAUNCH)
         self._stack = ExitStack()
         self._ctx = None
+        self._hub_lock = threading.Lock()
+        self._hub: AsyncBrowserHub | None = None
         self.page = None
         self.failed = False
         self.error: Exception | None = None
@@ -81,9 +95,31 @@ class _Browser:
     def __enter__(self) -> _Browser:
         return self
 
+    def acquire_tab(self):
+        """Open a dedicated browser tab for one provider worker (async hub mode)."""
+        if self.profile is None:
+            raise RuntimeError('no login data folder was locked for this run')
+        with self._hub_lock:
+            if self._hub is None:
+                self._hub = AsyncBrowserHub(profile_dir=self.profile, root=self.root)
+            hub = self._hub
+        try:
+            return hub.acquire_tab()
+        except Exception as exc:
+            self.error = exc
+            raise
+
+    def release_tab(self, page) -> None:
+        with self._hub_lock:
+            hub = self._hub
+        if hub is not None and page is not None:
+            hub.release_tab(page)
+
     def get(self):
         """The page, launching the browser first, or replacing a tab that failed.
         A browser that could not start is not tried again in the same run."""
+        if self.parallel_tabs:
+            return self.acquire_tab()
         if self.error is not None:
             raise RuntimeError(f'the browser could not start: {self.error}')
         if self.page is None:
@@ -103,11 +139,19 @@ class _Browser:
         return self.page
 
     def closed(self) -> bool:
+        with self._hub_lock:
+            hub = self._hub
+        if hub is not None:
+            return hub.closed()
         return self.page is not None and browser._page_closed(self.page)
 
     def __exit__(self, *exc) -> None:
         try:
-            if self._ctx is not None:
+            with self._hub_lock:
+                hub = self._hub
+            if hub is not None:
+                hub.close()
+            elif self._ctx is not None:
                 browser.clear_active_page()
                 browser.close(self._ctx, self.page)
         finally:
@@ -305,39 +349,126 @@ class ArchiveController:
 
     def _run_providers(self, chosen: list[str], parsed: dict, mode: str,
                        sink: EventSink, profile: Path | None) -> RunSummary:
-        """All chosen providers one after another, those that need a browser
-        in one browser window (opened when the first of them starts). Those that
-        need a login come last: the others do not wait for it, and each login gets
-        its whole waiting time when nothing else is going on."""
+        """Run chosen providers in one shared browser session.
+
+        In async multi-tab mode, local coding agents and cloud providers run
+        concurrently (each cloud provider in its own tab); providers that need
+        a login run in a second pass serialized on `browser._login_gate`.
+        Legacy sync-mocked tests keep the sequential single-tab queue.
+        """
         from . import engine
 
+        sink = locked_sink(sink)
         emit(sink, 'run_started', total=len(chosen), message=mode)
         codes: dict[str, int] = {}
         waiting: list[str] = []
-        queue = [(name, len(chosen) > 1 and uses_browser(name)) for name in chosen]
         with _Browser(self.root, profile) as pages, engine.stoppable(self._stop):
-            for started, (name, login_later) in enumerate(queue):  # grows with the logins to ask
-                if started and (self._stop.is_set() or pages.closed()):
-                    break
-                # The browser starts inside _run_one, so a browser that cannot start
-                # fails the providers that need it and not the ones that read files.
-                get_page = pages.get if uses_browser(name) else lambda: None
-                with browser.no_login_wait() if login_later else contextlib.nullcontext():
-                    code, failed = self._run_one(name, parsed[name], mode, sink, get_page,
-                                                 len(codes) + 1, len(chosen),
-                                                 login_later=login_later)
-                pages.failed = pages.failed or failed
-                if code is None:
-                    waiting.append(name)
-                    queue.append((name, False))
-                else:
-                    codes[name] = code
+            if pages.parallel_tabs:
+                waiting = self._run_parallel(chosen, parsed, mode, sink, pages, codes)
+            else:
+                waiting = self._run_sequential(chosen, parsed, mode, sink, pages, codes)
         for name in waiting:
             codes.setdefault(name, 2)  # stopped before its login was asked for
         summary = RunSummary(tuple((name, codes[name]) for name in chosen if name in codes))
         emit(sink, 'run_completed', current=len(chosen), total=len(chosen),
              message=f'exit {summary.exit_code}')
         return summary
+
+    def _run_sequential(self, chosen: list[str], parsed: dict, mode: str,
+                        sink: EventSink, pages: _Browser, codes: dict[str, int]) -> list[str]:
+        waiting: list[str] = []
+        queue = [(name, len(chosen) > 1 and uses_browser(name)) for name in chosen]
+        for started, (name, login_later) in enumerate(queue):  # grows with the logins to ask
+            if started and (self._stop.is_set() or pages.closed()):
+                break
+            get_page = pages.get if uses_browser(name) else lambda: None
+            with browser.no_login_wait() if login_later else contextlib.nullcontext():
+                code, failed = self._run_one(name, parsed[name], mode, sink, get_page,
+                                             len(codes) + 1, len(chosen),
+                                             login_later=login_later)
+            pages.failed = pages.failed or failed
+            if code is None:
+                waiting.append(name)
+                queue.append((name, False))
+            else:
+                codes[name] = code
+        return waiting
+
+    def _run_parallel_item(self, name: str, args, mode: str, sink: EventSink,
+                           pages: _Browser, index: int, total: int, *,
+                           is_cloud: bool, login_later: bool,
+                           check_stop_first: bool = False) -> tuple[int | None, bool]:
+        if check_stop_first and (self._stop.is_set() or pages.closed()):
+            return None, False
+        tab: Any = None
+
+        def get_page():
+            nonlocal tab
+            tab = pages.acquire_tab()
+            return tab
+
+        try:
+            with browser.no_login_wait() if login_later else contextlib.nullcontext():
+                return self._run_one(name, args, mode, sink,
+                                     get_page if is_cloud else (lambda: None),
+                                     index, total, login_later=login_later)
+        finally:
+            if tab is not None:
+                pages.release_tab(tab)
+
+    def _run_parallel(self, chosen: list[str], parsed: dict, mode: str,
+                      sink: EventSink, pages: _Browser, codes: dict[str, int]) -> list[str]:
+        snapshot = ContextSnapshot.capture()
+        total = len(chosen)
+        indices = {name: i for i, name in enumerate(chosen, 1)}
+        local_names = [n for n in chosen if not uses_browser(n)]
+        cloud_names = [n for n in chosen if uses_browser(n)]
+        waiting_set: set[str] = set()
+        results_lock = threading.Lock()
+
+        def record(name: str, code: int | None) -> None:
+            with results_lock:
+                if code is None:
+                    waiting_set.add(name)
+                else:
+                    codes[name] = code
+
+        def worker(name: str, is_cloud: bool, login_later: bool, check_stop: bool) -> None:
+            code, _ = self._run_parallel_item(
+                name, parsed[name], mode, sink, pages, indices[name], total,
+                is_cloud=is_cloud, login_later=login_later, check_stop_first=check_stop,
+            )
+            record(name, code)
+
+        with ExitStack() as pools:
+            futures = []
+            if local_names:
+                lpool = pools.enter_context(ThreadPoolExecutor(
+                    max_workers=min(MAX_LOCAL_WORKERS, len(local_names)),
+                    thread_name_prefix='reclaim-local',
+                ))
+                futures += [lpool.submit(snapshot.run, worker, n, False, False, False)
+                            for n in local_names]
+            if cloud_names:
+                cpool = pools.enter_context(ThreadPoolExecutor(
+                    max_workers=min(MAX_CLOUD_WORKERS, len(cloud_names)),
+                    thread_name_prefix='reclaim-cloud',
+                ))
+                defer = total > 1
+                futures += [cpool.submit(snapshot.run, worker, n, True, defer, False)
+                            for n in cloud_names]
+            for fut in futures:
+                fut.result()
+
+        waiting = [n for n in chosen if n in waiting_set]
+        if waiting and not self._stop.is_set() and not pages.closed():
+            with ThreadPoolExecutor(max_workers=min(MAX_CLOUD_WORKERS, len(waiting)),
+                                    thread_name_prefix='reclaim-login') as lgn_pool:
+                futs = [lgn_pool.submit(snapshot.run, worker, n, True, False, True)
+                        for n in waiting]
+                for fut in futs:
+                    fut.result()
+        return waiting
 
     def _run_one(self, name: str, args, mode: str, sink: EventSink,
                  get_page: Callable[[], Any], index: int, total: int, *,

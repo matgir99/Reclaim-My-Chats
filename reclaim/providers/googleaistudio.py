@@ -16,12 +16,14 @@ import contextlib
 import base64
 import json
 import re
+import threading
 import time
 from html.parser import HTMLParser
 from types import SimpleNamespace
+from typing import Any
 from urllib.parse import urlsplit
 
-from ..core import browser, engine, retry
+from ..core import browser, concurrency, engine, retry
 from ..core.events import emit
 from ..core.model import Attachment, Chat, Turn
 
@@ -78,11 +80,13 @@ def init_replay(page):
                 with contextlib.suppress(Exception):
                     page.evaluate("(k) => { window.__msApiKey = k; }", k)
     page.on('request', grab_key)
-    page.goto(LIBRARY_URL, wait_until='domcontentloaded', timeout=60000)
-    time.sleep(2)
-    page.evaluate(RPC_JS)
-    time.sleep(4)
-    page.remove_listener('request', grab_key)
+    try:
+        page.goto(LIBRARY_URL, wait_until='domcontentloaded', timeout=60000)
+        page.evaluate(RPC_JS)
+        browser.wait_until_ready(page, lambda: page.evaluate('() => !!window.__msApiKey'),
+                                 grace_s=4.0)
+    finally:
+        page.remove_listener('request', grab_key)
 
 
 def rpc_call(page, name: str, payload: list, retries: int = 3, *,
@@ -102,21 +106,29 @@ def rpc_call(page, name: str, payload: list, retries: int = 3, *,
 class DriveClient:
     def __init__(self, page):
         self.page = page
-        self._token = None
-        self._token_ts = 0
+        self._token: str | None = None
+        self._token_ts = 0.0
+        self._token_lock = threading.Lock()
 
     def token(self) -> str:
-        if self._token and (time.time() - self._token_ts) < 1800:
-            return self._token
-        status, text = rpc_call(self.page, 'GenerateAccessToken', ['users/me'], record=False)
-        if status != 200:
-            raise RuntimeError(f'GenerateAccessToken HTTP {status}')
-        token = self._find_token(json.loads(text))
-        if not token:
-            raise RuntimeError('no access token in GenerateAccessToken response')
-        self._token = token
-        self._token_ts = time.time()
-        return token
+        with self._token_lock:
+            if self._token and (time.time() - self._token_ts) < 1800:
+                return self._token
+            status, text = rpc_call(self.page, 'GenerateAccessToken', ['users/me'], record=False)
+            if status != 200:
+                raise RuntimeError(f'GenerateAccessToken HTTP {status}')
+            token = self._find_token(json.loads(text))
+            if not token:
+                raise RuntimeError('no access token in GenerateAccessToken response')
+            self._token = token
+            self._token_ts = time.time()
+            return token
+
+    def _invalidate_token(self, failed: str) -> None:
+        with self._token_lock:
+            if self._token == failed:
+                self._token = None
+                self._token_ts = 0.0
 
     @staticmethod
     def _find_token(o):
@@ -136,13 +148,13 @@ class DriveClient:
         return None
 
     def _get(self, url: str, timeout: int = 120000):
-        resp = None
         for attempt in range(2):
+            tok = self.token()
             resp = self.page.request.get(
-                url, headers={'Authorization': f'Bearer {self.token()}'},
+                url, headers={'Authorization': f'Bearer {tok}'},
                 timeout=timeout)
             if resp.status == 401 and attempt == 0:
-                self._token = None
+                self._invalidate_token(tok)
                 continue
             return resp
         raise RuntimeError('unreachable')
@@ -209,19 +221,29 @@ def parse_rpc(data) -> dict:
         return {'title': '', 'entries': [], 'error': str(e)}
 
 
+def _fetch_drive_attachment(drive: DriveClient, fid: str) -> tuple[str, bytes | None]:
+    name = f'drive_file_{fid[:12]}'
+    meta = drive.metadata(fid)
+    if meta.get('name'):
+        name = re.sub(r'[^\w\-_. ]', '', meta['name'])[:80].strip() or name
+    return name, drive.fetch(fid)
+
+
 def entries_to_chat(parsed: dict, chat_id: str, source_url: str,
                     drive: DriveClient | None = None) -> Chat:
     """Materialize parsed entries into a canonical Chat (downloads attachments)."""
+    entries = parsed.get('entries', [])
+    fids = [fid for e in entries for fid in e['attachments']]
+    fetched = (concurrency.run_bounded(
+        fids, lambda fid: _fetch_drive_attachment(drive, fid),
+        max_workers=4, thread_name_prefix='reclaim-ais-drv')
+               if drive and fids else [])
+    results = iter(fetched)
     turns = []
-    for e in parsed.get('entries', []):
+    for e in entries:
         atts = []
         for fid in e['attachments']:
-            name, data = f'drive_file_{fid[:12]}', None
-            if drive:
-                meta = drive.metadata(fid)
-                if meta.get('name'):
-                    name = re.sub(r'[^\w\-_. ]', '', meta['name'])[:80].strip() or name
-                data = drive.fetch(fid)
+            name, data = next(results) if drive else (f'drive_file_{fid[:12]}', None)
             atts.append(Attachment(
                 filename=name,
                 kind='image' if re.search(r'\.(png|jpe?g|gif|webp)$', name, re.IGNORECASE) else 'document',
@@ -237,12 +259,26 @@ def entries_to_chat(parsed: dict, chat_id: str, source_url: str,
 # ---------------------------------------------------------------------------
 # Library listing + login
 # ---------------------------------------------------------------------------
-def ensure_logged_in(page):
+def _login_probe_ready(page) -> bool:
+    if 'accounts.google.com' in page.url:
+        return True
+    ctx = getattr(page, 'context', None)
+    if ctx is None:
+        return False
+    return any(c.get('name') in ('SAPISID', '__Secure-3PAPISID') for c in ctx.cookies())
+
+
+def _reopen_library(page) -> None:
     browser.open_login_page(page, LIBRARY_URL)
-    time.sleep(3)
+    browser.wait_until_ready(page, lambda: _login_probe_ready(page), grace_s=3.0)
+
+
+def ensure_logged_in(page):
+    _reopen_library(page)
     browser.interactive_login(page, 'accounts.google.com',
                               browser.on_host('aistudio.google.com'), 'Google',
-                              provider=PROVIDER)
+                              provider=PROVIDER,
+                              reopen=lambda: _reopen_library(page))
 
 
 def get_chat_list(page) -> list[dict]:
@@ -512,6 +548,24 @@ def extract_dom_fallback(page) -> dict:
 # ---------------------------------------------------------------------------
 # Main (scrape mode)
 # ---------------------------------------------------------------------------
+def _fallback_extract(page, url: str) -> tuple[dict | None, str]:
+    """Run intercept/DOM fallbacks in a secondary tab so `s.page` stays undisturbed."""
+    ctx = getattr(page, 'context', None)
+    new_page = getattr(ctx, 'new_page', None)
+    temp: Any = new_page() if callable(new_page) else None
+    target: Any = temp if temp is not None else page
+    try:
+        parsed = intercept_rpc(target, url)
+        if parsed is not None and parsed.get('entries'):
+            return parsed, 'intercept'
+        target.goto(url, wait_until='domcontentloaded', timeout=60000)
+        return extract_dom_fallback(target), 'dom'
+    finally:
+        if temp is not None:
+            with contextlib.suppress(Exception):
+                temp.close()
+
+
 class GoogleAIStudio(engine.Provider):
     """What only AI Studio does; the engine does the rest."""
 
@@ -519,6 +573,7 @@ class GoogleAIStudio(engine.Provider):
     folder = 'Google AI Studio'
     description = 'Save Google AI Studio chats to the database (update by default).'
     pace = 0.0
+    max_concurrency = 3
 
     def open(self, page):
         ensure_logged_in(page)
@@ -551,12 +606,7 @@ class GoogleAIStudio(engine.Provider):
         parsed = parse_rpc(json.loads(text)) if status == 200 else None
         path = 'rpc'
         if parsed is None or not parsed.get('entries'):
-            parsed = intercept_rpc(s.page, url)
-            path = 'intercept'
-        if parsed is None or not parsed.get('entries'):
-            s.page.goto(url, wait_until='domcontentloaded', timeout=60000)
-            parsed = extract_dom_fallback(s.page)
-            path = 'dom'
+            parsed, path = _fallback_extract(s.page, url)
         if parsed is None:
             raise RuntimeError('all extraction paths failed')
         chat = entries_to_chat(parsed, ref.id, url, drive=s.drive)

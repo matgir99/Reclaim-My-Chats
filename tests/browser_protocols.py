@@ -11,8 +11,12 @@ are synthetic. This never opens the user's persistent browser profile.
 from __future__ import annotations
 
 import json
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import ClassVar
@@ -23,6 +27,7 @@ from playwright.sync_api import Browser, Playwright, Route, sync_playwright
 
 from reclaim.core import browser as reclaim_browser
 from reclaim.core import retry
+from reclaim.core.browser_async import AsyncBrowserHub
 from reclaim.core.events import ProgressEvent, routed
 from reclaim.core.service import ArchiveController
 from reclaim.providers import chatgpt, claude, deepseek
@@ -121,9 +126,8 @@ class TestBrowserProtocols(unittest.TestCase):
         self.context.add_cookies([{'name': '_account', 'value': 'synthetic-missing',
                                   'domain': 'chatgpt.com', 'path': '/'}])
         self.page.goto('https://chatgpt.com/')
-        with patch.object(chatgpt.time, 'sleep'):
-            with self.assertRaisesRegex(RuntimeError, 'workspace could not be resolved'):
-                chatgpt._get(self.page, 'synthetic-token', 'https://chatgpt.com/backend-api/conversations')
+        with self.assertRaisesRegex(RuntimeError, 'workspace could not be resolved'):
+            chatgpt._get(self.page, 'synthetic-token', 'https://chatgpt.com/backend-api/conversations')
         self.assertFalse(any(urlsplit(request['url']).path == '/backend-api/conversations'
                              for request in self.requests))
 
@@ -148,7 +152,7 @@ class TestBrowserProtocols(unittest.TestCase):
             self.responses['/api/auth/session'] = {'accessToken': 'new-token'}
             return False
 
-        with (patch.object(chatgpt.time, 'sleep'), routed(events.append),
+        with (routed(events.append),
               patch.object(reclaim_browser, '_sleep_stopping', side_effect=log_in) as waits):
             with reclaim_browser.no_login_wait(), self.assertRaises(reclaim_browser.LoginRequiredError):
                 chatgpt.ensure_logged_in(self.page)
@@ -162,7 +166,7 @@ class TestBrowserProtocols(unittest.TestCase):
                                    'domain': 'chatgpt.com', 'path': '/'}])
         self._refuse_until_login('**/backend-api/accounts/check/**', 'authorization', 'new-token')
         self.responses['/api/auth/session'] = {'accessToken': 'ended-token'}
-        with (patch.object(chatgpt.time, 'sleep'), routed(lambda _: None),
+        with (routed(lambda _: None),
               reclaim_browser.no_login_wait(),
               self.assertRaises(reclaim_browser.LoginRequiredError)):
             chatgpt.ensure_logged_in(self.page)
@@ -186,7 +190,7 @@ class TestBrowserProtocols(unittest.TestCase):
             return False
 
         events: list[ProgressEvent] = []
-        with (patch.object(claude.time, 'sleep'), routed(events.append),
+        with (routed(events.append),
               patch.object(reclaim_browser, '_sleep_stopping', side_effect=log_in)):
             self.assertEqual(claude.ensure_logged_in(self.page), 'synthetic-org')
         self.assertEqual([e.kind for e in events], ['login_needed', 'logged_in'])
@@ -208,7 +212,7 @@ class TestBrowserProtocols(unittest.TestCase):
             return False
 
         events: list[ProgressEvent] = []
-        with (patch.object(deepseek.time, 'sleep'), routed(events.append),
+        with (routed(events.append),
               patch.object(reclaim_browser, '_sleep_stopping', side_effect=log_in) as waits):
             deepseek.ensure_logged_in(self.page)
         self.assertEqual(waits.call_count, 1)
@@ -220,7 +224,7 @@ class TestBrowserProtocols(unittest.TestCase):
         self.context.add_cookies([
             {'name': 'sessionKey', 'value': 'synthetic-session', 'domain': 'claude.ai', 'path': '/'},
             {'name': 'lastActiveOrg', 'value': 'synthetic-org', 'domain': 'claude.ai', 'path': '/'}])
-        with patch.object(claude.time, 'sleep'), reclaim_browser.no_login_wait():
+        with reclaim_browser.no_login_wait():
             self.assertEqual(claude.ensure_logged_in(self.page), 'synthetic-org')
 
     def test_claude_existing_session_opens_claude_before_page_requests(self):
@@ -232,9 +236,8 @@ class TestBrowserProtocols(unittest.TestCase):
         self.responses[path] = []
         self.responses['/api/organizations'] = []
         self.assertEqual(self.page.url, 'about:blank')
-        with patch.object(claude.time, 'sleep'):
-            self.assertEqual(claude.ensure_logged_in(self.page), 'synthetic-org')
-            self.assertEqual(claude._get(self.page, 'https://claude.ai' + path + '?limit=1'), [])
+        self.assertEqual(claude.ensure_logged_in(self.page), 'synthetic-org')
+        self.assertEqual(claude._get(self.page, 'https://claude.ai' + path + '?limit=1'), [])
         self.assertEqual(urlsplit(self.page.url).hostname, 'claude.ai')
 
     def test_blocked_providers_fail_before_sign_in_and_the_next_provider_runs(self):
@@ -252,8 +255,7 @@ class TestBrowserProtocols(unittest.TestCase):
               patch('reclaim.providers.kimi.base_url', return_value='https://www.kimi.ai'),
               patch.object(reclaim_browser, 'launch', return_value=(Mock(), self.page)),
               patch.object(reclaim_browser, 'ask_for_login',
-                           side_effect=AssertionError('unexpected sign-in prompt')) as ask,
-              patch.object(claude.time, 'sleep')):
+                           side_effect=AssertionError('unexpected sign-in prompt')) as ask):
             result = ArchiveController(Path(root)).run(
                 ['deepseek', 'kimi', 'claude'], 'check', events.append)
         ask.assert_not_called()
@@ -317,6 +319,177 @@ class TestBrowserProtocols(unittest.TestCase):
                       for parts in reclaim_browser._PLAYWRIGHT_CHROMIUM_PATHS]
         expected = Path(self.playwright.chromium.executable_path).resolve()
         self.assertIn(expected, candidates)
+
+
+class TestAsyncBrowserHub(unittest.TestCase):
+    hub: ClassVar[AsyncBrowserHub]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.hub = AsyncBrowserHub.ephemeral(headless=True)
+        cls.hub.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.hub.close()
+
+    def test_parallel_tabs_overlap_fetches_and_keep_anchor_open(self):
+        tab1 = self.hub.acquire_tab()
+        tab2 = self.hub.acquire_tab()
+
+        def route(r):
+            path = urlsplit(r.request.url).path
+            if path == '/api/slow':
+                time.sleep(0.25)
+                r.fulfill(status=200, content_type='application/json', body='{"ok":true}')
+            else:
+                r.fulfill(status=200, content_type='text/html',
+                          body='<html><body><div id="box">hi</div></body></html>')
+
+        tab1.context.route('**/*', route)
+        tab1.goto('https://parallel.test/')
+        tab2.goto('https://parallel.test/')
+        try:
+            def work(tab, count):
+                def fetch_one(_i):
+                    return tab.evaluate(
+                        "async () => (await fetch('/api/slow')).json()")
+                with ThreadPoolExecutor(max_workers=count) as pool:
+                    return list(pool.map(fetch_one, range(count)))
+
+            t0 = time.monotonic()
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                r1 = pool.submit(work, tab1, 2)
+                r2 = pool.submit(work, tab2, 2)
+                self.assertEqual(r1.result(), [{'ok': True}, {'ok': True}])
+                self.assertEqual(r2.result(), [{'ok': True}, {'ok': True}])
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 0.85, f'expected overlapped fetches, took {elapsed:.2f}s')
+        finally:
+            self.hub.release_tab(tab1)
+            self.hub.release_tab(tab2)
+        self.assertFalse(self.hub.closed())
+
+    def test_event_listeners_expect_response_handles_and_cdp_do_not_deadlock(self):
+        tab = self.hub.acquire_tab()
+        seen_body: dict[str, str] = {}
+        seen_key: list[str] = []
+        done = threading.Event()
+
+        def route(r):
+            path = urlsplit(r.request.url).path
+            if path == '/api/payload':
+                r.fulfill(status=200, content_type='application/json',
+                          body='{"kind":"synthetic"}')
+            else:
+                r.fulfill(status=200, content_type='text/html',
+                          body='<html><body><div id="shot" style="width:40px;height:40px;'
+                               'background:#4f46e5">x</div></body></html>')
+
+        tab.context.route('**/*', route)
+
+        def on_request(req):
+            if '/api/payload' in req.url:
+                tab.evaluate('() => { window.__cbRan = true; }')
+                seen_key.append('ran')
+
+        def on_response(resp):
+            if '/api/payload' in resp.url:
+                seen_body['text'] = resp.body().decode('utf-8')
+                done.set()
+
+        tab.on('request', on_request)
+        tab.on('response', on_response)
+        try:
+            with tab.expect_response(lambda r: '/api/payload' in r.url, timeout=10000) as info:
+                tab.goto('https://events.test/')
+                fetched = tab.evaluate("async () => (await fetch('/api/payload')).json()")
+            self.assertEqual(fetched, {'kind': 'synthetic'})
+            self.assertEqual(info.value.json(), {'kind': 'synthetic'})
+            self.assertTrue(done.wait(timeout=5))
+            self.assertEqual(json.loads(seen_body['text']), {'kind': 'synthetic'})
+            self.assertEqual(seen_key, ['ran'])
+            self.assertTrue(tab.evaluate('() => window.__cbRan'))
+
+            handle = tab.evaluate_handle("() => document.querySelector('#shot')")
+            png = handle.screenshot()  # type: ignore[attr-defined]
+            handle.dispose()
+            self.assertTrue(png.startswith(b'\x89PNG'))
+
+            cdp = tab.context.new_cdp_session(tab)
+            target = cdp.send('Target.getTargetInfo')
+            self.assertIn('targetInfo', target)
+            cdp.detach()
+
+            class _Handler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    time.sleep(0.15)
+                    body = b'{"kind":"synthetic"}'
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, format: str, *args: object) -> None:
+                    pass
+
+            server = ThreadingHTTPServer(('127.0.0.1', 0), _Handler)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                url = f'http://127.0.0.1:{server.server_port}/api/payload'
+                t0 = time.monotonic()
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    responses = list(pool.map(lambda _: tab.request.get(url), range(2)))
+                self.assertLess(time.monotonic() - t0, 0.28)
+                for api_resp in responses:
+                    self.assertEqual(api_resp.status, 200)
+                    self.assertEqual(api_resp.json(), {'kind': 'synthetic'})
+                    api_resp.dispose()
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+        finally:
+            tab.remove_listener('request', on_request)
+            tab.remove_listener('response', on_response)
+            self.hub.release_tab(tab)
+
+    def test_chatgpt_workspace_lookup_deduplicates_concurrent_requests(self):
+        tab1 = self.hub.acquire_tab()
+        checks = 0
+        lock = threading.Lock()
+
+        def route(r):
+            nonlocal checks
+            path = urlsplit(r.request.url).path
+            if path == '/backend-api/accounts/check/v4-2023-04-27':
+                with lock:
+                    checks += 1
+                time.sleep(0.15)
+                r.fulfill(status=200, content_type='application/json', body=json.dumps({
+                    'accounts': {'ws-1': {'account': {'account_id': 'acc-1'}}}}))
+            elif path.startswith('/backend-api/item'):
+                acct = r.request.all_headers().get('chatgpt-account-id')
+                r.fulfill(status=200, content_type='application/json',
+                          body=json.dumps({'acct': acct}))
+            else:
+                r.fulfill(status=200, content_type='text/html', body='<html></html>')
+
+        tab1.context.route('**/*', route)
+        tab1.context.add_cookies([{'name': '_account', 'value': 'ws-1',
+                                   'domain': 'chatgpt.com', 'path': '/'}])
+        tab1.goto('https://chatgpt.com/')
+        try:
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                results = list(pool.map(
+                    lambda i: chatgpt._get(tab1, 'tok', f'https://chatgpt.com/backend-api/item/{i}'),
+                    range(3)))
+            self.assertEqual(checks, 1)
+            self.assertEqual([r['acct'] for r in results], ['acc-1', 'acc-1', 'acc-1'])
+        finally:
+            self.hub.release_tab(tab1)
 
 
 if __name__ == '__main__':

@@ -97,3 +97,16 @@ def emit(sink: EventSink | None, kind: str, provider: str = '',
          title: str = '', current: int = 0, total: int = 0,
          message: str = '', detail: str = '') -> None:
     resolve(sink)(ProgressEvent(kind, provider, title, current, total, message, detail))
+
+
+def locked_sink(sink: EventSink) -> EventSink:
+    """Wrap `sink` with a lock so concurrent threads never interleave events."""
+    if getattr(sink, '_reclaim_locked', False):
+        return sink
+    lock = threading.Lock()
+
+    def send(event: ProgressEvent) -> None:
+        with lock:
+            sink(event)
+    send._reclaim_locked = True  # type: ignore[attr-defined]
+    return send
