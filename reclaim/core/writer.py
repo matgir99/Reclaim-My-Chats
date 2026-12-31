@@ -45,6 +45,7 @@ import time
 import zlib
 from collections.abc import Collection
 from pathlib import Path
+from urllib.parse import quote
 
 from .fsutil import atomic_write_bytes, atomic_write_text, windows_retry_op
 from .model import Chat
@@ -465,6 +466,11 @@ def _dump_chat_json(chat: Chat, chat_dir: Path, saved: list[dict], md_name: str,
                       json.dumps(payload, indent=2, ensure_ascii=False, default=str))
 
 
+def _md_target(filename: str) -> str:
+    """Percent-encode a local filename so CommonMark links open in viewers."""
+    return quote(filename, safe='')
+
+
 class _Media:
     """Writes one chat's images and attachments and their Markdown lines."""
 
@@ -481,7 +487,7 @@ class _Media:
         fname = self.dedup.unique(f'image_{self._inline}{img_ext(raw)}')
         atomic_write_bytes(self.dir / fname, raw)
         rec['images'].append(fname)
-        out.append(f'![{fname}]({fname})\n\n')
+        out.append(f'![{fname}]({_md_target(fname)})\n\n')
 
     def attachment(self, att, rec: dict, out: list[str]) -> None:
         # Reserve the name even when the download failed: the copy saved by an
@@ -496,12 +502,13 @@ class _Media:
                 'source_url': att.source_url, 'description': att.description})
             return
         atomic_write_bytes(self.dir / fname, att.data)
+        target = _md_target(fname)
         if att.kind == 'image':
             self.images += 1
-            out.append(f'![{fname}]({fname})\n\n')
+            out.append(f'![{fname}]({target})\n\n')
         else:
             self.docs += 1
-            out.append(f'**Attachment:** [{fname}]({fname})\n\n')
+            out.append(f'**Attachment:** [{fname}]({target})\n\n')
         rec['attachments'].append({'filename': fname, 'kind': att.kind, 'saved': True})
 
 
