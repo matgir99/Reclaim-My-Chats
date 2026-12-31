@@ -11,6 +11,7 @@ printed, such as a library's warning, is logged too.
 from __future__ import annotations
 
 import contextlib
+import os
 import sys
 import threading
 import traceback
@@ -177,6 +178,32 @@ class BusyOperationError(RuntimeError):
 def _readonly(args) -> bool:
     """True for runs that write nothing: previews and title lists."""
     return bool(getattr(args, 'dry_run', False) or getattr(args, 'list', False))
+
+
+def _provider_output_dir(root: Path, name: str, args) -> Path:
+    raw = getattr(args, 'output_dir', None)
+    path = Path(raw) if raw is not None else database.provider_dir(
+        config.archive_root(root), name, local_subdir=config.local_agents_subdir(root))
+    try:
+        resolved = path.resolve()
+    except OSError:
+        resolved = path
+    return Path(os.path.normcase(str(resolved)))
+
+
+def _outputs_overlap(root: Path, chosen: list[str], parsed: dict, mode: str) -> bool:
+    """True when two writing providers target the same or nested directories."""
+    if mode in ('dry-run', 'check', 'capture'):
+        return False
+    dirs = [_provider_output_dir(root, name, parsed[name])
+            for name in chosen if not _readonly(parsed[name])]
+    if len(dirs) < 2:
+        return False
+    for i, a in enumerate(dirs):
+        for b in dirs[i + 1:]:
+            if a == b or a in b.parents or b in a.parents:
+                return True
+    return False
 
 
 def _may_create(root: Path, db: Path) -> bool:
@@ -363,7 +390,7 @@ class ArchiveController:
         codes: dict[str, int] = {}
         waiting: list[str] = []
         with _Browser(self.root, profile) as pages, engine.stoppable(self._stop):
-            if pages.parallel_tabs:
+            if pages.parallel_tabs and not _outputs_overlap(self.root, chosen, parsed, mode):
                 waiting = self._run_parallel(chosen, parsed, mode, sink, pages, codes)
             else:
                 waiting = self._run_sequential(chosen, parsed, mode, sink, pages, codes)
@@ -381,11 +408,18 @@ class ArchiveController:
         for started, (name, login_later) in enumerate(queue):  # grows with the logins to ask
             if started and (self._stop.is_set() or pages.closed()):
                 break
-            get_page = pages.get if uses_browser(name) else lambda: None
-            with browser.no_login_wait() if login_later else contextlib.nullcontext():
-                code, failed = self._run_one(name, parsed[name], mode, sink, get_page,
-                                             len(codes) + 1, len(chosen),
-                                             login_later=login_later)
+            if pages.parallel_tabs:
+                code, failed = self._run_parallel_item(
+                    name, parsed[name], mode, sink, pages,
+                    len(codes) + 1, len(chosen),
+                    is_cloud=uses_browser(name), login_later=login_later,
+                )
+            else:
+                get_page = pages.get if uses_browser(name) else lambda: None
+                with browser.no_login_wait() if login_later else contextlib.nullcontext():
+                    code, failed = self._run_one(name, parsed[name], mode, sink, get_page,
+                                                 len(codes) + 1, len(chosen),
+                                                 login_later=login_later)
             pages.failed = pages.failed or failed
             if code is None:
                 waiting.append(name)

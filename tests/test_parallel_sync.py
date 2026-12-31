@@ -15,7 +15,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from reclaim.core import browser, config, database, engine, events, logs, manifest, render, retry
+from reclaim.core import (
+    browser, config, database, engine, events, logs, manifest, render, retry, service,
+)
 from reclaim.core.concurrency import AdaptiveLimiter, ContextSnapshot, run_bounded
 from reclaim.core.events import ProgressEvent
 from reclaim.core.manifest import SyncState, read_checks, record_check
@@ -259,6 +261,66 @@ class TestParallelControllerAndEngine(unittest.TestCase):
         self.assertEqual(summary.codes, (('chatgpt', 0), ('claude', 0), ('deepseek', 2), ('codex', 0)))
         self.assertEqual(login_calls, 1)
         self.assertEqual(len(tabs_released), 4)  # 3 Pass 1 cloud tabs + 1 Pass 2 login tab
+
+    def test_controller_serializes_providers_sharing_output_dir(self):
+        tabs_released: list[str] = []
+        provs = {
+            'chatgpt': _StubProvider('chatgpt', True),
+            'claude': _StubProvider('claude', True),
+        }
+        in_flight = 0
+        max_in_flight = 0
+        state_lock = threading.Lock()
+
+        def run_serial(_self_p, _page, _args, sink=None):
+            nonlocal in_flight, max_in_flight
+            with state_lock:
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+            try:
+                time.sleep(0.04)
+                return 0
+            finally:
+                with state_lock:
+                    in_flight -= 1
+
+        barrier = threading.Barrier(2, timeout=3)
+
+        def run_parallel_ro(_self_p, _page, _args, sink=None):
+            barrier.wait()
+            return 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            database.init(root / 'chats')
+            shared = root / 'chats' / 'Shared'
+            shared.mkdir()
+            with (patch('reclaim.core.service.provider', side_effect=provs.__getitem__),
+                  patch('reclaim.core.service.AsyncBrowserHub',
+                        lambda **kw: _FakeHub(tabs_released, **kw)),
+                  patch.object(_StubProvider, 'run_session', run_serial)):
+                summary = ArchiveController(root).run_cli(
+                    ['chatgpt', 'claude'], ['-o', str(shared)])
+            self.assertEqual(summary.codes, (('chatgpt', 0), ('claude', 0)))
+            self.assertEqual(max_in_flight, 1)
+            self.assertEqual(len(tabs_released), 2)
+
+            tabs_released.clear()
+            with (patch('reclaim.core.service.provider', side_effect=provs.__getitem__),
+                  patch('reclaim.core.service.AsyncBrowserHub',
+                        lambda **kw: _FakeHub(tabs_released, **kw)),
+                  patch.object(_StubProvider, 'run_session', run_parallel_ro)):
+                summary_ro = ArchiveController(root).run_cli(
+                    ['chatgpt', 'claude'], ['--dry-run', '-o', str(shared)])
+            self.assertEqual(summary_ro.codes, (('chatgpt', 0), ('claude', 0)))
+            self.assertEqual(len(tabs_released), 2)
+
+            nested = {'chatgpt': SimpleNamespace(output_dir=str(shared)),
+                      'claude': SimpleNamespace(output_dir=str(shared / 'sub'))}
+            sibling = {'chatgpt': SimpleNamespace(output_dir=str(root / 'chats' / 'ChatGPT')),
+                       'claude': SimpleNamespace(output_dir=str(root / 'chats' / 'Claude'))}
+            self.assertTrue(service._outputs_overlap(root, ['chatgpt', 'claude'], nested, 'cli'))
+            self.assertFalse(service._outputs_overlap(root, ['chatgpt', 'claude'], sibling, 'cli'))
 
     def test_engine_pipelined_saves_are_ordered_and_collision_safe(self):
         with tempfile.TemporaryDirectory() as tmp:
