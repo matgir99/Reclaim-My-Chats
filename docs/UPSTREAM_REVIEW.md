@@ -77,6 +77,14 @@ is kept.
   Logged out, it stays on gemini.google.com, so the app opens Google's sign-in.
 - The answer to a request is the `wrb.fr` record with its id, not a fixed position
   in the response. Turns come newest first. One read returns up to 10,000 turns.
+- **Images:** an address without a size at its end gives a small copy; `=s0` gives
+  the original. A message lists its own files at [4][0][3] of its prompt, and repeats
+  those of earlier messages at [4][0][4].
+- **Inserted blocks:** the text holds a `http://googleusercontent.com/…` address in
+  place of each step list, place card, web image or generated image, and the block is
+  in `candidate[12]`. `gemini_blocks.py` describes the format. For a web image the app
+  takes Google's copy and links the website, which it never contacts.
+- v3.3.12 and earlier saved neither. **Re-download all chats…** fetches them.
 
 ### Google AI Studio
 
@@ -119,7 +127,7 @@ is kept.
 - **Kimi** chats beyond 1,000 messages, and **Gemini** chats beyond 10,000 turns,
   stop with an error instead of being saved in part.
 - **Not saved:** Claude research artifacts, sandbox files and tool output; Gemini
-  images, citations and research reports.
+  interactive visuals, citations and research reports.
 - **Chats saved before November 2026** can miss answers (Claude, Gemini, Kimi) or
   show citation markers (ChatGPT). **Re-download all chats…** repairs them.
 - **ChatGPT chats saved with v3.3.12 or earlier** can miss attachments that
