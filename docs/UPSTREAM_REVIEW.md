@@ -85,6 +85,13 @@ is kept.
   that the login is done.
 - A chat is read by calling the page's own request again, then by capturing the
   response while the page loads the chat, then from the page itself.
+- **Attachments** sit at fixed positions of a message: Drive images at [1], Drive
+  documents at [3], an image or a file inside the chat at [12] and [23], a YouTube
+  video at [13]. The chat's own file in Drive names these fields (`driveImage`,
+  `driveDocument`, `inlineImage`, `inlineFile`, `youtubeVideo`). A message with
+  another kind is saved with a note, and a warning.
+- v3.3.12 and earlier left out the documents and videos. **Re-download all chats…**
+  fetches them.
 
 ### DeepSeek
 
