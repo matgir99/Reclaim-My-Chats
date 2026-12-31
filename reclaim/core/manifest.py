@@ -22,6 +22,7 @@ import os
 import re
 import socket
 import time
+from collections.abc import Collection
 from pathlib import Path
 from typing import ClassVar
 
@@ -209,6 +210,31 @@ class SyncState:
     def forget(self, chat_id: str) -> None:
         """Remove `chat_id` from the sync record after permanent deletion."""
         if not self.readonly and self._state.pop(chat_id, None) is not None:
+            self.save()
+
+    def hold(self, chat_ids: Collection[str]) -> None:
+        """Keep `chat_ids` held for review across later updates."""
+        if self.readonly:
+            return
+        changed = False
+        for cid in chat_ids:
+            rec = self._state.get(cid)
+            if rec is not None and not rec.get('held'):
+                rec['held'] = True
+                changed = True
+        if changed:
+            self.save()
+
+    def release(self, chat_ids: Collection[str]) -> None:
+        """Clear any review hold on `chat_ids` (e.g. seen in a listing again)."""
+        if self.readonly:
+            return
+        changed = False
+        for cid in chat_ids:
+            rec = self._state.get(cid)
+            if rec is not None and rec.pop('held', None):
+                changed = True
+        if changed:
             self.save()
 
     def _saved_project(self, chat_id: str, prev: dict) -> tuple[bool, str | None]:

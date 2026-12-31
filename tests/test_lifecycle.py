@@ -142,6 +142,143 @@ class TestLifecycleAndSyncRecords(unittest.TestCase):
         # Files on this computer have no account.
         self.assertFalse(plan('b0', provider_obj=codex.SPEC).brake_triggered)
 
+    def test_other_account_brake_stays_held_across_later_syncs(self):
+        # Issue #105: after syncing account B into the same database, a second
+        # sync as B must still keep account A's chats held even when A's count
+        # is below the share/max thresholds.
+        for action in ('move', 'delete'):
+            for count_a, count_b in ((2, 2), (3, 40), (10, 90), (20, 180)):
+                with self.subTest(action=action, count_a=count_a, count_b=count_b):
+                    pdir = self.out / f'{action}_{count_a}_{count_b}'
+                    sync = SyncState(pdir, 'claude')
+                    a_ids = [f'a{i}' for i in range(count_a)]
+                    b_ids = [f'b{i}' for i in range(count_b)]
+                    for cid in a_ids:
+                        save_chat(_chat(cid, f'Chat {cid}'), pdir, sync, cid, '1')
+                    b_refs = [engine.ChatRef(id=cid, title=f'Chat {cid}', updated_at='1')
+                              for cid in b_ids]
+                    first = lifecycle.plan_lifecycle(
+                        pdir, 'claude', b_refs, sync, confirm=lambda _cid: 'deleted',
+                        provider_obj=claude.SPEC, deleted_action=action)
+                    self.assertTrue(first.brake_triggered)
+                    self.assertEqual(lifecycle.apply_moves(pdir, sync, first), [])
+                    for cid in b_ids:
+                        save_chat(_chat(cid, f'Chat {cid}'), pdir, sync, cid, '1')
+
+                    second = lifecycle.plan_lifecycle(
+                        pdir, 'claude', b_refs, sync, confirm=lambda _cid: 'deleted',
+                        provider_obj=claude.SPEC, deleted_action=action)
+                    self.assertTrue(second.brake_triggered)
+                    self.assertTrue(second.brake_reason.startswith('Mass-change brake: '))
+                    self.assertEqual(lifecycle.apply_moves(pdir, sync, second), [])
+                    reloaded = SyncState(pdir, 'claude', migrate=False)
+                    for cid in a_ids:
+                        rec = reloaded.known(cid)
+                        assert rec is not None
+                        self.assertTrue(rec.get('held'))
+
+    def test_other_account_hold_dry_run_partial_approval_full_approval_and_release(self):
+        sync = SyncState(self.out, 'claude')
+        for cid in ('a0', 'a1', 'a2'):
+            save_chat(_chat(cid, f'Chat {cid}'), self.out, sync, cid, '1')
+        b_refs = [engine.ChatRef(id=f'b{i}', title=f'Chat b{i}', updated_at='1')
+                  for i in range(40)]
+
+        # Read-only dry-run sync must never persist held flags.
+        ro = SyncState(self.out, 'claude', migrate=False)
+        dry = lifecycle.plan_lifecycle(
+            self.out, 'claude', b_refs, ro, confirm=lambda _cid: 'deleted',
+            provider_obj=claude.SPEC)
+        self.assertTrue(dry.brake_triggered)
+        self.assertEqual(lifecycle.apply_moves(self.out, ro, dry), [])
+        self.assertFalse((SyncState(self.out, 'claude', migrate=False).known('a0') or {}).get('held'))
+
+        # First write-capable sync as B persists held on A's chats.
+        first = lifecycle.plan_lifecycle(
+            self.out, 'claude', b_refs, sync, confirm=lambda _cid: 'deleted',
+            provider_obj=claude.SPEC)
+        self.assertEqual(lifecycle.apply_moves(self.out, sync, first), [])
+        for ref in b_refs:
+            save_chat(_chat(ref.id, ref.title), self.out, sync, ref.id, '1')
+
+        # Partial approval of B's own deleted chat b0 leaves A's chats held.
+        partial_plan = lifecycle.plan_lifecycle(
+            self.out, 'claude', b_refs[1:], sync, confirm=lambda _cid: 'deleted',
+            provider_obj=claude.SPEC)
+        self.assertTrue(partial_plan.brake_triggered)
+        moved = lifecycle.apply_moves(self.out, sync, partial_plan, approved_ids={'b0'})
+        self.assertEqual(len(moved), 1)
+        self.assertTrue((self.out / '_Deleted' / 'Chat b0').exists())
+        self.assertTrue((self.out / 'Chat a0').exists())
+        self.assertTrue((SyncState(self.out, 'claude').known('a0') or {}).get('held'))
+
+        # Returning to account A releases the hold on A's chats while B's chats
+        # trigger the normal share/max brake.
+        a_back = lifecycle.plan_lifecycle(
+            self.out, 'claude',
+            [engine.ChatRef(id=cid, title=f'Chat {cid}', updated_at='1') for cid in ('a0', 'a1')],
+            sync, confirm=lambda _cid: 'deleted', provider_obj=claude.SPEC)
+        self.assertTrue(a_back.brake_triggered)  # B's absent chats exceed the share brake
+        self.assertNotIn('held from an earlier run', a_back.brake_reason)
+        lifecycle.apply_moves(self.out, sync, a_back)
+        for cid in ('a0', 'a1', 'a2'):
+            self.assertFalse((SyncState(self.out, 'claude').known(cid) or {}).get('held'))
+
+        # With the hold cleared, deleting a2 proceeds cleanly.
+        approved_a2 = lifecycle.plan_lifecycle(
+            self.out, 'claude',
+            [engine.ChatRef(id=cid, title=f'Chat {cid}', updated_at='1')
+             for cid in ('a0', 'a1', *(r.id for r in b_refs[1:]))],
+            sync, confirm=lambda _cid: 'deleted', provider_obj=claude.SPEC)
+        self.assertFalse(approved_a2.brake_triggered)
+        self.assertEqual(len(lifecycle.apply_moves(self.out, sync, approved_a2)), 1)
+        rec_a2 = SyncState(self.out, 'claude').known('a2')
+        assert rec_a2 is not None
+        self.assertEqual(rec_a2['state'], 'deleted')
+        self.assertNotIn('held', rec_a2)
+
+    def test_end_to_end_second_sync_as_other_account_with_delete_keeps_chats(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = root / 'chats'
+            database.init(db)
+            config.save(root, providers=['claude'], archive=str(db), deleted_action='delete')
+            out = db / 'Claude'
+            current: list[engine.ChatRef] = []
+
+            class _AccountProv(engine.Provider):
+                name = 'claude'
+                folder = 'Claude'
+                pace = 0.0
+                uses_browser = True
+
+                def open(self, page):
+                    return object()
+
+                def listing(self, s):
+                    return list(current)
+
+                def from_url(self, s, url):
+                    return engine.ChatRef(id=url)
+
+                def fetch(self, s, ref):
+                    return engine.Fetched(_chat(ref.id, ref.title), raw={'id': ref.id})
+
+                def confirm_status(self, s, chat_id):
+                    return 'deleted'
+
+            prov = _AccountProv()
+            with config.use_root(root):
+                current[:] = [engine.ChatRef(id=f'a{i}', title=f'Account A {i}', updated_at='1')
+                              for i in range(3)]
+                engine.run_session(prov, None, engine.parse_args(prov, ['-o', str(out)]))
+                current[:] = [engine.ChatRef(id=f'b{i}', title=f'Account B {i}', updated_at='1')
+                              for i in range(40)]
+                engine.run_session(prov, None, engine.parse_args(prov, ['-o', str(out)]))
+                engine.run_session(prov, None, engine.parse_args(prov, ['-o', str(out)]))
+            for i in range(3):
+                self.assertTrue((out / f'Account A {i}' / 'chat.json').is_file())
+
     def test_lifecycle_action_config_defaults_validation_and_persistence(self):
         self.assertEqual(config.archived_action(self.root), 'move')
         self.assertEqual(config.deleted_action(self.root), 'move')
