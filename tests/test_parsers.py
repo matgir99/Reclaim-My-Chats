@@ -111,10 +111,17 @@ class TestAistudioAttachments(unittest.TestCase):
 
     def test_a_long_drive_name_keeps_its_extension(self):
         sentence = 'Report v1. Final summary of the year'
-        for name, saved in (('x' * 95 + '.pdf', 'x' * 76 + '.pdf'), (sentence, sentence)):
-            with self.subTest(name):
-                drive = SimpleNamespace(metadata=lambda fid, name=name: {'name': name},
-                                        fetch=lambda fid, **_: b'%PDF')
+        cases = (
+            ('x' * 95 + '.pdf', '', 'x' * 76 + '.pdf'),
+            (sentence, '', sentence),
+            ('x' * 95, 'application/vnd.google-apps.document', 'x' * 76 + '.pdf'),
+            ('!!!', 'application/vnd.google-apps.document', 'drive_file_long-synthet.pdf'),
+        )
+        for name, mime, saved in cases:
+            with self.subTest((name, mime)):
+                drive = SimpleNamespace(
+                    metadata=lambda fid, name=name, mime=mime: {'name': name, 'mimeType': mime},
+                    fetch=lambda fid, **_: b'%PDF')
                 (turn,) = self.chat(
                     _aistudio_turn(at3=['long-synthetic-drive-id']), drive=drive).turns
                 self.assertEqual(turn.attachments[0].filename, saved)

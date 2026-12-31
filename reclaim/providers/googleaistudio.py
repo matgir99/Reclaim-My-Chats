@@ -218,13 +218,16 @@ def document_name(mime: str) -> str:
     return f'document{_AUDIO.get(mime) or _TYPES.guess_extension(mime) or ".bin"}'
 
 
-def _drive_name(name: str) -> str:
+def _drive_name(name: str, *, suffix: str = '') -> str:
     """A Drive file's name in at most 80 characters, its extension kept."""
     name = re.sub(r'[^\w\-_. ]', '', name).strip()
-    ending = PurePath(name).suffix
+    if not name:
+        return ''
+    ending = suffix or PurePath(name).suffix
     if len(ending) > 12:  # a sentence after a dot, not an extension
         ending = ''
-    return (name.removesuffix(ending)[:80 - len(ending)] + ending).strip()
+    stem = name if suffix else name.removesuffix(ending)
+    return (stem[:80 - len(ending)].rstrip() + ending).strip()
 
 
 def youtube_link(video_id: str) -> Attachment:
@@ -289,12 +292,10 @@ def entries_to_chat(parsed: dict, chat_id: str, source_url: str,
             name, data = f'drive_file_{fid[:12]}', None
             if drive:
                 meta = drive.metadata(fid)
-                if meta.get('name'):
-                    name = _drive_name(meta['name']) or name
-                if str(meta.get('mimeType', '')).startswith(_GOOGLE_DOCUMENT):
-                    name, data = f'{name}.pdf', drive.fetch(fid, export=True)
-                else:
-                    data = drive.fetch(fid)
+                export = str(meta.get('mimeType', '')).startswith(_GOOGLE_DOCUMENT)
+                suffix = '.pdf' if export else ''
+                name = _drive_name(meta.get('name') or '', suffix=suffix) or f'{name}{suffix}'
+                data = drive.fetch(fid, export=export)
             atts.append(Attachment(
                 filename=name,
                 kind='image' if re.search(r'\.(png|jpe?g|gif|webp)$', name, re.IGNORECASE) else 'document',
