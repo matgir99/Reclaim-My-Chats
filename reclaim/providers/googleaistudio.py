@@ -4,10 +4,12 @@ Replays the app's own ResolveDriveResource RPC from page context
 (SAPISIDHASH auth). Response interception and DOM scraping are fallbacks;
 see docs/UPSTREAM_REVIEW.md.
 
-Turn field map (validated against raw dumps):
-  turn[0]  text · turn[1]  user Drive attachment IDs · turn[8]  role
-  turn[12] inline image [mime, base64] · turn[19] thought flag
-  turn[28] API-side error marker
+Turn field map (validated against raw dumps, and against the same chats' prompt
+files in Drive, which name their fields):
+  turn[0]  text · turn[8]  role · turn[18] token count · turn[19] thought flag
+  turn[1]  driveImage ids · turn[3]  driveDocument ids
+  turn[12] inlineImage [mime, base64] · turn[23] inlineFile [mime, base64]
+  turn[13] youtubeVideo id · turn[28] API-side error marker
 """
 
 from __future__ import annotations
@@ -15,10 +17,12 @@ from __future__ import annotations
 import contextlib
 import base64
 import json
+import mimetypes
 import re
 import threading
 import time
 from html.parser import HTMLParser
+from pathlib import PurePath
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
@@ -30,6 +34,7 @@ from ..core.model import Attachment, Chat, Turn
 LIBRARY_URL = 'https://aistudio.google.com/library'
 PROVIDER = 'googleaistudio'
 DRIVE_API = 'https://www.googleapis.com/drive/v3/files'
+_GOOGLE_DOCUMENT = 'application/vnd.google-apps.'  # Docs, Sheets, Slides, Drawings
 
 # ---------------------------------------------------------------------------
 # In-page RPC replay helper (SAPISIDHASH auth, like the app itself)
@@ -168,9 +173,12 @@ class DriveClient:
             emit(None, 'warning', PROVIDER, message=f'Drive file {fid}: no details ({e})')
         return {}
 
-    def fetch(self, fid: str) -> bytes | None:
+    def fetch(self, fid: str, *, export: bool = False) -> bytes | None:
+        """A file's bytes. A Google document has none of its own: `export` asks
+        for it as a PDF."""
+        what = '/export?mimeType=application/pdf' if export else '?alt=media'
         try:
-            resp = self._get(f'{DRIVE_API}/{fid}?alt=media')
+            resp = self._get(f'{DRIVE_API}/{fid}{what}')
             if resp.status == 200:
                 return resp.body()
             problem = f'HTTP {resp.status}'
@@ -184,27 +192,85 @@ class DriveClient:
 # ---------------------------------------------------------------------------
 # RPC parsing (raw JSON -> entries; also used by offline mode and tests)
 # ---------------------------------------------------------------------------
+UNREADABLE = '*[this message has an attachment of a kind that could not be read]*'
+# The built-in types only: the computer's own settings can name other extensions.
+_TYPES = mimetypes.MimeTypes()
+_AUDIO = {'audio/wav': '.wav', 'audio/x-wav': '.wav', 'audio/mp3': '.mp3',
+          'audio/m4a': '.m4a', 'audio/x-m4a': '.m4a', 'audio/flac': '.flac'}
+
+
+def _strings(turn: list, index: int) -> list[str]:
+    """The strings in the list at `index` of a turn; none when it is absent."""
+    value = turn[index] if len(turn) > index else None
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _drive_ids(turn: list) -> list[str]:
+    """Drive files attached to a turn: images at [1], documents at [3]."""
+    return [v for index in (1, 3) for v in _strings(turn, index) if len(v) > 20]
+
+
+def _inline_file(turn: list, index: int) -> tuple[str, bytes | None] | None:
+    """(MIME type, bytes) of the file a turn holds as [mime, base64] at `index`;
+    None without one, and None for the bytes when they cannot be decoded."""
+    inline = turn[index] if len(turn) > index else None
+    if not (isinstance(inline, list) and len(inline) > 1 and isinstance(inline[1], str)
+            and inline[1]):
+        return None
+    mime = inline[0] if isinstance(inline[0], str) else ''
+    try:
+        return mime, base64.b64decode(inline[1], validate=True)
+    except ValueError:
+        return mime, None
+
+
+def document_name(mime: str) -> str:
+    """A name for a file that AI Studio keeps without one."""
+    mime = mime.split(';', 1)[0].strip().lower()
+    return f'document{_AUDIO.get(mime) or _TYPES.guess_extension(mime) or ".bin"}'
+
+
+def _drive_name(name: str, *, suffix: str = '') -> str:
+    """A Drive file's name in at most 80 characters, its extension kept."""
+    name = re.sub(r'[^\w\-_. ]', '', name).strip()
+    if not name:
+        return ''
+    ending = suffix or PurePath(name).suffix
+    if len(ending) > 12:  # a sentence after a dot, not an extension
+        ending = ''
+    stem = name if suffix else name.removesuffix(ending)
+    return (stem[:80 - len(ending)].rstrip() + ending).strip()
+
+
+def youtube_link(video_id: str) -> Attachment:
+    """A YouTube video attached to a message: always a link."""
+    return Attachment(filename=f'YouTube video {video_id}', kind='document',
+                      source_url=f'https://www.youtube.com/watch?v={video_id}')
+
+
 def _rpc_entry(turn: list) -> dict | None:
-    """One turn of a ResolveDriveResource response; None for other roles
-    and empty turns. Positions: text [0], Drive file ids [1], an inline
-    image [12][1] (base64), role [8], thought flag [19], error [28]."""
+    """One turn of a ResolveDriveResource response; None for other roles and
+    empty turns. The module's docstring has the positions. An attachment that
+    cannot be read leaves a note: a file inside the chat that cannot be decoded,
+    or a turn that counts tokens but holds nothing known here."""
     role = turn[8] if isinstance(turn[8], str) else 'unknown'
     if role not in ('user', 'model'):
         return None
     text = turn[0] if isinstance(turn[0], str) else ''
-    images = []
-    inline = turn[12] if len(turn) > 12 else None
-    if isinstance(inline, list) and len(inline) > 1 and isinstance(inline[1], str) \
-            and len(inline[1]) > 500:
-        with contextlib.suppress(Exception):
-            images.append(base64.b64decode(inline[1]))
-    files = turn[1] if isinstance(turn[1], list) else []
-    attachments = [v for v in files if isinstance(v, str) and len(v) > 20]
-    if not text.strip() and not images and not attachments:
-        return None
-    error = turn[28] if len(turn) > 28 and isinstance(turn[28], str) else ''
-    return {'role': role, 'text': text, 'thought': bool(turn[19]),
-            'images': images, 'attachments': attachments, 'error': error or None}
+    inline = {index: file for index in (12, 23) if (file := _inline_file(turn, index))}
+    entry = {'role': role, 'text': text, 'thought': bool(turn[19]),
+             'images': [data for index, (_, data) in inline.items() if index == 12 and data],
+             'attachments': _drive_ids(turn),
+             'documents': [(mime, data) for index, (mime, data) in inline.items()
+                           if index == 23 and data],
+             'videos': _strings(turn, 13),
+             'error': (turn[28] if len(turn) > 28 and isinstance(turn[28], str) else '') or None}
+    known = bool(text.strip()) or any(
+        entry[key] for key in ('images', 'attachments', 'documents', 'videos'))
+    undecoded = any(data is None for _, data in inline.values())
+    if undecoded or (not known and turn[18] and not entry['error']):
+        return {**entry, 'text': f'{text}\n\n{UNREADABLE}'.strip()}
+    return entry if known else None
 
 
 def parse_rpc(data) -> dict:
@@ -221,12 +287,20 @@ def parse_rpc(data) -> dict:
         return {'title': '', 'entries': [], 'error': str(e)}
 
 
+def _is_readable(parsed: dict | None) -> bool:
+    """Whether a chat was read as expected. Notes in place of content and no
+    text anywhere mean that the text's position in the response has changed."""
+    texts = {entry['text'] for entry in (parsed or {}).get('entries', [])}
+    return bool(texts) and (UNREADABLE not in texts or bool(texts - {'', UNREADABLE}))
+
+
 def _fetch_drive_attachment(drive: DriveClient, fid: str) -> tuple[str, bytes | None]:
     name = f'drive_file_{fid[:12]}'
     meta = drive.metadata(fid)
-    if meta.get('name'):
-        name = re.sub(r'[^\w\-_. ]', '', meta['name'])[:80].strip() or name
-    return name, drive.fetch(fid)
+    export = str(meta.get('mimeType', '')).startswith(_GOOGLE_DOCUMENT)
+    suffix = '.pdf' if export else ''
+    name = _drive_name(meta.get('name') or '', suffix=suffix) or f'{name}{suffix}'
+    return name, drive.fetch(fid, export=export)
 
 
 def entries_to_chat(parsed: dict, chat_id: str, source_url: str,
@@ -250,6 +324,9 @@ def entries_to_chat(parsed: dict, chat_id: str, source_url: str,
                 data=data,
                 source_url=f'https://drive.google.com/file/d/{fid}/view',
             ))
+        atts += [Attachment(filename=document_name(mime), data=data)
+                 for mime, data in e.get('documents', [])]
+        atts += [youtube_link(video) for video in e.get('videos', [])]
         turns.append(Turn(role=e['role'], text=e['text'], thought=e['thought'],
                           images=e['images'], attachments=atts, error=e['error']))
     return Chat(id=chat_id, title=parsed.get('title', ''), source_url=source_url,
@@ -548,7 +625,7 @@ def extract_dom_fallback(page) -> dict:
 # ---------------------------------------------------------------------------
 # Main (scrape mode)
 # ---------------------------------------------------------------------------
-def _fallback_extract(page, url: str) -> tuple[dict | None, str]:
+def _fallback_extract(page, url: str, first: dict | None = None) -> tuple[dict | None, str]:
     """Run intercept/DOM fallbacks in a secondary tab so `s.page` stays undisturbed."""
     ctx = getattr(page, 'context', None)
     new_page = getattr(ctx, 'new_page', None)
@@ -556,10 +633,14 @@ def _fallback_extract(page, url: str) -> tuple[dict | None, str]:
     target: Any = temp if temp is not None else page
     try:
         parsed = intercept_rpc(target, url)
-        if parsed is not None and parsed.get('entries'):
+        if _is_readable(parsed):
             return parsed, 'intercept'
         target.goto(url, wait_until='domcontentloaded', timeout=60000)
-        return extract_dom_fallback(target), 'dom'
+        parsed = extract_dom_fallback(target)
+        if first and first['entries'] and not any(
+                entry['text'].strip() for entry in parsed['entries']):
+            return first, 'rpc'
+        return parsed, 'dom'
     finally:
         if temp is not None:
             with contextlib.suppress(Exception):
@@ -600,16 +681,21 @@ class GoogleAIStudio(engine.Provider):
         """Three ways to read a chat, each tried when the previous one returns
         nothing: the RPC called directly ('rpc', also saved as raw.json), the
         RPC captured while the page loads the chat ('intercept'), and the page
-        itself ('dom'). The manifest records which one worked."""
+        itself ('dom'). The manifest records which one worked. When none finds
+        any text, the first one's attachments and notes are saved."""
         url = (ref.data or {}).get('url') or f'https://aistudio.google.com/prompts/{ref.id}'
         status, text = rpc_call(s.page, 'ResolveDriveResource', [ref.id])
-        parsed = parse_rpc(json.loads(text)) if status == 200 else None
+        first = parsed = parse_rpc(json.loads(text)) if status == 200 else None
         path = 'rpc'
-        if parsed is None or not parsed.get('entries'):
-            parsed, path = _fallback_extract(s.page, url)
+        if not _is_readable(parsed):
+            parsed, path = _fallback_extract(s.page, url, first=first)
         if parsed is None:
             raise RuntimeError('all extraction paths failed')
         chat = entries_to_chat(parsed, ref.id, url, drive=s.drive)
+        if unread := sum(UNREADABLE in turn.text for turn in chat.turns):
+            emit(None, 'warning', PROVIDER, ref.title or ref.id, message=(
+                f'{unread} message(s) have an attachment of a kind this version cannot '
+                'read; the chat was saved with a note in its place'))
         raw = None
         if path == 'rpc':
             try:

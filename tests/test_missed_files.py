@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from reclaim.core import engine, retry
 from reclaim.core.events import ProgressEvent, routed
@@ -70,12 +71,38 @@ class TestMissedFiles(unittest.TestCase):
         meta = {'status': 'success', 'download_url': 'https://files.test/a'}
         page = _Page({'https://files.test/a': _Response(503)})
         with patch.object(chatgpt, '_get', return_value=meta):
-            blob, info = chatgpt._download_asset(page, 'token', 'file-a')
+            blob, info = chatgpt._download_asset(page, 'token', 'chat-1', 'file-a')
         self.assertIsNone(blob)
         self.assertEqual(info['error'], 'HTTP 503')
         with patch.object(chatgpt, '_get', side_effect=TimeoutError('timed out')):
-            self.assertEqual(chatgpt._download_asset(page, 'token', 'file-a')[1],
+            self.assertEqual(chatgpt._download_asset(page, 'token', 'chat-1', 'file-a')[1],
                              {'error': 'timed out'})
+
+    def test_chatgpt_asks_for_a_file_as_part_of_its_chat(self):
+        # Without the chat's id ChatGPT answers HTTP 403 for a library file, and
+        # with it the link has no host.
+        node = {'id': 'one', 'message': {
+            'author': {'role': 'user'}, 'content': {'content_type': 'text', 'parts': ['See file']},
+            'metadata': {'attachments': [{'id': 'file_a', 'name': 'notes.pdf'}]}}}
+        conversation = {'mapping': {'one': node}, 'current_node': 'one'}
+
+        def fake_get(_page, _token, url):
+            if '/files/download/' not in url:
+                return conversation
+            if parse_qs(urlsplit(url).query).get('conversation_id') != ['chat-1']:
+                raise retry.AuthError('ChatGPT GET: HTTP 403', 403, detail='Forbidden')
+            return {'status': 'success', 'file_name': 'notes.pdf', 'mime_type': 'application/pdf',
+                    'download_url': '/api/library/files/libfile_a/content?sig=1'}
+
+        page = _Page({'https://chatgpt.com/api/library/files/libfile_a/content?sig=1':
+                      _Response(200, b'%PDF synthetic', 'application/pdf')})
+        with patch.object(chatgpt, '_get', side_effect=fake_get):
+            (chat, _), warned = warnings_of(
+                lambda: chatgpt.fetch_conversation(page, 'token', 'chat-1'))
+        self.assertEqual(warned, [])
+        self.assertEqual([(a.filename, a.data) for a in chat.turns[0].attachments],
+                         [('notes.pdf', b'%PDF synthetic')])
+        self.assertNotIn('could not be downloaded', chat.turns[0].text)
 
     def test_claude_keeps_the_image_link(self):
         data = {'chat_messages': [{
@@ -133,7 +160,7 @@ class TestMissedFiles(unittest.TestCase):
             'ChatGPT GET: HTTP 403, the login was refused. Log in again and retry. '
             '(Asset access denied)', 403, detail='Asset access denied')
         with patch.object(chatgpt, '_get', side_effect=err):
-            blob, info = chatgpt._download_asset(_Page({}), 'token', 'file-a')
+            blob, info = chatgpt._download_asset(_Page({}), 'token', 'chat-1', 'file-a')
         self.assertIsNone(blob)
         self.assertEqual(info, {'error': 'HTTP 403: Asset access denied', 'error_status': 403})
         self.assertNotIn('login was refused', info['error'].lower())

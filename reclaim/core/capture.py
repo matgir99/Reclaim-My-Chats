@@ -134,10 +134,10 @@ def _code_strings(module) -> set[str]:
 def vocabulary() -> Vocabulary:
     """The strings the provider code uses, which a capture keeps."""
     from ..providers import (aistudio_files, chatgpt, chatgpt_import, chatgpt_references,
-                             claude, deepseek, googleaistudio, googlegemini, kimi)
+                             claude, deepseek, gemini_blocks, googleaistudio, googlegemini, kimi)
     strings: set[str] = set()
     for module in (batchexecute, aistudio_files, chatgpt, chatgpt_import, chatgpt_references,
-                   claude, deepseek, googleaistudio, googlegemini, kimi):
+                   claude, deepseek, gemini_blocks, googleaistudio, googlegemini, kimi):
         strings |= _code_strings(module)
     return vocabulary_of(strings)
 

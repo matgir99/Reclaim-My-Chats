@@ -41,6 +41,7 @@ call, a test), they are printed as a command would print them.
 
 from __future__ import annotations
 
+import re
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -59,6 +60,16 @@ class ProgressEvent:
 
 
 EventSink = Callable[[ProgressEvent], None]
+
+# Playwright ends an error's text with a "Call log:" of indented lines. For a
+# request that failed they list its headers: the login cookies and tokens.
+_CALL_LOG = re.compile(r'\n?Call log:[^\n]*(?:\n(?:\x1b\[\d+m)*[ \t]+[^\n]*)*')
+
+
+def without_call_log(text: str) -> str:
+    """An error's text or traceback without Playwright's call logs, which can
+    hold login data. Every message and run record goes through here."""
+    return _CALL_LOG.sub('', text) if 'Call log:' in text else text
 
 # Per thread, not per context: Playwright's sync API runs callbacks in other
 # greenlets of the same thread, which must report to the same place.
@@ -96,7 +107,8 @@ def resolve(sink: EventSink | None = None, *, verbose: bool = False) -> EventSin
 def emit(sink: EventSink | None, kind: str, provider: str = '',
          title: str = '', current: int = 0, total: int = 0,
          message: str = '', detail: str = '') -> None:
-    resolve(sink)(ProgressEvent(kind, provider, title, current, total, message, detail))
+    resolve(sink)(ProgressEvent(kind, provider, title, current, total,
+                                without_call_log(message), without_call_log(detail)))
 
 
 def locked_sink(sink: EventSink) -> EventSink:

@@ -394,11 +394,11 @@ class TestProviderThreadSafety(unittest.TestCase):
                          [('p1-chat', 'One'), ('p2-chat', 'Two'), ('main', None)])
 
         turn = Turn('user', 'hello')
-        def fake_dl(_page, _tok, fid):
+        def fake_dl(_page, _tok, _conv_id, fid):
             time.sleep(0.03 if fid == 'f1' else 0.0)
             return f'data-{fid}'.encode(), {'file_name': f'{fid}.txt', 'mime_type': 'text/plain'}
         with patch.object(chatgpt, '_download_asset', side_effect=fake_dl):
-            chatgpt._add_files(None, 'tok', turn, {}, ['f1', 'f2', 'f3'])
+            chatgpt._add_files(None, 'tok', 'c1', turn, {}, ['f1', 'f2', 'f3'])
         self.assertEqual([a.filename for a in turn.attachments], ['f1.txt', 'f2.txt', 'f3.txt'])
 
         # s.project_names initialization runs once under lock.

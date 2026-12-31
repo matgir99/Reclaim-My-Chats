@@ -22,7 +22,7 @@ import json
 import re
 import threading
 from types import SimpleNamespace
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urljoin
 
 from ..core import browser, concurrency, engine, retry
 from ..core.events import emit
@@ -341,7 +341,9 @@ def _download_signed(page, token: str, meta_url: str) -> tuple[bytes | None, dic
     if meta.get('status') != 'success' or not meta.get('download_url'):
         return None, meta
     try:
-        blob = retry.fetch_binary(page, meta['download_url'], timeout=120000)
+        # A file in the user's library has a link without a host.
+        url = urljoin(BASE_URL, meta['download_url'])
+        blob = retry.fetch_binary(page, url, timeout=120000)
         if blob.status == 200:
             body = blob.body()
             if body:
@@ -353,13 +355,16 @@ def _download_signed(page, token: str, meta_url: str) -> tuple[bytes | None, dic
     return None, {**meta, 'error': problem}
 
 
-def _download_asset(page, token: str, file_id: str) -> tuple[bytes | None, dict]:
+def _download_asset(page, token: str, conv_id: str,
+                    file_id: str) -> tuple[bytes | None, dict]:
     """Two-step file download (per pionxzh/chatgpt-exporter, MIT):
     1. GET /backend-api/files/download/<id> -> JSON {status, download_url,
        file_name, mime_type, file_size_bytes}
     2. GET the signed download_url -> bytes
+    The first names the chat: without it ChatGPT refuses many uploads (HTTP 403).
     Returns (bytes, meta); (None, meta with the reason as 'error') when it fails."""
-    meta_url = f'{BASE_URL}/backend-api/files/download/{file_id}?post_id=&inline=false'
+    query = urlencode({'conversation_id': conv_id, 'inline': 'false'})
+    meta_url = f'{BASE_URL}/backend-api/files/download/{file_id}?{query}'
     return _download_signed(page, token, meta_url)
 
 
@@ -401,8 +406,8 @@ def _record_missing_file(what: str, info: dict, unavailable: list[str] | None) -
         engine.missed(PROVIDER, what)
 
 
-def _add_files(page, token: str, turn: Turn, node: dict, asset_ids: list[str],
-               *, unavailable: list[str] | None = None) -> None:
+def _add_files(page, token: str, conv_id: str, turn: Turn, node: dict,
+               asset_ids: list[str], *, unavailable: list[str] | None = None) -> None:
     """Download the turn's files: images into turn.images, others as
     attachments. A file that cannot be downloaded leaves a note in the text,
     and the engine has the next update try again (`engine.missed`) unless
@@ -411,7 +416,7 @@ def _add_files(page, token: str, turn: Turn, node: dict, asset_ids: list[str],
     uploads = {a['id']: a for a in meta.get('attachments') or []
                if isinstance(a, dict) and a.get('id')}
     downloaded = concurrency.run_bounded(
-        asset_ids, lambda fid: _download_asset(page, token, fid),
+        asset_ids, lambda fid: _download_asset(page, token, conv_id, fid),
         max_workers=4, thread_name_prefix='reclaim-cg-file')
     for fid, (blob, info) in zip(asset_ids, downloaded, strict=True):
         if blob is None:
@@ -502,7 +507,7 @@ def fetch_conversation(page, token: str, conv_id: str, title: str = '') -> tuple
     for node in replay_canvases(_linearize(mapping, data.get('current_node')), mapping):
         turn, asset_ids = _node_to_turn(node)
         if turn is not None:
-            _add_files(page, token, turn, node, asset_ids, unavailable=unavailable)
+            _add_files(page, token, conv_id, turn, node, asset_ids, unavailable=unavailable)
             _add_sandbox_files(page, token, conv_id, turn, node, unavailable=unavailable)
             turns.append(turn)
     resolved_title = _clean_title(title) or _clean_title(data.get('title')) or '(untitled)'

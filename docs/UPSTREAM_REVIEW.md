@@ -55,8 +55,10 @@ is kept.
   Markdown in the message's metadata. Canvas edits (`canmore.*`) are replayed; a
   rewrite of the whole document is applied once, even when it says `multiple`.
 - **Files:** `file-service://` pointers, uploads and `sandbox:/mnt/data/` files
-  from code runs. An image served as `application/octet-stream` is recognised by
-  its content.
+  from code runs. The request for a file has to name its chat
+  (`conversation_id`): without it, files kept in the user's library get HTTP 403
+  (checked live on 28 December 2026). Their link has no host. An image served as
+  `application/octet-stream` is recognised by its content.
 - **Official export:** it can be split into `conversations-000.json` and so on. A
   chat found twice keeps its latest version. Drafts can be `:::writing` blocks.
 
@@ -75,6 +77,14 @@ is kept.
   Logged out, it stays on gemini.google.com, so the app opens Google's sign-in.
 - The answer to a request is the `wrb.fr` record with its id, not a fixed position
   in the response. Turns come newest first. One read returns up to 10,000 turns.
+- **Images:** an address without a size at its end gives a small copy; `=s0` gives
+  the original. A message lists its own files at [4][0][3] of its prompt, and repeats
+  those of earlier messages at [4][0][4].
+- **Inserted blocks:** the text holds a `http://googleusercontent.com/…` address in
+  place of each step list, place card, web image or generated image, and the block is
+  in `candidate[12]`. `gemini_blocks.py` describes the format. For a web image the app
+  takes Google's copy and links the website, which it never contacts.
+- v3.3.12 and earlier saved neither. **Re-download all chats…** fetches them.
 
 ### Google AI Studio
 
@@ -83,6 +93,13 @@ is kept.
   that the login is done.
 - A chat is read by calling the page's own request again, then by capturing the
   response while the page loads the chat, then from the page itself.
+- **Attachments** sit at fixed positions of a message: Drive images at [1], Drive
+  documents at [3], an image or a file inside the chat at [12] and [23], a YouTube
+  video at [13]. The chat's own file in Drive names these fields (`driveImage`,
+  `driveDocument`, `inlineImage`, `inlineFile`, `youtubeVideo`). A message with
+  another kind is saved with a note, and a warning.
+- v3.3.12 and earlier left out the documents and videos. **Re-download all chats…**
+  fetches them.
 
 ### DeepSeek
 
@@ -110,9 +127,12 @@ is kept.
 - **Kimi** chats beyond 1,000 messages, and **Gemini** chats beyond 10,000 turns,
   stop with an error instead of being saved in part.
 - **Not saved:** Claude research artifacts, sandbox files and tool output; Gemini
-  images, citations and research reports.
+  interactive visuals, citations and research reports.
 - **Chats saved before November 2026** can miss answers (Claude, Gemini, Kimi) or
   show citation markers (ChatGPT). **Re-download all chats…** repairs them.
+- **ChatGPT chats saved with v3.3.12 or earlier** can miss attachments that
+  ChatGPT refused with HTTP 403. **Re-download all chats…** fetches those it still
+  has.
 
 ## Weekly check
 
