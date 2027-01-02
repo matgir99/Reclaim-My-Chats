@@ -41,6 +41,8 @@ class LifecyclePlan:
     complete: bool = True
     brake_triggered: bool = False
     brake_reason: str = ''
+    held_ids: tuple[str, ...] = ()
+    release_ids: tuple[str, ...] = ()
 
 
 def _active_relative_dir(out_dir: Path, old_dir: Path) -> Path:
@@ -330,21 +332,36 @@ def _brake_reason(moves: list[PlannedMove], downward: int, total_known: int) -> 
 
 
 def _brake(moves: list[PlannedMove], known: dict[str, dict], seen_ids: set[str], *,
-           has_account: bool) -> str:
-    """Why these moves need a review first, or '' when they can go ahead.
+           has_account: bool) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
+    """Why these moves need a review first, ids to keep held, and ids to release.
 
-    Many at once is one reason. The other is a service that lists none of the
+    Many at once is one reason. Another is a service that lists none of the
     two or more chats saved from it: that is what signing in with another
-    account looks like. (A single missing chat is more likely just deleted.)"""
-    downward = sum(1 for m in moves if m.to_state in ('archived', 'deleted', PERMANENTLY_DELETED))
+    account looks like (a single missing chat is more likely just deleted).
+    Chats held by that rule stay held on later updates until one of them
+    appears in a listing again (the original account is back) or the user
+    confirms them in the review."""
+    held_known = {cid for cid, rec in known.items() if rec.get('held')}
+    returned = bool(held_known & seen_ids)
+    release_ids = tuple(sorted(held_known)) if returned else ()
+    downward = [m for m in moves if m.to_state in ('archived', 'deleted', PERMANENTLY_DELETED)]
     if not downward:
-        return ''
+        return '', (), release_ids
     saved = {cid for cid, prev in known.items() if (prev.get('state') or 'active') != 'deleted'}
     if has_account and len(saved) > 1 and not saved & seen_ids:
         return (f'Mass-change brake: this account lists none of the {len(saved)} saved chats, so it '
-                'may not be the account they came from. They were left in place; review required.')
+                'may not be the account they came from. They were left in place; review required.'), (
+                    tuple(sorted(saved))), ()
+    held = () if returned else tuple(sorted({m.chat_id for m in downward if m.chat_id in held_known}))
+    if held:
+        noun = 'chat was' if len(held) == 1 else 'chats were'
+        return (f'Mass-change brake: {len(held)} saved {noun} held from an earlier run that '
+                'listed none of them (possibly another account). They were left in place; '
+                'review required.'), held, ()
     limit = min(BRAKE_MAX, max(1, int(len(known) * BRAKE_SHARE)))
-    return _brake_reason(moves, downward, len(known)) if len(known) >= 5 and downward > limit else ''
+    if len(known) >= 5 and len(downward) > limit:
+        return _brake_reason(moves, len(downward), len(known)), (), release_ids
+    return '', (), release_ids
 
 
 def plan_lifecycle(out_dir: Path, provider: str, refs: list[ChatRef], sync: SyncState, *,
@@ -377,12 +394,14 @@ def plan_lifecycle(out_dir: Path, provider: str, refs: list[ChatRef], sync: Sync
             check_archived=archived_refs is not None,
             archived_action=archived_action, deleted_action=deleted_action)
         moves.extend(absent_moves)
-    reason = _brake(moves, known, seen_ids,
-                    has_account=provider_obj is None or provider_obj.uses_browser)
+    reason, hold_ids, release_ids = _brake(
+        moves, known, seen_ids,
+        has_account=provider_obj is None or provider_obj.uses_browser)
     return LifecyclePlan(
         provider=provider, to_download=to_download, moves=moves,
         unconfirmed=unconfirmed, complete=is_complete,
         brake_triggered=bool(reason), brake_reason=reason,
+        held_ids=hold_ids, release_ids=release_ids,
     )
 
 
@@ -394,8 +413,16 @@ def apply_moves(out_dir: Path, sync: SyncState, plan: LifecyclePlan, *,
 
     Returns the affected folders. When `applied` is given, each move that was
     carried out is appended to it, so the caller can report what happened."""
-    if _stopped(stop) or (plan.brake_triggered and not force and approved_ids is None):
+    if _stopped(stop):
         return []
+    if plan.release_ids:
+        sync.release(plan.release_ids)
+    if plan.brake_triggered and not force and approved_ids is None:
+        if plan.held_ids:
+            sync.hold(plan.held_ids)
+        return []
+    if plan.held_ids and not force and approved_ids is not None:
+        sync.hold([cid for cid in plan.held_ids if cid not in approved_ids])
     moved: list[Path] = []
     for move in plan.moves:
         if _stopped(stop):
