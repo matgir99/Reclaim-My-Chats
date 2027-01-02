@@ -114,12 +114,12 @@ repository variable `PYPI_PUBLISH` to `true`.
 
 ## Rules on `main`
 
-The ruleset requires a PR (no approvals, as this is a one-person project) and
-blocks force pushes and deletion. It does **not** require the checks to pass, so
-wait for them yourself. To enforce them, add **Quality and Python package** and
-**Device integration (Linux)** as required checks; a skipped job counts as
-passed. Do not require a workflow that runs only for some paths, such as Desktop
-packaging: other PRs would wait for it forever.
+The ruleset requires a PR (no approvals, as this is a one-person project), settled
+review comments, and the checks **Quality and Python package**, **Window changed**
+and **Device integration (Linux)**; a skipped job counts as passed. It blocks force
+pushes and deletion. Do not require a workflow that runs only for some paths, such
+as Desktop packaging: other PRs would wait for it forever. `develop` cannot be
+deleted or force-pushed either.
 
 ## Dependency updates
 
@@ -132,7 +132,7 @@ appear. Sort each one by how well the checks can judge it:
 |:--|:--|:--|
 | Automatic | Check and build tools: ruff, pyright, build, PyInstaller | Merge into `develop` when every check passes. |
 | Checked at release | Playwright, Flet patch releases, GitHub Actions, and the packages `uv.lock` pulls in for them | Merge into `develop` when every check passes. The live check before the next release covers logins, and the release run covers actions used only there. |
-| Deliberate | Flet minor or major versions, and any update whose release notes list breaking changes that affect this project, or that needs code changes | An upgrade PR that moves every pin together and checks the window, for the owner to approve. |
+| Deliberate | Flet minor or major versions, and any update whose release notes list breaking changes that affect this project, or that needs code changes | An upgrade PR that moves every pin together and checks the window. It takes the normal way into `develop` ([rule 5](../AGENTS.md#rules)); the owner tries the app before the next release. |
 
 Security updates come first, whatever their lane. Before merging, read the
 release notes and make sure the checks ran on the update merged with the current
