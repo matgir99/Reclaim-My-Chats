@@ -105,7 +105,7 @@ class SettingsView:
             value=False, on_change=self._mark_dirty, key='settings-start-at-login',
         )
         self.theme_picker = ft.SegmentedButton(
-            selected=['system'],
+            selected={'system'},
             segments=[
                 ft.Segment(value='system', label=ft.Text('System'),
                            icon=ft.Icon(ft.Icons.BRIGHTNESS_AUTO)),
@@ -224,7 +224,7 @@ class SettingsView:
         self.timeout_field.value = str(raw.get('login_timeout') or config.DEFAULT_LOGIN_TIMEOUT)
         self.startup_check.value = config.check_on_startup(window.root)
         self.autostart_check.value = config.start_at_login(window.root)
-        self.theme_picker.selected = [config.theme(window.root)]
+        self.theme_picker.selected = {config.theme(window.root)}
         self.archived_action_dropdown.value = config.archived_action(window.root)
         self.deleted_action_dropdown.value = config.deleted_action(window.root)
         self._update_delete_notes()

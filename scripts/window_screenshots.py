@@ -5,7 +5,7 @@ Serves the window as a local web page (Flet's web view; no browser tab is
 opened) and photographs it with headless Chromium at a few sizes. Use a
 throwaway home so nothing real is touched:
 
-    uv run --no-sync --with flet-web==1.1.3 python scripts/window_screenshots.py \\
+    uv run --no-sync --with flet-web==1.2.3 python scripts/window_screenshots.py \\
         --home /tmp/reclaim-shots/home --out /tmp/reclaim-shots
 
 Unit tests check the window's controls, not its layout: a control Flutter

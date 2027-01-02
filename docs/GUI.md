@@ -116,7 +116,7 @@ cannot lay out becomes a grey box that only a picture shows. Look at every layou
 change before merging it, without opening a window:
 
 ```bash
-uv run --no-sync --with flet-web==1.1.3 python scripts/window_screenshots.py \
+uv run --no-sync --with flet-web==1.2.3 python scripts/window_screenshots.py \
     --home /tmp/reclaim-shots/home --out /tmp/reclaim-shots
 ```
 
@@ -127,6 +127,6 @@ checks, are in [MAINTAINING.md](MAINTAINING.md).
 
 ## Flet
 
-Flet is pinned to `1.1.3` in both `pyproject.toml` and
+Flet is pinned to `1.2.3` in both `pyproject.toml` and
 `flet_integration/pyproject.toml` (`tests/test_flet_pins.py` verifies they match).
 Minor and major versions are upgraded by hand, in one PR that moves every pin.
