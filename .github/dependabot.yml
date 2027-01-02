@@ -12,6 +12,13 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 2
+    # Flet's packages only fit together, and with the pin in flet_integration:
+    # Dependabot tries them one by one, fails every month and marks its whole
+    # run as failed. The weekly check reports new versions. Security updates
+    # for Flet still come, because only version updates are left out here.
+    ignore:
+      - dependency-name: "flet*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
     groups:
       python-updates:
         patterns: ["*"]
