@@ -24,11 +24,14 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import re
 import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 
 RATE_LIMIT_WAITS = (15, 30, 60, 120)
 MAX_RATE_LIMIT_WAIT = 300
@@ -114,11 +117,37 @@ def _record(what: str, response: dict) -> None:
                          'text': str(response.get('text') or '')})
 
 
+def _parse_retry_after(retry_after) -> float | None:
+    """Positive finite delay in seconds from a numeric or HTTP-date Retry-After header."""
+    if isinstance(retry_after, bool) or retry_after is None:
+        return None
+    if isinstance(retry_after, (int, float)):
+        seconds = float(retry_after)
+    elif isinstance(retry_after, str):
+        text = retry_after.strip()
+        if not text:
+            return None
+        try:
+            seconds = float(text)
+        except ValueError:
+            try:
+                when = parsedate_to_datetime(text)
+            except (TypeError, ValueError, IndexError, OverflowError):
+                return None
+            if when is None:
+                return None
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=UTC)
+            seconds = (when - datetime.now(UTC)).total_seconds()
+    else:
+        return None
+    return seconds if math.isfinite(seconds) and seconds > 0 else None
+
+
 def rate_limit_wait(retry_after, index: int) -> float:
     """Seconds to wait after the `index`-th rate limit in a row."""
-    try:
-        seconds = float(retry_after)
-    except (TypeError, ValueError):
+    seconds = _parse_retry_after(retry_after)
+    if seconds is None:
         return RATE_LIMIT_WAITS[index]
     return min(max(seconds, 1.0), MAX_RATE_LIMIT_WAIT)
 

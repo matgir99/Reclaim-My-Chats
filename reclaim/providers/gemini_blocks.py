@@ -25,11 +25,14 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 _PLACEHOLDER = re.compile(r'(?P<link>\]\()?(?P<url>http://googleusercontent\.com/\w+/[\w-]+)')
 _MAP = 'http://googleusercontent.com/map_content/'
-_GOOGLE_FILE = re.compile(
-    r'https://(?:[\w-]+\.)+(?:googleusercontent\.com|gstatic\.com|usercontent\.google\.com)/')
+_GOOGLE_FILE_HOST = re.compile(
+    r'(?:[\w-]+\.)+(?:googleusercontent\.com|gstatic\.com|usercontent\.google\.com)',
+    re.IGNORECASE)
+_LH_GOOGLE_HOST = re.compile(r'lh\d\.google\.com', re.IGNORECASE)
 _SIZED_IMAGE = re.compile(r'https://lh\d\.googleusercontent\.com/')
 _STYLES = {1: '*', 2: '**', 3: '`'}
 _NOT_SAVED = '*[interactive visual, not saved]*'
@@ -71,9 +74,23 @@ def _string(value, *path) -> str:
     return found if isinstance(found, str) else ''
 
 
+def _has_parent_segment(path: str) -> bool:
+    return any('..' in re.split(r'[/\\]', variant) for variant in (path, unquote(path)))
+
+
 def is_google_file(url: str) -> bool:
     """Whether an address is on one of Google's own file servers."""
-    return bool(_GOOGLE_FILE.match(url))
+    if not isinstance(url, str):
+        return False
+    parts = urlsplit(url)
+    host = parts.hostname or ''
+    if (parts.scheme.lower() != 'https' or not host
+            or parts.username is not None or parts.password is not None
+            or not parts.path.startswith('/') or _has_parent_segment(parts.path)):
+        return False
+    if _GOOGLE_FILE_HOST.fullmatch(host):
+        return True
+    return bool(_LH_GOOGLE_HOST.fullmatch(host) and parts.path.startswith('/gg/'))
 
 
 def uploaded(prompt) -> list[Picture]:

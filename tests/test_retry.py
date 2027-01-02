@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 import unittest
 from unittest.mock import patch
 
@@ -234,6 +236,22 @@ class TestRetry(unittest.TestCase):
             with self.assertRaisesRegex(retry.RequestFailed, 'stopped by user'):
                 retry.send(call, what='Test GET')
         sleep.assert_not_called()
+
+    def test_rate_limit_wait_accepts_http_dates_and_rejects_invalid_values(self):
+        now = datetime(2027, 1, 2, 12, 0, 0, tzinfo=UTC)
+        future = format_datetime(now + timedelta(seconds=45), usegmt=True)
+        far_future = format_datetime(now + timedelta(seconds=9999), usegmt=True)
+        past = format_datetime(now - timedelta(seconds=30), usegmt=True)
+
+        with patch.object(retry, 'datetime') as mock_dt:
+            mock_dt.now.return_value = now
+            self.assertEqual(retry.rate_limit_wait(future, 0), 45.0)
+            self.assertEqual(retry.rate_limit_wait(far_future, 0), retry.MAX_RATE_LIMIT_WAIT)
+            self.assertEqual(retry.rate_limit_wait(past, 1), retry.RATE_LIMIT_WAITS[1])
+
+        for bad in (None, '', '   ', '0', '-5', 'nan', 'inf', 'soon', True, '90seconds'):
+            with self.subTest(bad=bad):
+                self.assertEqual(retry.rate_limit_wait(bad, 2), retry.RATE_LIMIT_WAITS[2])
 
 
 if __name__ == '__main__':

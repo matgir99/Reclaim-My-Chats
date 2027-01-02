@@ -306,6 +306,48 @@ class TestFiles(unittest.TestCase):
                 self.assertEqual(asked, [])
                 self.assertEqual(warned, [f'could not save file notes.pdf ({why})'])
 
+    def test_is_google_file_allows_gg_generated_images_and_rejects_traversal_and_lookalikes(self):
+        allowed = (
+            'https://lh3.googleusercontent.com/abc',
+            'https://t0.gstatic.com/images?q=1',
+            'https://contribution.usercontent.google.com/download?id=1',
+            'https://lh3.google.com/gg/abc123',
+        )
+        rejected = (
+            'http://lh3.google.com/gg/abc123',
+            'https://lh3.google.com/rd-gg/abc123',
+            'https://lh3.google.com/a/abc123',
+            'https://lh3.google.com/u/0/abc123',
+            'https://lh3.google.com.evil.com/gg/abc123',
+            'https://user@lh3.google.com/gg/abc123',
+            'https://lh3.google.com/gg/../a/abc123',
+            'https://lh3.google.com/gg/%2e%2e/a/abc123',
+            'https://lh3.googleusercontent.com/x/../y',
+            'https://googleusercontent.com.example.net/x',
+        )
+        for url in allowed:
+            with self.subTest(allowed=url):
+                self.assertTrue(gemini_blocks.is_google_file(url))
+        for url in rejected:
+            with self.subTest(rejected=url):
+                self.assertFalse(gemini_blocks.is_google_file(url))
+
+    def test_gg_generated_image_is_not_rewritten_with_size_suffix(self):
+        gg_url = 'https://lh3.google.com/gg/abc123'
+        candidate = answer('', at7=[[[[None, None, None, at(4, at2='gen.png', at3=gg_url)], ['p1']]]])
+        result = gemini_blocks.insert('p1', candidate)
+        self.assertEqual(result.pictures, [gemini_blocks.Picture('gen.png', gg_url)])
+
+    def test_from_url_handles_multi_account_query_and_fragment(self):
+        provider = googlegemini.SPEC
+        for url in (
+            'https://gemini.google.com/app/abc123',
+            'https://gemini.google.com/u/1/app/abc123/',
+            'https://gemini.google.com/u/0/app/abc123?hl=en#top',
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(provider.from_url(None, url).id, 'abc123')
+
 
 if __name__ == '__main__':
     unittest.main()
