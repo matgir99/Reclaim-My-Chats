@@ -9,7 +9,7 @@ import shutil
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import ClassVar
 from unittest.mock import MagicMock, patch
@@ -533,7 +533,8 @@ class TestHaevnExport(unittest.TestCase):
                 ):
                     text = zf.read(md_path).decode('utf-8')
                     targets = re.findall(r'\]\(([^)]+)\)', text)
-                    resolved = {str(Path(md_path).parent / unquote(t)) for t in targets}
+                    resolved = {(PurePosixPath(md_path).parent / unquote(t)).as_posix()
+                                for t in targets}
                     self.assertIn(expected_file, zip_names)
                     self.assertIn(expected_file, resolved)
 
