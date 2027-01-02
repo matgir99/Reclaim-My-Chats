@@ -99,7 +99,13 @@ inside it stay where they are. A move never overwrites a file: it stops and
 names the files in the way.
 
 The Markdown contains turns in order, preserving LaTeX text and local links
-to saved media. Provider thought content is omitted where the provider
+to saved media. Link targets for local images and attachments are
+percent-encoded so filenames with spaces or characters such as `#`, `%`, `(`,
+or `)` open in CommonMark viewers; the displayed names, saved files on disk,
+and `chat.json` keep the original filenames. Chats saved by earlier versions
+keep their old Markdown (with all files intact) until saved again, for
+example by running **Re-download all chats…** (`--rebuild`) or syncing an
+individual chat again. Provider thought content is omitted where the provider
 identifies it; a structural marker can indicate that omission. `raw.json`
 (or `raw.json.gz`) retains a scrubbed provider response to help recover from
 parser errors.
