@@ -30,6 +30,12 @@ _active_owner: int | None = None
 _active_lock = threading.Lock()
 _bring_forward_requested = threading.Event()
 _no_wait = threading.local()
+_login_gate = threading.Lock()
+_login_state_lock = threading.Lock()
+_login_state_cond = threading.Condition(_login_state_lock)
+_login_waiters = 0
+_login_active = False
+_login_completed_seq = 0
 
 _PLAYWRIGHT_CHROMIUM_PATHS = (
     ('chrome-linux64', 'chrome'),
@@ -336,9 +342,11 @@ def no_browser_message() -> str:
     return f'No Chrome or Chromium browser was found. {fix}'
 
 
-def launch(p, headless: bool = False, profile_dir: Path | None = None, *,
-           root: Path | None = None):
-    """Launch the shared persistent profile. Returns (ctx, page)."""
+def _resolve_launch_kwargs(bundled_executable: str | None | Callable[[], str | None], *,
+                           headless: bool = False,
+                           profile_dir: Path | None = None,
+                           root: Path | None = None) -> dict[str, Any]:
+    """Build persistent-context launch kwargs shared by sync and async launchers."""
     profile = Path(profile_dir) if profile_dir is not None else config.profile_root(root)
     profile.mkdir(parents=True, exist_ok=True, mode=0o700)
     explicit = configured_chrome(root)
@@ -348,9 +356,11 @@ def launch(p, headless: bool = False, profile_dir: Path | None = None, *,
             'path in Settings, or unset RECLAIM_CHROME_PATH.'
         )
     exe = find_chrome(root)
+    bundled = (bundled_executable() if callable(bundled_executable) else bundled_executable
+               if not exe else None)
     if exe:
         emit(None, 'notice', message=f'Using system browser: {exe}')
-    elif Path(p.chromium.executable_path).exists():
+    elif bundled and Path(bundled).exists():
         emit(None, 'notice',
              message='No system Chrome/Chromium found — using Playwright bundled browser.')
     elif exe := find_playwright_chromium():
@@ -359,11 +369,19 @@ def launch(p, headless: bool = False, profile_dir: Path | None = None, *,
         emit(None, 'notice', message=f'No system Chrome/Chromium found — using {exe}')
     else:
         raise BrowserUnavailableError(no_browser_message())
-    kwargs = {'user_data_dir': str(profile), 'headless': headless,
-              'args': LAUNCH_ARGS,
-              'viewport': {'width': 1400, 'height': 900}}
+    kwargs: dict[str, Any] = {'user_data_dir': str(profile), 'headless': headless,
+                              'args': LAUNCH_ARGS,
+                              'viewport': {'width': 1400, 'height': 900}}
     if exe:
         kwargs['executable_path'] = exe
+    return kwargs
+
+
+def launch(p, headless: bool = False, profile_dir: Path | None = None, *,
+           root: Path | None = None):
+    """Launch the shared persistent profile. Returns (ctx, page)."""
+    kwargs = _resolve_launch_kwargs(lambda: p.chromium.executable_path, headless=headless,
+                                    profile_dir=profile_dir, root=root)
     ctx = p.chromium.launch_persistent_context(**kwargs)
     page = ctx.new_page()
     close_other_tabs(ctx, page)
@@ -472,6 +490,65 @@ def clear_active_page() -> None:
         _bring_forward_requested.clear()
 
 
+def _clear_active_page_if(page) -> None:
+    global _active_page, _active_owner
+    with _active_lock:
+        if _active_page is page:
+            _active_page = None
+            _active_owner = None
+            _bring_forward_requested.clear()
+
+
+def login_completed_seq() -> int:
+    """Monotonic counter incremented each time an interactive login completes."""
+    with _login_state_lock:
+        return _login_completed_seq
+
+
+def wait_for_login_idle(stop: Callable[[], bool] | None = None) -> None:
+    """Pause background tab creation while an interactive login holds focus."""
+    with _login_state_cond:
+        while _login_active:
+            if (stop is not None and stop()) or _should_stop():
+                return
+            _login_state_cond.wait(timeout=0.2)
+
+
+def _should_minimize_after_login() -> bool:
+    with _login_state_lock:
+        return _login_waiters <= 1
+
+
+def _set_login_active(active: bool) -> None:
+    global _login_active
+    with _login_state_cond:
+        _login_active = active
+        _login_state_cond.notify_all()
+
+
+@contextmanager
+def _counted_login_waiter() -> Iterator[None]:
+    global _login_waiters
+    with _login_state_cond:
+        _login_waiters += 1
+    try:
+        yield
+    finally:
+        with _login_state_cond:
+            _login_waiters = max(0, _login_waiters - 1)
+            _login_state_cond.notify_all()
+
+
+def _acquire_login_gate(page, service: str) -> bool:
+    """Acquire the global sign-in mutex; True when this thread had to wait."""
+    if _login_gate.acquire(blocking=False):
+        return False
+    while not _login_gate.acquire(timeout=0.2):
+        if _should_stop() or _page_closed(page):
+            raise LoginCancelledError(f'{service} login stopped by user')
+    return True
+
+
 def _focus_page(page) -> bool:
     with contextlib.suppress(Exception):
         set_window_bounds(page, state='normal', left=100, top=100)
@@ -527,11 +604,12 @@ def _duration(seconds: int) -> str:
     return f'{minutes} minutes' if minutes > 1 and not rest else f'{seconds} seconds'
 
 
-def login_done(page, provider: str) -> None:
-    """Report a completed login and hide the browser window again."""
+def login_done(page, provider: str, *, minimize: bool = True) -> None:
+    """Report a completed login and hide the browser window when no other login waits."""
     emit(None, 'logged_in', provider, message='Logged in. Hiding the browser window.')
-    set_window_bounds(page, state='minimized')
-    time.sleep(2)
+    if minimize:
+        set_window_bounds(page, state='minimized')
+    time.sleep(2 if minimize else 0.5)
 
 
 def _page_closed(page) -> bool:
@@ -539,7 +617,7 @@ def _page_closed(page) -> bool:
     if not callable(check):
         return False
     with contextlib.suppress(Exception):
-        return bool(check())
+        return check() is True
     return False
 
 
@@ -576,10 +654,37 @@ def _sleep_stopping(interval: float, page=None) -> bool:
     return _should_stop() or _page_closed(page)
 
 
-def _login_timeout_error(page, service: str, seconds: int) -> RuntimeError:
-    set_window_bounds(page, state='minimized')
+def _login_timeout_error(page, service: str, seconds: int, *,
+                         minimize: bool = True) -> RuntimeError:
+    if minimize:
+        set_window_bounds(page, state='minimized')
     return RuntimeError(f'Login timeout for {service} after {_duration(seconds)}. '
                         'Retry or increase the login wait in Settings or with RECLAIM_LOGIN_TIMEOUT.')
+
+
+def wait_until_ready(page, probe: Callable[[], Any], *,
+                     grace_s: float = 4.0, interval: float = 0.2) -> Any:
+    """Poll `probe()` for up to `grace_s` seconds instead of a fixed startup sleep.
+
+    Stops immediately when `probe()` succeeds, reports a refused login
+    (`probe.refused`), the run is cancelled, or the tab closes.
+    """
+    result = _try_probe(probe, page)
+    if result or getattr(probe, 'refused', False):
+        return result
+    deadline = time.monotonic() + max(0.0, grace_s)
+    while time.monotonic() < deadline:
+        if _should_stop() or _page_closed(page):
+            return None
+        remaining = max(0.0, deadline - time.monotonic())
+        if remaining > 0:
+            time.sleep(min(interval, remaining))
+        if _should_stop() or _page_closed(page):
+            return None
+        result = _try_probe(probe, page)
+        if result or getattr(probe, 'refused', False):
+            return result
+    return None
 
 
 class LoginProbe:
@@ -616,32 +721,71 @@ class LoginProbe:
         return None if self.refused else login
 
 
+def _finish_login_success(page, provider: str) -> None:
+    global _login_completed_seq
+    with _login_state_lock:
+        _login_completed_seq += 1
+    _set_login_active(False)
+    login_done(page, provider, minimize=_should_minimize_after_login())
+
+
+def _cancel_login(page, service: str) -> LoginCancelledError:
+    if _should_minimize_after_login():
+        set_window_bounds(page, state='minimized')
+    return LoginCancelledError(f'{service} login stopped by user')
+
+
+def _poll_login(page, provider: str, service: str, probe: Callable[[], Any],
+                timeout: int, interval: float) -> Any:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _should_stop() or _page_closed(page):
+            raise _cancel_login(page, service)
+        _flush_bring_forward(page)
+        result = _try_probe(probe, page)
+        if result:
+            _finish_login_success(page, provider)
+            return result
+        remaining = max(0.0, deadline - time.monotonic())
+        if _sleep_stopping(min(interval, remaining), page):
+            raise _cancel_login(page, service)
+    raise _login_timeout_error(page, service, timeout, minimize=_should_minimize_after_login())
+
+
 def wait_for_login(page, provider: str, service: str,
-                   probe: Callable[[], Any], *, interval: float = 3.0) -> Any:
-    """Return `probe()` once authenticated, waiting in the browser window if needed."""
+                   probe: Callable[[], Any], *, interval: float = 3.0,
+                   reopen: Callable[[], Any] | None = None,
+                   before_prompt: Callable[[], Any] | None = None) -> Any:
+    """Return `probe()` once authenticated, serializing interactive logins across tabs."""
     result = _try_probe(probe, page)
     if result:
         return result
     if login_wait_disabled():
         emit(None, 'login_needed', provider, message=f'{service} requires a login.')
         raise LoginRequiredError(f'{service} login required')
-    timeout = login_timeout()
-    ask_for_login(page, provider, service, timeout, refused=getattr(probe, 'refused', False))
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if _should_stop() or _page_closed(page):
-            set_window_bounds(page, state='minimized')
-            raise LoginCancelledError(f'{service} login stopped by user')
-        _flush_bring_forward(page)
-        result = _try_probe(probe, page)
-        if result:
-            login_done(page, provider)
-            return result
-        remaining = max(0.0, deadline - time.monotonic())
-        if _sleep_stopping(min(interval, remaining), page):
-            set_window_bounds(page, state='minimized')
-            raise LoginCancelledError(f'{service} login stopped by user')
-    raise _login_timeout_error(page, service, timeout)
+    with _counted_login_waiter():
+        waited = _acquire_login_gate(page, service)
+        try:
+            if _should_stop() or _page_closed(page):
+                raise _cancel_login(page, service)
+            if waited:
+                if reopen is not None:
+                    reopen()
+                result = _try_probe(probe, page)
+                if result:
+                    if _should_minimize_after_login():
+                        set_window_bounds(page, state='minimized')
+                    return result
+            if before_prompt is not None:
+                before_prompt()
+            _set_login_active(not getattr(_no_wait, 'quiet', False))
+            timeout = login_timeout()
+            ask_for_login(page, provider, service, timeout, refused=getattr(probe, 'refused', False))
+            return _poll_login(page, provider, service, probe, timeout, interval)
+        finally:
+            _set_login_active(False)
+            _clear_active_page_if(page)
+            _login_gate.release()
 
 
 def _wait_url_slice(page, ready_url: str | Callable[[str], bool], chunk_ms: int) -> bool:
@@ -656,9 +800,24 @@ def _wait_url_slice(page, ready_url: str | Callable[[str], bool], chunk_ms: int)
         raise
 
 
+def _poll_url_login(page, provider: str, provider_name: str,
+                    ready_url: str | Callable[[str], bool], wait_ms: int) -> None:
+    deadline = time.monotonic() + (wait_ms / 1000)
+    while (remaining_ms := int((deadline - time.monotonic()) * 1000)) > 0:
+        if _should_stop() or _page_closed(page):
+            raise _cancel_login(page, provider_name)
+        _flush_bring_forward(page)
+        if _wait_url_slice(page, ready_url, min(500, remaining_ms)):
+            _finish_login_success(page, provider)
+            return
+    raise _login_timeout_error(page, provider_name, wait_ms // 1000,
+                               minimize=_should_minimize_after_login())
+
+
 def interactive_login(page, check_url_fragment: str, ready_url: str | Callable[[str], bool],
-                      provider_name: str, timeout_ms: int | None = None, provider: str = ''):
-    """Bring the window forward for a human login, then hide it again.
+                      provider_name: str, timeout_ms: int | None = None, provider: str = '',
+                      *, reopen: Callable[[], Any] | None = None):
+    """Bring the window forward for a human login, serialized across concurrent tabs.
 
     No-op when the session is already authenticated (current URL doesn't
     contain check_url_fragment). `provider_name` is the service shown to the
@@ -669,15 +828,25 @@ def interactive_login(page, check_url_fragment: str, ready_url: str | Callable[[
     if login_wait_disabled():
         emit(None, 'login_needed', provider, message=f'{provider_name} requires a login.')
         raise LoginRequiredError(f'{provider_name} login required')
-    wait_ms = timeout_ms if timeout_ms is not None else login_timeout() * 1000
-    ask_for_login(page, provider, provider_name, wait_ms // 1000)
-    deadline = time.monotonic() + (wait_ms / 1000)
-    while (remaining_ms := int((deadline - time.monotonic()) * 1000)) > 0:
-        if _should_stop() or _page_closed(page):
-            set_window_bounds(page, state='minimized')
-            raise LoginCancelledError(f'{provider_name} login stopped by user')
-        _flush_bring_forward(page)
-        if _wait_url_slice(page, ready_url, min(500, remaining_ms)):
-            login_done(page, provider)
-            return
-    raise _login_timeout_error(page, provider_name, wait_ms // 1000)
+    with _counted_login_waiter():
+        waited = _acquire_login_gate(page, provider_name)
+        try:
+            if _should_stop() or _page_closed(page):
+                raise _cancel_login(page, provider_name)
+            if waited and reopen is not None:
+                reopen()
+            if check_url_fragment not in page.url:
+                if waited and _should_minimize_after_login():
+                    set_window_bounds(page, state='minimized')
+                return
+            _set_login_active(not getattr(_no_wait, 'quiet', False))
+            wait_ms = timeout_ms if timeout_ms is not None else login_timeout() * 1000
+            ask_for_login(page, provider, provider_name, wait_ms // 1000)
+            _poll_url_login(page, provider, provider_name, ready_url, wait_ms)
+        finally:
+            _set_login_active(False)
+            _clear_active_page_if(page)
+            _login_gate.release()
+
+
+_DEFAULT_LAUNCH = launch

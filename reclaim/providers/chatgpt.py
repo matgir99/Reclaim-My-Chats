@@ -20,11 +20,11 @@ from __future__ import annotations
 
 import json
 import re
-import time
+import threading
 from types import SimpleNamespace
 from urllib.parse import urlencode, urljoin
 
-from ..core import browser, engine, retry
+from ..core import browser, concurrency, engine, retry
 from ..core.events import emit
 from ..core.model import Attachment, Chat, Turn
 from .chatgpt_canvas import replay_canvases
@@ -33,6 +33,7 @@ from .chatgpt_import import _IMG_EXT, _clean_title, _content_parts, _linearize, 
 BASE_URL = 'https://chatgpt.com'
 PROVIDER = 'chatgpt'
 PAGE_LIMIT = 100
+_PROJECT_LOCK = threading.Lock()
 
 _GET_JS = """async (args) => {
     const headers = {'authorization': 'Bearer ' + args.token,
@@ -43,21 +44,39 @@ _GET_JS = """async (args) => {
     if (selected) {
         const workspace = decodeURIComponent(selected.slice('_account='.length));
         if (!window.__reclaimAccount || window.__reclaimAccount.workspace !== workspace) {
-            const check = await fetch('/backend-api/accounts/check/v4-2023-04-27', {
-                headers, credentials: 'include', signal: AbortSignal.timeout(60000),
-            });
-            if (!check.ok) return {status: check.status,
-                                   text: (await check.text()) || 'workspace lookup failed'};
-            const accounts = (await check.json()).accounts || {};
-            // The cookie can be an accounts key, an account id, or "personal"
-            // while accounts are keyed by id and "default". Require one match.
-            const ids = new Set(Object.entries(accounts).filter(([key, entry]) =>
-                key === workspace || entry?.account?.account_id === workspace
-                || (workspace === 'personal' && entry?.account?.structure === 'personal'))
-                .map(([, entry]) => entry?.account?.account_id).filter(Boolean));
-            const accountId = ids.size === 1 ? [...ids][0] : null;
-            if (!accountId) throw new Error('Selected ChatGPT workspace could not be resolved; reload ChatGPT and retry');
-            window.__reclaimAccount = {workspace, accountId};
+            if (!window.__reclaimAccountPromise
+                || window.__reclaimAccountPromise.workspace !== workspace) {
+                const promise = (async () => {
+                    const check = await fetch('/backend-api/accounts/check/v4-2023-04-27', {
+                        headers, credentials: 'include', signal: AbortSignal.timeout(60000),
+                    });
+                    if (!check.ok) {
+                        return {error: {status: check.status,
+                                        text: (await check.text()) || 'workspace lookup failed'}};
+                    }
+                    const accounts = (await check.json()).accounts || {};
+                    // The cookie can be an accounts key, an account id, or "personal"
+                    // while accounts are keyed by id and "default". Require one match.
+                    const ids = new Set(Object.entries(accounts).filter(([key, entry]) =>
+                        key === workspace || entry?.account?.account_id === workspace
+                        || (workspace === 'personal' && entry?.account?.structure === 'personal'))
+                        .map(([, entry]) => entry?.account?.account_id).filter(Boolean));
+                    const accountId = ids.size === 1 ? [...ids][0] : null;
+                    if (!accountId) {
+                        throw new Error('Selected ChatGPT workspace could not be resolved; reload ChatGPT and retry');
+                    }
+                    window.__reclaimAccount = {workspace, accountId};
+                    return {accountId};
+                })();
+                window.__reclaimAccountPromise = {workspace, promise};
+                promise.finally(() => {
+                    if (window.__reclaimAccountPromise?.promise === promise) {
+                        delete window.__reclaimAccountPromise;
+                    }
+                });
+            }
+            const resolved = await window.__reclaimAccountPromise.promise;
+            if (resolved.error) return resolved.error;
         }
         headers['Chatgpt-Account-Id'] = window.__reclaimAccount.accountId;
     }
@@ -114,9 +133,14 @@ def ensure_logged_in(page):
     window first when the session has none, or has one ChatGPT refuses: the
     page keeps handing out its token after ChatGPT has ended the login."""
     browser.open_login_page(page, BASE_URL)
-    time.sleep(4)
-    return browser.wait_for_login(page, PROVIDER, 'ChatGPT', browser.LoginProbe(
-        lambda: get_session_token(page), lambda token: _token_status(page, token)))
+    probe = browser.LoginProbe(
+        lambda: get_session_token(page), lambda token: _token_status(page, token))
+    ready = browser.wait_until_ready(page, probe, grace_s=4.0)
+    if ready:
+        return ready
+    return browser.wait_for_login(
+        page, PROVIDER, 'ChatGPT', probe,
+        reopen=lambda: browser.open_login_page(page, BASE_URL))
 
 
 def list_conversations(page, token: str, *, archived: bool = False) -> list[dict]:
@@ -231,14 +255,21 @@ def list_all_conversations(page, token: str) -> list[dict]:
                 it['_project'] = project
                 out.append(it)
 
-    for p in list_projects(page, token):
+    projects = list_projects(page, token)
+
+    def fetch_project(proj: dict) -> list[dict]:
         try:
-            add(list_project_conversations(page, token, p['id']), p['name'])
+            return list_project_conversations(page, token, proj['id'])
         except Exception as e:
             raise RuntimeError(
-                f"Could not list ChatGPT project '{p['name']}': {e}. "
+                f"Could not list ChatGPT project '{proj['name']}': {e}. "
                 'The database may be incomplete; retry the update.'
             ) from e
+
+    project_batches = concurrency.run_bounded(
+        projects, fetch_project, max_workers=3, thread_name_prefix='reclaim-cg-proj')
+    for proj, items in zip(projects, project_batches, strict=True):
+        add(items, proj['name'])
     add(list_conversations(page, token), None)
     return out
 
@@ -384,8 +415,10 @@ def _add_files(page, token: str, conv_id: str, turn: Turn, node: dict,
     meta = (node.get('message') or {}).get('metadata') or {}
     uploads = {a['id']: a for a in meta.get('attachments') or []
                if isinstance(a, dict) and a.get('id')}
-    for fid in asset_ids:
-        blob, info = _download_asset(page, token, conv_id, fid)
+    downloaded = concurrency.run_bounded(
+        asset_ids, lambda fid: _download_asset(page, token, conv_id, fid),
+        max_workers=4, thread_name_prefix='reclaim-cg-file')
+    for fid, (blob, info) in zip(asset_ids, downloaded, strict=True):
         if blob is None:
             turn.text += '\n\n*[attachment could not be downloaded]*'
             name = info.get('file_name') or uploads.get(fid, {}).get('name') or fid
@@ -443,9 +476,12 @@ def _add_sandbox_files(page, token: str, conv_id: str, turn: Turn, node: dict,
     for match in matches:
         by_path.setdefault(match.group(3), []).append(match)
     to_strip: list[tuple[int, int]] = []
-    for sandbox_path, group in by_path.items():
+    paths = list(by_path.items())
+    downloaded = concurrency.run_bounded(
+        paths, lambda item: _download_sandbox(page, token, conv_id, msg_id, item[0]),
+        max_workers=4, thread_name_prefix='reclaim-cg-sbx')
+    for (sandbox_path, group), (blob, info) in zip(paths, downloaded, strict=True):
         fallback = sandbox_path.rsplit('/', 1)[-1] or 'generated_file'
-        blob, info = _download_sandbox(page, token, conv_id, msg_id, sandbox_path)
         if blob is None:
             _record_missing_file(f'generated file {fallback}{_why(info)}', info, unavailable)
             continue
@@ -505,10 +541,12 @@ class ChatGPT(engine.Provider):
                    '(update by default).')
     noun = 'conversations'
     pace = 0.4
+    max_concurrency = 3
 
     def open(self, page):
         return SimpleNamespace(page=page, token=ensure_logged_in(page),
-                               project_names=None, listing_complete=True)
+                               project_names=None, project_lock=threading.Lock(),
+                               listing_complete=True)
 
     def listing_text(self) -> str:
         return 'Listing conversations (main list + projects)...'
@@ -551,10 +589,14 @@ class ChatGPT(engine.Provider):
         item = ref.data or {}
         chat, raw = fetch_conversation(s.page, s.token, ref.id,
                                        _clean_title(item.get('title')) or _clean_title(ref.title))
-        if '_project' not in item and s.project_names is None:
+        project_names = s.project_names
+        if '_project' not in item and project_names is None:
             # Fetched by URL: find its project from the conversation itself.
-            s.project_names = {p['id']: p['name'] for p in list_projects(s.page, s.token)}
-        chat.project = _project_name(item, raw, s.project_names)
+            with getattr(s, 'project_lock', _PROJECT_LOCK):
+                if s.project_names is None:
+                    s.project_names = {p['id']: p['name'] for p in list_projects(s.page, s.token)}
+                project_names = s.project_names
+        chat.project = _project_name(item, raw, project_names)
         return engine.Fetched(chat, raw=raw)
 
 

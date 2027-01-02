@@ -26,12 +26,11 @@ import contextlib
 import json
 import os
 import re
-import time
 from pathlib import PurePosixPath
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from ..core import browser, config, engine, retry
+from ..core import browser, concurrency, config, engine, retry
 from ..core.model import Attachment, Chat, Turn
 
 BASE_URL = os.environ.get('RECLAIM_KIMI_URL', '').strip().rstrip('/') or 'https://www.kimi.ai'
@@ -65,16 +64,16 @@ _FETCH_JS = """async (args) => {
 
 
 def _api(page, token: str, path: str, body: dict, retries: int = 3, *,
-         record: bool = True) -> dict:
+         record: bool = True, base: str | None = None) -> dict:
     """Page-side POST with the shared retry policy (see core/retry.py)."""
-    url = f'{base_url()}/apiv2/{path}'
+    url = f'{base if base is not None else base_url()}/apiv2/{path}'
     response = retry.send(lambda: page.evaluate(_FETCH_JS, {'url': url,
                                                             'token': token, 'body': body}),
                           what=f'Kimi {path}', retries=retries, record=record)
     return json.loads(response['text'])
 
 
-def get_token(page) -> str:
+def get_token(page, *, base: str | None = None) -> str:
     """Find the session token in Kimi's site storage and validate it."""
     inventory = page.evaluate("""() => {
         const out = [];
@@ -103,7 +102,8 @@ def get_token(page) -> str:
         tried += 1
         try:
             _api(page, token, 'kimi.chat.v1.ChatService/ListChats',
-                 {'project_id': '', 'page_size': 1, 'query': ''}, retries=1, record=False)
+                 {'project_id': '', 'page_size': 1, 'query': ''},
+                 retries=1, record=False, base=base)
             return token
         except Exception:
             continue
@@ -113,13 +113,18 @@ def get_token(page) -> str:
         f'storage keys: {keys[:600]}')
 
 
-def ensure_logged_in(page):
-    browser.open_login_page(page, base_url())
-    time.sleep(4)
-    return browser.wait_for_login(page, PROVIDER, 'Kimi', lambda: get_token(page))
+def ensure_logged_in(page, *, base: str | None = None):
+    url = base if base is not None else base_url()
+    browser.open_login_page(page, url)
+    probe = lambda: get_token(page, base=url)  # noqa: E731
+    ready = browser.wait_until_ready(page, probe, grace_s=4.0)
+    if ready:
+        return ready
+    return browser.wait_for_login(page, PROVIDER, 'Kimi', probe,
+                                  reopen=lambda: browser.open_login_page(page, url))
 
 
-def list_chats(page, token: str) -> list[dict]:
+def list_chats(page, token: str, *, base: str | None = None) -> list[dict]:
     """Every chat, paged with nextPageToken until a page has none. A
     repeated token is an error rather than a loop; a chat listed twice is
     kept once."""
@@ -129,7 +134,7 @@ def list_chats(page, token: str) -> list[dict]:
         body = {'project_id': '', 'page_size': PAGE_SIZE, 'query': ''}
         if page_token:
             body['page_token'] = page_token
-        data = _api(page, token, 'kimi.chat.v1.ChatService/ListChats', body)
+        data = _api(page, token, 'kimi.chat.v1.ChatService/ListChats', body, base=base)
         # Protobuf JSON omits empty fields: the page after the last chat is {}.
         batch = data.get('chats', [] if data == {} else None) if isinstance(data, dict) else None
         if not isinstance(batch, list):
@@ -149,9 +154,9 @@ def list_chats(page, token: str) -> list[dict]:
         seen_tokens.add(page_token)
 
 
-def list_messages(page, token: str, chat_id: str) -> list[dict]:
+def list_messages(page, token: str, chat_id: str, *, base: str | None = None) -> list[dict]:
     data = _api(page, token, 'kimi.gateway.chat.v1.ChatService/ListMessages',
-                {'chat_id': chat_id, 'page_size': MSG_PAGE_SIZE})
+                {'chat_id': chat_id, 'page_size': MSG_PAGE_SIZE}, base=base)
     msgs = next((data[key] for key in ('messages', 'items') if key in data), None)
     if not isinstance(msgs, list):
         raise RuntimeError('unexpected Kimi message list shape')
@@ -205,7 +210,7 @@ def _msg_to_turn(msg: dict) -> tuple[Turn | None, list[str]]:
                 had_thoughts=thought), images
 
 
-def parse_chat(meta: dict, messages: list[dict]) -> tuple[Chat, dict]:
+def parse_chat(meta: dict, messages: list[dict], *, base: str | None = None) -> tuple[Chat, dict]:
     """Returns (chat, image_map) where image_map maps id(turn) -> [urls]."""
     chat_id = meta.get('id') or meta.get('chat_id') or ''
     title = meta.get('name') or meta.get('title') or ''
@@ -222,8 +227,9 @@ def parse_chat(meta: dict, messages: list[dict]) -> tuple[Chat, dict]:
         first_user = next((t for t in turns if t.role == 'user'), None)
         title = ((first_user.text[:80].replace('\n', ' ') if first_user else '')
                  or '(untitled)')
+    url_base = base if base is not None else base_url()
     chat = Chat(id=chat_id, title=title,
-                source_url=f'{base_url()}/chat/{chat_id}',
+                source_url=f'{url_base}/chat/{chat_id}',
                 turns=turns, provider=PROVIDER)
     return chat, image_map
 
@@ -243,17 +249,19 @@ def _download_image(page, url: str) -> tuple[bytes, str]:
 def _materialize_images(page, chat: Chat, image_map: dict) -> int:
     """Download each turn's images. One that cannot be downloaded is kept as
     a link, and the next update tries again (`engine.missed`)."""
+    pending = [(turn, url) for turn in chat.turns for url in image_map.get(id(turn), [])]
+    downloaded = concurrency.run_bounded(
+        pending, lambda item: _download_image(page, item[1]),
+        max_workers=4, thread_name_prefix='reclaim-kimi-img')
     ok = 0
-    for turn in chat.turns:
-        for url in image_map.get(id(turn), []):
-            body, problem = _download_image(page, url)
-            if body:
-                turn.images.append(body)
-                ok += 1
-                continue
-            name = PurePosixPath(urlsplit(url).path).name or 'image'
-            turn.attachments.append(Attachment(filename=name, kind='image', source_url=url))
-            engine.missed(PROVIDER, f'image {name} ({problem})')
+    for (turn, url), (body, problem) in zip(pending, downloaded, strict=True):
+        if body:
+            turn.images.append(body)
+            ok += 1
+            continue
+        name = PurePosixPath(urlsplit(url).path).name or 'image'
+        turn.attachments.append(Attachment(filename=name, kind='image', source_url=url))
+        engine.missed(PROVIDER, f'image {name} ({problem})')
     return ok
 
 
@@ -272,32 +280,37 @@ class Kimi(engine.Provider):
     folder = 'Kimi Chat'
     description = 'Save Kimi chats to the database (update by default).'
     pace = 0.3
+    max_concurrency = 3
 
     def open(self, page):
-        return SimpleNamespace(page=page, token=ensure_logged_in(page), listing_complete=True)
+        base = base_url()
+        return SimpleNamespace(page=page, token=ensure_logged_in(page, base=base),
+                               base_url=base, listing_complete=True)
 
     def listing(self, s) -> list[engine.ChatRef]:
         s.listing_complete = True
+        base = getattr(s, 'base_url', None)
         return [engine.ChatRef(id=c.get('id') or c.get('chat_id') or '',
                                title=c.get('name') or c.get('title') or '',
                                updated_at=c.get('updateTime') or c.get('updated_at'),
                                data=c, project=_project_name(c))
-                for c in list_chats(s.page, s.token)]
+                for c in list_chats(s.page, s.token, base=base)]
 
     def from_url(self, s, url: str) -> engine.ChatRef:
         return engine.ChatRef(id=url.rstrip('/').split('/')[-1].split('?')[0])
 
     def fetch(self, s, ref: engine.ChatRef) -> engine.Fetched:
         meta = ref.data or {'id': ref.id}
+        base = getattr(s, 'base_url', None)
         if not (meta.get('name') or meta.get('title')):
             try:  # a chat fetched by URL: its title comes from GetChat
                 found = _api(s.page, s.token, 'kimi.chat.v1.ChatService/GetChat',
-                             {'chat_id': ref.id}, retries=1)
+                             {'chat_id': ref.id}, retries=1, base=base)
                 meta = found.get('chat') or found
             except Exception:
                 pass
-        messages = list_messages(s.page, s.token, ref.id)
-        chat, image_map = parse_chat(meta, messages)
+        messages = list_messages(s.page, s.token, ref.id, base=base)
+        chat, image_map = parse_chat(meta, messages, base=base)
         if not chat.visible_turns():
             raise RuntimeError('Kimi returned no readable messages; response shape may have changed')
         if ref.project or _project_name(meta):
@@ -309,7 +322,7 @@ class Kimi(engine.Provider):
     def confirm_status(self, s, chat_id: str) -> str:
         try:
             data = _api(s.page, s.token, 'kimi.chat.v1.ChatService/GetChat',
-                        {'chat_id': chat_id}, retries=1)
+                        {'chat_id': chat_id}, retries=1, base=getattr(s, 'base_url', None))
         except Exception as exc:
             return 'deleted' if retry.is_not_found(exc) else 'unconfirmed'
         if isinstance(data, dict) and ('chat' in data or data.get('id')):

@@ -21,11 +21,10 @@ skipped in v1 (known gap — artifacts/research reports live there).
 from __future__ import annotations
 
 import json
-import time
 from types import SimpleNamespace
 from urllib.parse import urlencode, urlsplit
 
-from ..core import browser, engine, retry
+from ..core import browser, concurrency, engine, retry
 from ..core.model import Attachment, Chat, Turn
 
 BASE_URL = 'https://claude.ai'
@@ -78,9 +77,11 @@ def ensure_logged_in(page) -> str:
     # `reclaim all`, every request fails with "Failed to fetch".
     if urlsplit(page.url).hostname != urlsplit(BASE_URL).hostname:
         browser.open_login_page(page, BASE_URL)
-        time.sleep(4)
-    browser.wait_for_login(page, PROVIDER, 'Claude', browser.LoginProbe(
-        lambda: _cookies(page).get('sessionKey'), lambda _: _login_status(page)))
+    probe = browser.LoginProbe(
+        lambda: _cookies(page).get('sessionKey'), lambda _: _login_status(page))
+    if not browser.wait_until_ready(page, probe, grace_s=4.0):
+        browser.wait_for_login(page, PROVIDER, 'Claude', probe,
+                               reopen=lambda: browser.open_login_page(page, BASE_URL))
     org = _cookies(page).get('lastActiveOrg')
     if not org:
         data = _get(page, f'{BASE_URL}/api/organizations', record=False)
@@ -239,12 +240,14 @@ def fetch_conversation(page, org: str, conv_id: str, title: str = '') -> tuple[C
         raise RuntimeError('Claude returned no readable messages; response shape may have changed')
     # Materialize image uploads (signed preview URLs, page-side). One that
     # cannot be downloaded stays a link, and the next update tries again.
-    for turn in chat.turns:
-        for att in turn.attachments:
-            if att.kind == 'image' and att.data is None and att.source_url:
-                problem = _download_image(page, att)
-                if problem:
-                    engine.missed(PROVIDER, f'image {att.filename} ({problem})')
+    pending = [att for turn in chat.turns for att in turn.attachments
+               if att.kind == 'image' and att.data is None and att.source_url]
+    problems = concurrency.run_bounded(
+        pending, lambda att: _download_image(page, att),
+        max_workers=4, thread_name_prefix='reclaim-claude-img')
+    for att, problem in zip(pending, problems, strict=True):
+        if problem:
+            engine.missed(PROVIDER, f'image {att.filename} ({problem})')
     return chat, data
 
 
@@ -269,6 +272,7 @@ class Claude(engine.Provider):
     description = 'Save Claude.ai conversations to the database (update by default).'
     noun = 'conversations'
     pace = 0.4
+    max_concurrency = 2
 
     def open(self, page):
         return SimpleNamespace(page=page, org=ensure_logged_in(page), listing_complete=True)

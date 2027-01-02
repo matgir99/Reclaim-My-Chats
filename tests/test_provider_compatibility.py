@@ -191,7 +191,7 @@ class TestChatGPTCompatibility(unittest.TestCase):
                 patch.object(chatgpt, 'fetch_conversation', side_effect=fetched), \
                 patch.object(chatgpt, 'list_projects',
                              return_value=[{'id': 'g-p-synthetic', 'name': 'Research'}]) as projects, \
-                patch.object(chatgpt.time, 'sleep'), contextlib.redirect_stdout(io.StringIO()):
+                contextlib.redirect_stdout(io.StringIO()):
             out = Path(tmp)
             by_url = chatgpt.SPEC.from_url(session, 'https://chatgpt.com/c/url')
             listed = engine.ChatRef(id='listed', data={'id': 'listed', 'title': '', '_project': None})
@@ -205,14 +205,14 @@ class TestChatGPTCompatibility(unittest.TestCase):
         page.evaluate.side_effect = [{'status': 429, 'text': '', 'retryAfter': '7'},
                                      {'status': 429, 'text': '', 'retryAfter': None},
                                      {'status': 200, 'text': '{"ok": true}', 'retryAfter': None}]
-        with patch.object(chatgpt.time, 'sleep') as sleep:
+        with patch.object(chatgpt.retry.time, 'sleep') as sleep:
             self.assertEqual(chatgpt._get(page, 'synthetic-token', 'https://chatgpt.com/x'),
                              {'ok': True})
         self.assertEqual([c.args[0] for c in sleep.call_args_list],
                          [7.0, chatgpt.RATE_LIMIT_WAITS[1]])
         page.evaluate.side_effect = None
         page.evaluate.return_value = {'status': 429, 'text': '', 'retryAfter': None}
-        with patch.object(chatgpt.time, 'sleep') as sleep:
+        with patch.object(chatgpt.retry.time, 'sleep') as sleep:
             with self.assertRaisesRegex(RuntimeError, 'HTTP 429: rate limited'):
                 chatgpt._get(page, 'synthetic-token', 'https://chatgpt.com/x')
         self.assertEqual(sleep.call_count, len(chatgpt.RATE_LIMIT_WAITS))
@@ -766,9 +766,11 @@ class TestChatGPTUpstreamDec2026(unittest.TestCase):
               routed(events.append)):
             chat, _ = chatgpt.fetch_conversation(object(), 'tok', 'conv-42')
 
-        self.assertEqual(len(calls), 3)
-        self.assertEqual(calls[0], ('conv-42', 'm2', '/mnt/data/chart.png'))
-        self.assertEqual(calls[1], ('conv-42', 'm2', '/mnt/data/summary (1).csv'))
+        self.assertEqual(set(calls), {
+            ('conv-42', 'm2', '/mnt/data/chart.png'),
+            ('conv-42', 'm2', '/mnt/data/summary (1).csv'),
+            ('conv-42', 'm2', '/mnt/data/gone.pdf'),
+        })
         reply = chat.turns[1]
         self.assertEqual(reply.images, [png])
         self.assertNotIn('sandbox:/mnt/data/chart.png', reply.text)

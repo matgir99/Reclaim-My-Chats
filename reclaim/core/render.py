@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 import re
 import sys
+import threading
 import time
 from typing import TextIO
 
@@ -89,11 +90,27 @@ class TerminalRenderer:
         self.verbose = verbose
         self.headers = headers      # a heading per provider (multi-provider runs)
         self._started = time.time()
+        self._started_by_provider: dict[str, float] = {}
+        self._multi_provider = False
+        self._lock = threading.Lock()
 
     def __call__(self, event: ProgressEvent) -> None:
-        text = self.text(event)
-        if text is not None:
+        with self._lock:
+            if event.kind == 'run_started':
+                self._multi_provider = self.headers and event.total > 1
+                self._started_by_provider.clear()
+            text = self.text(event)
+            if text is None:
+                return
+            if self._multi_provider and event.provider:
+                text = self._prefix(event.provider, text)
             print(text, file=self.stream or sys.stdout, flush=True)
+
+    @staticmethod
+    def _prefix(provider: str, text: str) -> str:
+        prefix = f'[{provider}] '
+        return '\n'.join(f'{prefix}{line}' if line.strip() else line
+                         for line in text.splitlines())
 
     def text(self, event: ProgressEvent) -> str | None:
         """The lines for one event, or None when the terminal skips it."""
@@ -120,18 +137,27 @@ class TerminalRenderer:
                 else (event.detail or event.message))
 
     def _heading(self, event: ProgressEvent) -> str | None:
-        return f'\n========== {event.provider} ==========' if self.headers else None
+        if not self.headers:
+            return None
+        return 'starting...' if self._multi_provider else f'\n========== {event.provider} =========='
 
-    @staticmethod
-    def _banner(event: ProgressEvent) -> str:
+    def _banner(self, event: ProgressEvent) -> str:
+        if self._multi_provider:
+            return event.message
         return f'\n{RULE}\n  {event.message}\n{RULE}\n'
 
     def _download_start(self, event: ProgressEvent) -> str:
-        self._started = time.time()  # for the elapsed time and ETA of --log
+        now = time.time()
+        self._started = now  # for the elapsed time and ETA of --log
+        if event.provider:
+            self._started_by_provider[event.provider] = now
+        if self._multi_provider:
+            return f'Downloading {event.message}'
         return self._banner(event)
 
-    @staticmethod
-    def _download_end(event: ProgressEvent) -> str:
+    def _download_end(self, event: ProgressEvent) -> str:
+        if self._multi_provider:
+            return (f'{event.message} ({event.detail})' if event.detail else event.message)
         detail = [f'  {event.detail}'] if event.detail else []
         return '\n'.join((f'\n{RULE}', f'  {event.message}', *detail, RULE))
 
@@ -142,7 +168,8 @@ class TerminalRenderer:
         if not self.verbose:
             return None
         if event.kind == 'chat_started':
-            return progress(event.current, event.total, self._started) if event.total else None
+            started = self._started_by_provider.get(event.provider, self._started)
+            return progress(event.current, event.total, started) if event.total else None
         line = f'{_position(event)}{title[:TITLE_WIDTH]} -> {event.message}'
         return f'{line}\n    {event.detail}' if event.detail else line
 

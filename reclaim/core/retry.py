@@ -29,11 +29,14 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from typing import Any
 
 RATE_LIMIT_WAITS = (15, 30, 60, 120)
 MAX_RATE_LIMIT_WAIT = 300
 TRANSIENT = (500, 502, 503, 504)
 _recorder = threading.local()
+_recorder_lock = threading.Lock()
+_limiter = threading.local()
 _HTML_START = re.compile(r'^\s*(?:<!doctype|<html)\b', re.IGNORECASE)
 
 
@@ -110,8 +113,20 @@ def recording() -> Iterator[list[dict]]:
 def _record(what: str, response: dict) -> None:
     recorded = getattr(_recorder, 'responses', None)
     if recorded is not None:
-        recorded.append({'request': what, 'status': response.get('status'),
-                         'text': str(response.get('text') or '')})
+        with _recorder_lock:
+            recorded.append({'request': what, 'status': response.get('status'),
+                             'text': str(response.get('text') or '')})
+
+
+@contextmanager
+def rate_limited(limiter: Any) -> Iterator[Any]:
+    """Bind a shared `AdaptiveLimiter` on the current thread for HTTP 429 coordination."""
+    previous = getattr(_limiter, 'active', None)
+    _limiter.active = limiter
+    try:
+        yield limiter
+    finally:
+        _limiter.active = previous
 
 
 def rate_limit_wait(retry_after, index: int) -> float:
@@ -195,6 +210,9 @@ def _rate_or_auth_wait(status, retry_after, auth: int, limited: int,
         return ('stopped' if _wait(2) else 'auth'), auth + 1, limited
     if status == 429 and limited < len(RATE_LIMIT_WAITS):
         wait_s = rate_limit_wait(retry_after, limited)
+        limiter = getattr(_limiter, 'active', None)
+        if limiter is not None:
+            wait_s = limiter.on_rate_limit(wait_s)
         return ('stopped' if _wait(wait_s) else 'rate'), auth, limited + 1
     if status == 429:
         return 'exhausted', auth, limited
@@ -241,6 +259,9 @@ def send(call: Callable[[], dict], *, what: str, retries: int = 3,
     last_detail = ''
     attempt = limited = auth = 0
     while attempt < retries:
+        limiter = getattr(_limiter, 'active', None)
+        if limiter is not None and limiter.wait_cooldown(_should_stop):
+            raise RequestFailed(f'{what} cancelled: stopped by user', last_status)
         response, exc_text = _try_call(call, what=what, record=record)
         if response is None:
             last, last_status, last_detail = exc_text, None, ''

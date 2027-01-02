@@ -12,6 +12,7 @@ fix made here reaches every provider.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import re
 import sys
 import threading
@@ -19,14 +20,15 @@ import time
 import traceback
 from collections import Counter
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import config, database
-from .events import EventSink, emit, resolve, routed
+from . import config, database, retry
+from .events import EventSink, emit, locked_sink, resolve, routed
 from .manifest import (KEEP, SyncState, finish_run, report_dry_run, save_chat, stats_text,
                        this_computer)
 from .model import Chat
@@ -139,7 +141,8 @@ class Provider:
     folder = ''            # the provider's folder inside the database
     description = ''       # first line of `reclaim <name> --help`
     noun = 'chats'         # what the service calls its chats, in messages
-    pace = 0.3             # pause between two downloads, in seconds
+    pace = 0.3             # minimum start-to-start spacing between downloads, in seconds
+    max_concurrency = 1    # concurrent chat downloads inside this provider
     uses_browser = True    # False: reads files on this computer; `open` gets no page
 
     def open(self, page, /) -> Any:
@@ -556,6 +559,33 @@ def capture(provider: Provider, page, url: str, destination: Path,
     return 0
 
 
+def _save_chat_item(provider: Provider, ref: ChatRef, index: int, total: int,
+                    label: str, got: Fetched, missing: list[str], t0: float,
+                    out_dir: Path, sync: SyncState, *, save_raw: bool,
+                    sink: EventSink, compress_raw: bool) -> dict:
+    """Save one fetched chat on the provider's single background writer thread."""
+    name = provider.name
+    try:
+        version = ref.updated_at if got.version is None else got.version
+        if missing:
+            version = _missed_version(name, ref, version, sync, missing,
+                                      got.chat.title or label, sink)
+        stats = save_chat(got.chat, out_dir, sync, ref.id, version,
+                          got.raw if save_raw else None, sink=sink, provider=name,
+                          state=ref.state, compress_raw=compress_raw,
+                          computer=KEEP if provider.uses_browser else this_computer())
+        detail = got.detail or f'assets: {stats["images"] + stats["docs"]}'
+        elapsed = time.time() - t0
+        emit(sink, 'chat_completed', name, got.chat.title or label, index, total,
+             stats_text(stats), f'{detail} · {elapsed:.1f}s')
+        return {'id': ref.id, 'title': got.chat.title, 'ok': True, **got.extra,
+                'duration_s': round(elapsed, 1),
+                **{k: stats[k] for k in ('turns', 'chars', 'images', 'docs')}}
+    except Exception as exc:
+        emit(sink, 'error', name, label, index, total, str(exc), traceback.format_exc())
+        return {'id': ref.id, 'title': label, 'ok': False, 'error': str(exc)}
+
+
 def _download_one(provider: Provider, session, ref: ChatRef, index: int, total: int,
                   out_dir: Path, sync: SyncState, *, save_raw: bool,
                   sink: EventSink, compress_raw: bool = False) -> dict:
@@ -570,23 +600,117 @@ def _download_one(provider: Provider, session, ref: ChatRef, index: int, total: 
             missing = list(_MISSED.get() or [])
         finally:
             _MISSED.reset(collected)
-        version = ref.updated_at if got.version is None else got.version
-        if missing:
-            version = _missed_version(name, ref, version, sync, missing,
-                                      got.chat.title or label, sink)
-        stats = save_chat(got.chat, out_dir, sync, ref.id, version,
-                          got.raw if save_raw else None, sink=sink, provider=name,
-                          state=ref.state, compress_raw=compress_raw,
-                          computer=KEEP if provider.uses_browser else this_computer())
-        detail = got.detail or f'assets: {stats["images"] + stats["docs"]}'
-        emit(sink, 'chat_completed', name, got.chat.title or label, index, total,
-             stats_text(stats), f'{detail} · {time.time() - t0:.1f}s')
-        return {'id': ref.id, 'title': got.chat.title, 'ok': True, **got.extra,
-                'duration_s': round(time.time() - t0, 1),
-                **{k: stats[k] for k in ('turns', 'chars', 'images', 'docs')}}
     except Exception as exc:
         emit(sink, 'error', name, label, index, total, str(exc), traceback.format_exc())
         return {'id': ref.id, 'title': label, 'ok': False, 'error': str(exc)}
+    return _save_chat_item(provider, ref, index, total, label, got, missing, t0,
+                           out_dir, sync, save_raw=save_raw, sink=sink,
+                           compress_raw=compress_raw)
+
+
+def _fetch_chat_item(provider: Provider, session, ref: ChatRef, index: int, total: int,
+                     label: str, limiter: Any, sink: EventSink
+                     ) -> tuple[Fetched | None, list[str], float, dict | None]:
+    """Fetch one chat while holding a limiter slot, releasing it before disk I/O."""
+    t0 = time.time()
+    try:
+        collected = _MISSED.set([])
+        try:
+            got = provider.fetch(session, ref)
+            missing = list(_MISSED.get() or [])
+        finally:
+            _MISSED.reset(collected)
+        return got, missing, t0, None
+    except Exception as exc:
+        emit(sink, 'error', provider.name, label, index, total, str(exc), traceback.format_exc())
+        return None, [], t0, {'id': ref.id, 'title': label, 'ok': False, 'error': str(exc)}
+    finally:
+        limiter.release()
+
+
+def _drain_futures(futures: list[Future[Any]]) -> None:
+    for fut in futures:
+        fut.result()
+
+
+def _enqueue_save(save_pool: ThreadPoolExecutor, save_sem: threading.Semaphore,
+                  save_futures: list[Future[Any]], save_lock: threading.Lock,
+                  record: Callable[[int, dict], None],
+                  snapshot: Any, provider: Provider, ref: ChatRef, index: int,
+                  total: int, label: str, got: Fetched, missing: list[str], t0: float,
+                  out_dir: Path, sync: SyncState, *, save_raw: bool,
+                  sink: EventSink, compress_raw: bool) -> None:
+    save_sem.acquire()
+
+    def task() -> None:
+        try:
+            res = _save_chat_item(provider, ref, index, total, label, got, missing, t0,
+                                  out_dir, sync, save_raw=save_raw, sink=sink,
+                                  compress_raw=compress_raw)
+            record(index, res)
+        finally:
+            save_sem.release()
+
+    with save_lock:
+        save_futures.append(save_pool.submit(snapshot.run, task))
+
+
+def _dispatch_download(provider: Provider, session, refs: list[ChatRef], out_dir: Path,
+                       sync: SyncState, *, skip_unchanged: bool, save_raw: bool,
+                       compress: bool, sink: EventSink, stop: threading.Event | None,
+                       max_workers: int, limiter: Any, snapshot: Any,
+                       save_pool: ThreadPoolExecutor,
+                       fetch_pool: ThreadPoolExecutor | None) -> list[dict]:
+    name = provider.name
+    total = len(refs)
+    results_lock = threading.Lock()
+    results_by_index: dict[int, dict] = {}
+    save_lock = threading.Lock()
+    save_futures: list[Future[Any]] = []
+    fetch_futures: list[Future[Any]] = []
+    save_sem = threading.Semaphore(max(4, max_workers * 2))
+
+    def record(index: int, item: dict) -> None:
+        with results_lock:
+            results_by_index[index] = item
+
+    def run_fetch(i: int, ref: ChatRef, label: str) -> None:
+        got, missing, t0, err = _fetch_chat_item(
+            provider, session, ref, i, total, label, limiter, sink)
+        if err is not None:
+            record(i, err)
+            return
+        assert got is not None
+        _enqueue_save(save_pool, save_sem, save_futures, save_lock, record,
+                      snapshot, provider, ref, i, total, label, got, missing, t0,
+                      out_dir, sync, save_raw=save_raw, sink=sink, compress_raw=compress)
+
+    try:
+        for i, ref in enumerate(refs, 1):
+            if should_stop(stop):
+                emit(sink, 'stopped', name, current=i - 1, total=total,
+                     message=f'Stopped after {i - 1} of {total} {provider.noun}')
+                break
+            label = ref.title or ref.id
+            if skip_unchanged and sync.is_unchanged(
+                    ref.id, ref.updated_at, title=ref.title or None,
+                    project=ref.listed_project(), state=ref.state):
+                emit(sink, 'chat_started', name, label, i, total)
+                emit(sink, 'chat_skipped', name, label, i, total, 'skip (unchanged)')
+                continue
+            if not limiter.acquire(lambda: should_stop(stop)):
+                emit(sink, 'stopped', name, current=i - 1, total=total,
+                     message=f'Stopped after {i - 1} of {total} {provider.noun}')
+                break
+            emit(sink, 'chat_started', name, label, i, total)
+            if fetch_pool is not None:
+                fetch_futures.append(fetch_pool.submit(snapshot.run, run_fetch, i, ref, label))
+            else:
+                run_fetch(i, ref, label)
+    finally:
+        _drain_futures(fetch_futures)
+        _drain_futures(save_futures)
+    return [results_by_index[i] for i in sorted(results_by_index)]
 
 
 def download(provider: Provider, session, refs: list[ChatRef], out_dir: Path, *,
@@ -594,40 +718,43 @@ def download(provider: Provider, session, refs: list[ChatRef], out_dir: Path, *,
              sink: EventSink | None = None,
              stop: threading.Event | None = None,
              only_ids: set[str] | None = None) -> list[dict]:
-    """Fetch and save `refs`. Returns per-chat results for the manifest.
+    """Fetch and save `refs` with bounded fetch concurrency and pipelined disk writes.
 
     Reports a chat_started and then a chat_skipped, chat_completed or error
     event per chat (`log`: a verbose terminal when no sink or route is set).
     One failing chat never stops the others, and it keeps its previous sync
     record, so the next update retries it. When `stop` (or `stoppable()`) is
-    set, stops cleanly before starting the next chat. `only_ids` restricts
-    downloads to a chosen subset of chat IDs."""
-    sink = resolve(sink, verbose=log)
+    set, stops cleanly before starting the next chat and drains queued saves.
+    `only_ids` restricts downloads to a chosen subset of chat IDs."""
+    from .concurrency import AdaptiveLimiter, ContextSnapshot
+
+    sink = locked_sink(resolve(sink, verbose=log))
     name = provider.name
     out_dir = Path(out_dir)
     sync = SyncState(out_dir, name)
     compress = save_raw and config.compress_raw()  # read once: the run's settings
-    results: list[dict] = []
     if only_ids is not None:
         refs = [r for r in refs if r.id in only_ids]
-    total = len(refs)
-    for i, ref in enumerate(refs, 1):
-        if should_stop(stop):
-            emit(sink, 'stopped', name, current=i - 1, total=total,
-                 message=f'Stopped after {i - 1} of {total} {provider.noun}')
-            break
-        label = ref.title or ref.id
-        emit(sink, 'chat_started', name, label, i, total)
-        if skip_unchanged and sync.is_unchanged(
-                ref.id, ref.updated_at, title=ref.title or None,
-                project=ref.listed_project(), state=ref.state):
-            emit(sink, 'chat_skipped', name, label, i, total, 'skip (unchanged)')
-            continue
-        results.append(_download_one(provider, session, ref, i, total, out_dir,
-                                     sync, save_raw=save_raw, sink=sink,
-                                     compress_raw=compress))
-        if not should_stop(stop):
-            time.sleep(provider.pace)
+    max_workers = max(1, int(getattr(provider, 'max_concurrency', 1)))
+    limiter = AdaptiveLimiter(max_workers=max_workers, pace=provider.pace)
+    with (stoppable(stop) if stop is not None else contextlib.nullcontext()), \
+            routed(sink), retry.rate_limited(limiter):
+        snapshot = ContextSnapshot.capture()
+        save_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f'reclaim-save-{name}')
+        fetch_pool = (ThreadPoolExecutor(max_workers=max_workers,
+                                         thread_name_prefix=f'reclaim-fetch-{name}')
+                      if max_workers > 1 else None)
+        try:
+            results = _dispatch_download(
+                provider, session, refs, out_dir, sync,
+                skip_unchanged=skip_unchanged, save_raw=save_raw, compress=compress,
+                sink=sink, stop=stop, max_workers=max_workers, limiter=limiter,
+                snapshot=snapshot, save_pool=save_pool, fetch_pool=fetch_pool,
+            )
+        finally:
+            if fetch_pool is not None:
+                fetch_pool.shutdown(wait=True)
+            save_pool.shutdown(wait=True)
     sync.save()
     return results
 

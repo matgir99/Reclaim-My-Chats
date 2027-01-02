@@ -25,10 +25,6 @@ exists at the service.
 
 ## Next
 
-- [ ] **Parallel sync:** several services at once, and two or three downloads at
-      once per service, measuring errors and speed. Today everything runs one
-      after another (14 ChatGPT chats took 111 seconds). The plan is
-      `docs/PARALLEL_SYNC_PLAN.md` on the branch `feat/parallel-sync-engine`.
 - [ ] **Several accounts per service**
       ([#95](https://github.com/matgir99/Reclaim-My-Chats/issues/95)). Knowing
       which account a database belongs to, and stopping on a different one, can
