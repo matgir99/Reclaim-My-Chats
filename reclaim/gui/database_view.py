@@ -84,7 +84,7 @@ class DatabaseView:
             on_click=lambda _: window.navigate('settings'), key='db-change-folder',
         )
         self.section_toggle = ft.SegmentedButton(
-            selected=['archived'],
+            selected={'archived'},
             segments=[
                 ft.Segment(value='archived', label=ft.Text('Archived & deleted'),
                            icon=ft.Icon(ft.Icons.ARCHIVE_OUTLINED)),
@@ -138,7 +138,7 @@ class DatabaseView:
     def _build_archived_panel(self) -> Any:
         assert ft is not None
         self.state_filter = ft.SegmentedButton(
-            selected=['all'],
+            selected={'all'},
             segments=[
                 ft.Segment(value='all', label=ft.Text('All')),
                 ft.Segment(value='archived', label=ft.Text('Archived')),

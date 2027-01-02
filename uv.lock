@@ -304,7 +304,7 @@ wheels = [
 
 [[package]]
 name = "flet"
-version = "1.1.3"
+version = "1.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx", marker = "sys_platform != 'emscripten'" },
@@ -312,9 +312,9 @@ dependencies = [
     { name = "oauthlib", marker = "sys_platform != 'emscripten'" },
     { name = "repath" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/cb/b3/f7159155fca336f8fa8d49dc9a0cfdd61809fac01286cfee2e3d1b7bf255/flet-1.1.3.tar.gz", hash = "sha256:f0e33339064a8cd4a08bcadf5e06295ec5cd6eaf3e4216ee330b021adf28160c", size = 632020, upload-time = "2026-11-22T22:50:32.875Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ab/13/2526d9a055b0f7fcafd634cd22a50fd7164e1fa0854cf29ff581d16d553b/flet-1.2.3.tar.gz", hash = "sha256:64ea833ba15aa977ed17360276f61a74142094b1eed75a77f9c3f7e84de7696f", size = 765177, upload-time = "2026-12-30T19:17:20.109Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5f/6b/086425d6ab8bec87931801f199657c78d4939531ec4f4e570de46503d79a/flet-1.1.3-py3-none-any.whl", hash = "sha256:323e89c37a34d53e08a515765e61bab551b117382c096e27110a922bcad3cd5f", size = 666632, upload-time = "2026-11-22T22:50:31.441Z" },
+    { url = "https://files.pythonhosted.org/packages/e0/cd/02bb50d8d338469545c1442675021b2ad9b0258caf7a1e49c39dcc1fa353/flet-1.2.3-py3-none-any.whl", hash = "sha256:9a58ab0677a6bd948f5e43f6ab974376febf4ea03925ace841164ef556e69389", size = 745602, upload-time = "2026-12-30T19:17:18.801Z" },
 ]
 
 [package.optional-dependencies]
@@ -328,7 +328,7 @@ test = [
 
 [[package]]
 name = "flet-cli"
-version = "1.1.3"
+version = "1.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "binaryornot" },
@@ -341,35 +341,35 @@ dependencies = [
     { name = "rich" },
     { name = "watchdog" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/1c/61/21d65b396c2b08f61359356d8ee68ce9d1bbd72bd52452e0a05b4b80896d/flet_cli-1.1.3.tar.gz", hash = "sha256:249f266290f3dd4deabbe51138046d921b8f0164582d60e2762d89e9f86fa6fb", size = 280306, upload-time = "2026-11-22T22:50:36.784Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fa/e8/e026402f92dd63abfb60bb5f3a4b7b5c31a19294e2b75675535aa35f7830/flet_cli-1.2.3.tar.gz", hash = "sha256:3210b0ef9abfea642cde5ced80793b01ec3c190e207c548d621512b40265bfd8", size = 324152, upload-time = "2026-12-30T19:17:23.801Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/09/b1/27efd130eb8bd164b7a4b7d21d2a664f18b594a08db15d06b5302f332c7a/flet_cli-1.1.3-py3-none-any.whl", hash = "sha256:5ece454ffceb119193fdfd0172facd5c3b200875292f69cc90926f9bd440d8c9", size = 185176, upload-time = "2026-11-22T22:50:35.382Z" },
+    { url = "https://files.pythonhosted.org/packages/c5/15/221807743e3547b69228ab720cef03ce6f0303267dfb44ac13f750b9bf75/flet_cli-1.2.3-py3-none-any.whl", hash = "sha256:4db238a598184c091587297663485b0e287bab00accbb526775299e8b12ab311", size = 209439, upload-time = "2026-12-30T19:17:22.328Z" },
 ]
 
 [[package]]
 name = "flet-desktop"
-version = "1.1.3"
+version = "1.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "flet" },
     { name = "rich" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/58/87/af6271c746381431cebbe4f8b640e62b2ae05edc2b23a6041991c17ea97d/flet_desktop-1.1.3.tar.gz", hash = "sha256:152727269476317f221741b492d603682440987c82b6851e0569062c99ac94cf", size = 22090, upload-time = "2026-11-22T22:50:39.646Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/35/cd/62d645d64bdd05c337a1c2a6b05bdda6c7f94a10ad0435fa8dd2c0b96676/flet_desktop-1.2.3.tar.gz", hash = "sha256:7d6bcadd7a3e460429acc7d23dec555cb6093439ac1cda84790868ec48f95580", size = 22460, upload-time = "2026-12-30T19:17:26.434Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1b/0a/6a9d93a14baa4db269d0a31fac7dbe6aba238ff6a51ecc8bbc54eef8eaf6/flet_desktop-1.1.3-py3-none-any.whl", hash = "sha256:ddad1cc6630a4ac6d56ec1381ac0906546e50e39da0aa02d8e33b2652cf7d825", size = 19947, upload-time = "2026-11-22T22:50:38.667Z" },
+    { url = "https://files.pythonhosted.org/packages/b8/e8/957ccb46db52e7b7e6fb4c2f8ccfd7dc38eec81910ad44e61c22211d1703/flet_desktop-1.2.3-py3-none-any.whl", hash = "sha256:2a3f1e370be1901ceec42850cd01b4ce528fc75d916ba4cedbbd746a7ed5ded9", size = 20125, upload-time = "2026-12-30T19:17:25.569Z" },
 ]
 
 [[package]]
 name = "flet-platform-assets"
-version = "1.1.3"
+version = "1.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pillow" },
     { name = "resvg-py" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/94/79/f4c1627331febd1950e5ca8f4b0bfcf60d437415966a1b3ad9a6980e5706/flet_platform_assets-1.1.3.tar.gz", hash = "sha256:94face0a440e4a7ce166e5741af7f50a65dce4a599913fd1e93d4057450ffd46", size = 40525, upload-time = "2026-11-22T22:50:42.24Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a6/35/246e28f0a9dc5c49f12038bd1f3b1e80fb07dafab62b72717e9a984d0caf/flet_platform_assets-1.2.3.tar.gz", hash = "sha256:96cbce8c08c8e4dee0b7286352f7d15727b9f8760655725679f0c8a0febe943b", size = 40575, upload-time = "2026-12-30T19:17:29.088Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/71/bc/89758fb6459419105840bdbbea9718e8d15e319b4587b96a38d00b5611c6/flet_platform_assets-1.1.3-py3-none-any.whl", hash = "sha256:8a56ea3188662c0f40821aa83d9f890b2084d5ab4f1d18c1d256c30953551285", size = 28400, upload-time = "2026-11-22T22:50:41.391Z" },
+    { url = "https://files.pythonhosted.org/packages/5b/35/74ac26a49139cdbc45ed1d891b5d20e75c21faa5cfb48addef745759bcec/flet_platform_assets-1.2.3-py3-none-any.whl", hash = "sha256:e0bcdce5901616031021b27cb17e90a29ce67abc580e0df4e22810ed6e87714d", size = 28400, upload-time = "2026-12-30T19:17:28.271Z" },
 ]
 
 [[package]]
@@ -1203,14 +1203,14 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "backports-zstd", marker = "python_full_version < '3.14'", specifier = ">=1.0" },
-    { name = "flet", marker = "extra == 'gui'", specifier = "==1.1.3" },
-    { name = "flet", marker = "extra == 'gui-pack'", specifier = "==1.1.3" },
-    { name = "flet", extras = ["test"], marker = "extra == 'gui-test'", specifier = "==1.1.3" },
-    { name = "flet-cli", marker = "extra == 'gui-pack'", specifier = "==1.1.3" },
-    { name = "flet-cli", marker = "extra == 'gui-test'", specifier = "==1.1.3" },
-    { name = "flet-desktop", marker = "extra == 'gui'", specifier = "==1.1.3" },
-    { name = "flet-desktop", marker = "extra == 'gui-pack'", specifier = "==1.1.3" },
-    { name = "flet-desktop", marker = "extra == 'gui-test'", specifier = "==1.1.3" },
+    { name = "flet", marker = "extra == 'gui'", specifier = "==1.2.3" },
+    { name = "flet", marker = "extra == 'gui-pack'", specifier = "==1.2.3" },
+    { name = "flet", extras = ["test"], marker = "extra == 'gui-test'", specifier = "==1.2.3" },
+    { name = "flet-cli", marker = "extra == 'gui-pack'", specifier = "==1.2.3" },
+    { name = "flet-cli", marker = "extra == 'gui-test'", specifier = "==1.2.3" },
+    { name = "flet-desktop", marker = "extra == 'gui'", specifier = "==1.2.3" },
+    { name = "flet-desktop", marker = "extra == 'gui-pack'", specifier = "==1.2.3" },
+    { name = "flet-desktop", marker = "extra == 'gui-test'", specifier = "==1.2.3" },
     { name = "playwright", specifier = ">=1.61" },
     { name = "pyinstaller", marker = "extra == 'gui-pack'", specifier = ">=6" },
     { name = "pyinstaller", marker = "extra == 'gui-test'", specifier = ">=6" },

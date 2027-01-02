@@ -197,7 +197,7 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.controller.calls[-1], ([], 'install-browser'))
         self.assertEqual(self.window.summary.value, f'Chromium is ready: {found}')
         self.assertEqual(self.window.progress.value, 0.4)
-        self.assertIn('Downloaded 40% of 199.3 MiB', self.window.log.value)
+        self.assertIn('Downloaded 40% of 199.3 MiB', self.window.log.value or '')
         self.assertFalse(self.window.browser_banner.visible)
         self.assertFalse(self.window.runs.running)
 
@@ -667,7 +667,7 @@ class TestGui(unittest.IsolatedAsyncioTestCase):
         self.window.controller = _Controller(fail=True)
         await press(self.window.sync_view.sync_all_btn)
         self.assertIn('completed with errors', self.window.summary.value)
-        self.assertIn('Synthetic failure', self.window.log.value)
+        self.assertIn('Synthetic failure', self.window.log.value or '')
 
         self.window.runs.running = True
         self.window._stop_on_close()
@@ -811,7 +811,7 @@ class TestGuiSafeguards(unittest.IsolatedAsyncioTestCase):
         win = await self._open(_WarningController())
         await press(win.sync_view.sync_all_btn)
         self.assertIn('1 warning', win.summary.value)
-        self.assertIn('raw.json not written', win.log.value)
+        self.assertIn('raw.json not written', win.log.value or '')
 
     async def test_choosing_empty_folder_confirms_database_creation(self):
         database.init(self.root / 'chats')
