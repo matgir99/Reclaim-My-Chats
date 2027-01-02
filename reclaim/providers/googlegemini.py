@@ -445,7 +445,8 @@ class GoogleGemini(engine.Provider):
                                project=_project_name(c)) for c in chats]
 
     def from_url(self, s, url: str) -> engine.ChatRef:
-        return engine.ChatRef(id=url.rstrip('/').split('/')[-1].split('?')[0])
+        clean = url.split('#', 1)[0].split('?', 1)[0].rstrip('/')
+        return engine.ChatRef(id=clean.split('/')[-1])
 
     def fetch(self, s, ref: engine.ChatRef) -> engine.Fetched:
         chat, raw, s.reqid = fetch_chat(s.page, s.tokens, ref.id, s.reqid, ref.title)

@@ -16,14 +16,14 @@ The weekly check compares each project with the revision linked here.
 
 | Project and reviewed revision | Reviewed | Used for |
 |:--|:--|:--|
-| [chatgpt-exporter, 8a79b85](https://github.com/pionxzh/chatgpt-exporter/tree/8a79b8509a157a28fc7094cd3400de62ba5658ac) | 9 Dec 2026 | ChatGPT: endpoints, workspaces, projects, citation markers, interactive replies, canvas, file downloads, official exports |
+| [chatgpt-exporter, 0a3fb59](https://github.com/pionxzh/chatgpt-exporter/tree/0a3fb59762ab2bbb35a520d35921518a88046a2e) | 2 Jan 2027 | ChatGPT: endpoints, workspaces, projects, citation markers, interactive replies, canvas, file downloads, official exports |
 | [Kept, c81d59f](https://github.com/egroup-labs/kept/tree/c81d59f956fad8579f9b937ea01fb7cef2b2f2a1) | 8 Nov 2026 | Claude paging; Gemini records and turn order; Gemini and Kimi read limits |
-| [HAEVN, eae2dce](https://github.com/aiamblichus/haevn/tree/eae2dce7618c1e82f73d5f38cb72e04560c8c39a) | 9 Dec 2026 | DeepSeek history API and message branches; the HAEVN export format |
+| [HAEVN, 616a52a](https://github.com/aiamblichus/haevn/tree/616a52ae3c07d8637744c6d612376fd19168eb75) | 2 Jan 2027 | DeepSeek history API and message branches; the HAEVN export format |
 | [deepseek-mindtrace, 1a475a8](https://github.com/Lumjiel/deepseek-mindtrace/blob/1a475a8ac1cf8b2e429159426f34df49a6c6d594/export_api.py) | 8 Nov 2026 | DeepSeek paging and older-history limits |
-| [better-deepseek, f916205](https://github.com/EdgeTypE/better-deepseek/tree/f91620501701c6b6b485709a30c3b76cc413b947) | 9 Dec 2026 | Confirms DeepSeek's endpoints and cache; token clean-up |
+| [better-deepseek, c2e1d1b](https://github.com/EdgeTypE/better-deepseek/tree/c2e1d1b4ed3ed2f636855427dfc7d15d6153327a) | 2 Jan 2027 | Confirms DeepSeek's endpoints and cache; token clean-up; risk-control codes |
 | [DeepSeek Chat Exporter, 7468962](https://github.com/blueberrycongee/DeepSeek-Chat-Exporter/tree/7468962f448f29f8a291cfac959f411ece69c5b4) | 8 Nov 2026 | Reading DeepSeek's Markdown from the page's data |
 | [scrapemychats, 628e334](https://github.com/conradqh/scrapemychats/tree/628e3341a01751935ca259e5b7bba1490c779576) | 8 Nov 2026 | ChatGPT message tree and attachments; its import |
-| [ctk, dcf2c70](https://github.com/queelius/ctk/tree/dcf2c70bdfee94a3cfbaab27f87be73994e768d4) | 8 Nov 2026 | Safe walking of message trees |
+| [ctk, 8459f7a](https://github.com/queelius/ctk/tree/8459f7a9f49c2fd204ee723f9a46837f7ca662b3) | 2 Jan 2027 | Safe walking of message trees |
 | [claude-exporter, 2f9e443](https://github.com/glebmish/claude-exporter/tree/2f9e443a2995cf2f52a63c11f6f8c38d401487e4) | 8 Nov 2026 | Claude's active branch and thinking blocks |
 | [gemini-usage, ed68b31](https://github.com/EricAndrechek/gemini-usage/tree/ed68b31576fd4511b41b9413a079b38867ed61f1) | 8 Nov 2026 | Gemini request ids, page tokens and result records |
 
@@ -43,8 +43,9 @@ is kept.
   one must match, otherwise the run stops before fetching anything.
 - **Lists:** totals can be null or too low, so paging goes on until a page is
   empty.
-- **Rate limits:** a large update gets HTTP 429. `Retry-After` is honoured,
-  otherwise the waits are 15, 30, 60 and 120 seconds.
+- **Rate limits:** a large update gets HTTP 429. `Retry-After` (numeric seconds
+  or an HTTP-date) is honoured, otherwise the waits are 15, 30, 60 and 120
+  seconds.
 - **Tool calls:** a message whose recipient is set and is not `all` is addressed
   to a tool, and is left out of the Markdown.
 - **Citation markers:** replies hold private-use markers such as
@@ -83,7 +84,9 @@ is kept.
 - **Inserted blocks:** the text holds a `http://googleusercontent.com/…` address in
   place of each step list, place card, web image or generated image, and the block is
   in `candidate[12]`. `gemini_blocks.py` describes the format. For a web image the app
-  takes Google's copy and links the website, which it never contacts.
+  takes Google's copy and links the website, which it never contacts. Generated
+  images can also come from `https://lh3.google.com/gg/`, and direct links with
+  `/u/<n>/app/<id>` are accepted.
 - v3.3.12 and earlier saved neither. **Re-download all chats…** fetches them.
 
 ### Google AI Studio
@@ -109,6 +112,8 @@ is kept.
 - **Lists:** one pass, pinned chats first. The cursor is the last row's own pinned
   flag and time; a second pass for pinned chats repeats the first page forever.
 - **Missing chat:** HTTP 200 with "invalid chat session id".
+- **Risk-control codes:** `better-deepseek` documents `40300`–`40304` (challenges),
+  `40012` (banned), `40029` (IP restricted) and `50006` (muted).
 - Chats found in the page's cache add to the list, because the service may limit
   older history.
 
@@ -126,8 +131,9 @@ is kept.
   December 2026), because the network used then blocks both.
 - **Kimi** chats beyond 1,000 messages, and **Gemini** chats beyond 10,000 turns,
   stop with an error instead of being saved in part.
-- **Not saved:** Claude research artifacts, sandbox files and tool output; Gemini
-  interactive visuals, citations and research reports.
+- **Not saved:** ChatGPT Dot conversations (`/dots/`); Claude research
+  artifacts, sandbox files and tool output; Gemini interactive visuals, citations
+  and research reports.
 - **Chats saved before November 2026** can miss answers (Claude, Gemini, Kimi) or
   show citation markers (ChatGPT). **Re-download all chats…** repairs them.
 - **ChatGPT chats saved with v3.3.12 or earlier** can miss attachments that
