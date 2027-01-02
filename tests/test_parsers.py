@@ -475,6 +475,82 @@ class TestHaevnExport(unittest.TestCase):
         finally:
             shutil.rmtree(root, ignore_errors=True)
 
+    def test_markdown_and_haevn_links_percent_encode_targets(self):
+        import re
+        import zipfile
+        from urllib.parse import quote, unquote
+
+        names_to_check = (
+            'report.pdf',
+            'my report.pdf',
+            'paper (1).pdf',
+            'a(b.pdf',
+            'notes#2.pdf',
+            '50%25.pdf',
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chat = Chat(
+                id='m1',
+                title='My Chat',
+                source_url='https://x',
+                project='Work Area',
+                provider='chatgpt',
+                turns=[Turn('user', 'see files', attachments=[
+                    Attachment(filename='my report.pdf', kind='document', data=b'pdf'),
+                    Attachment(filename='my photo.png', kind='image', data=b'\x89PNGfake'),
+                ])],
+            )
+            stats = write_chat(chat, root / 'ChatGPT')
+            md_text = stats['md'].read_text(encoding='utf-8')
+            self.assertIn('**Attachment:** [my report.pdf](my%20report.pdf)', md_text)
+            self.assertIn('![my photo.png](my%20photo.png)', md_text)
+            self.assertTrue((stats['dir'] / 'my report.pdf').is_file())
+            self.assertTrue((stats['dir'] / 'my photo.png').is_file())
+            saved = json.loads((stats['dir'] / 'chat.json').read_text(encoding='utf-8'))
+            self.assertEqual([a['filename'] for a in saved['turns'][0]['attachments']],
+                             ['my report.pdf', 'my photo.png'])
+
+            # Flat and nested project chats in HAEVN zip resolve relative to {slug}.md.
+            flat = Chat(
+                id='f1',
+                title='Flat Chat',
+                source_url='https://x',
+                provider='chatgpt',
+                turns=[Turn('user', 'hi', attachments=[
+                    Attachment(filename='my doc.pdf', kind='document', data=b'pdf'),
+                ])],
+            )
+            write_chat(flat, root / 'ChatGPT')
+            out = root / 'export.zip'
+            export_zip(root, out)
+            with zipfile.ZipFile(out) as zf:
+                zip_names = set(zf.namelist())
+                for md_path, expected_file in (
+                    ('ChatGPT/Flat Chat.md', 'ChatGPT/Flat Chat/my doc.pdf'),
+                    ('ChatGPT/Work Area/My Chat.md', 'ChatGPT/Work Area/My Chat/my report.pdf'),
+                    ('ChatGPT/Work Area/My Chat.md', 'ChatGPT/Work Area/My Chat/my photo.png'),
+                ):
+                    text = zf.read(md_path).decode('utf-8')
+                    targets = re.findall(r'\]\(([^)]+)\)', text)
+                    resolved = {str(Path(md_path).parent / unquote(t)) for t in targets}
+                    self.assertIn(expected_file, zip_names)
+                    self.assertIn(expected_file, resolved)
+
+        # Direct chat_to_haevn_md check for every special character in issue #104.
+        payload = {
+            'id': 's1', 'title': 'Special', 'provider': 'chatgpt',
+            'turns': [{'role': 'user', 'text': '', 'images': [], 'attachments': [
+                {'filename': name, 'kind': 'document', 'saved': True}
+                for name in names_to_check
+            ]}],
+        }
+        md = chat_to_haevn_md(payload)
+        for name in names_to_check:
+            encoded = quote(name, safe='')
+            self.assertIn(f'**Attachment:** [{name}]({encoded})', md)
+            self.assertEqual(unquote(encoded), name)
+
 
 class TestKimiProvider(unittest.TestCase):
     chat: ClassVar[Chat]

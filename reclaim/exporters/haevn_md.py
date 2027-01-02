@@ -33,7 +33,8 @@ import argparse
 import json
 import re
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from urllib.parse import quote
 
 SOURCE_NAMES = {
     'aistudio': 'AI Studio',
@@ -55,7 +56,13 @@ def _yaml_escape(s: str) -> str:
     return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
-def chat_to_haevn_md(payload: dict) -> str:
+def _md_target(filename: str, media_dir: str = '') -> str:
+    """Percent-encode a local media path for CommonMark links."""
+    target = quote(filename, safe='')
+    return f'{quote(media_dir, safe="")}/{target}' if media_dir else target
+
+
+def chat_to_haevn_md(payload: dict, *, media_dir: str = '') -> str:
     title = payload.get('title', '(untitled)')
     source = SOURCE_NAMES.get(payload.get('provider', ''),
                               payload.get('provider', 'unknown') or 'unknown')
@@ -72,14 +79,16 @@ def chat_to_haevn_md(payload: dict) -> str:
         lines.append(f'<!-- HAEVN: role="{role}" -->')
         body = (turn.get('text') or '').strip()
         for fname in turn.get('images', []):
-            body += f'\n\n![{fname}]({Path(fname).name})'
+            name = Path(fname).name
+            body += f'\n\n![{name}]({_md_target(name, media_dir)})'
         for att in turn.get('attachments', []):
             if att.get('saved'):
                 fname = Path(att['filename']).name
+                target = _md_target(fname, media_dir)
                 if att.get('kind') == 'image':
-                    body += f'\n\n![{fname}]({fname})'
+                    body += f'\n\n![{fname}]({target})'
                 else:
-                    body += f'\n\n**Attachment:** [{fname}]({fname})'
+                    body += f'\n\n**Attachment:** [{fname}]({target})'
             else:
                 label = att.get('description') or att.get('filename')
                 body += (f'\n\n**Attachment (not downloaded):** '
@@ -189,7 +198,7 @@ def export_zip(archive_root: Path, out_zip: Path) -> dict:
                 if payload is None:
                     stats['skipped'] += 1
                     continue
-                md = chat_to_haevn_md(payload)
+                md = chat_to_haevn_md(payload, media_dir=PurePosixPath(slug).name)
                 z.writestr(f'{provider_dir.name}/{slug}.md', md)
                 stats['chats'] += 1
                 for f in chat_dir.iterdir():

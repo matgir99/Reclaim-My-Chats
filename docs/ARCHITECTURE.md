@@ -241,7 +241,9 @@ listings look broken.
    least five), it moves nothing until the user confirms in the review
    (`lifecycle.BRAKE_SHARE`, `BRAKE_MAX`). The same holds when a web service
    lists none of the two or more chats saved from it, which is what signing in
-   with another account looks like.
+   with another account looks like; those chats stay held on later updates
+   until they appear in a listing again or the user confirms them in the
+   review.
 5. **Audit trail.** Each move is appended to a per-provider event log
    (time, chat id, from, to, reason), and `chat.json` records the state
    (`active`, `archived`, `deleted`).
